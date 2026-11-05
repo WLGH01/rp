@@ -6855,9 +6855,9 @@ let removedProviderConfigCleared = false;
                         // 完整保留原文的整条包裹只执行一次，避免给面板内每段文字重复套壳。
                         result = wrapped !== null && wrapped.includes(result)
                             ? wrapped
-                            : cardUtils.transformUnprotectedText(result, part => replaceMatched(part, re, replacement));
+                            : cardUtils.transformUnprotectedText(result, part => replaceMatched(part, re, replaceWith));
                     } else {
-                        result = replaceMatched(result, re, replacement);
+                        result = replaceMatched(result, re, replaceWith);
                     }
 
                 } catch (e) {
@@ -9596,41 +9596,97 @@ let removedProviderConfigCleared = false;
             Number(tool?.resultCount) || ACTIVE_TOOL_DEFAULT_RESULT_COUNT
         ));
 
-        // MCP 端点：最小可用的 Streamable HTTP 客户端（直接 tools/call，不先 initialize）。
+        // MCP 端点：最小可用的 Streamable HTTP 客户端。
+        //
+        // 规范 MCP 服务要求 initialize → notifications/initialized → tools/call，
+        // 裸 tools/call 会被直接 400（「Mcp-Session-Id header is required」）。这也是
+        // 「MCP 查 tag 一直失败」的根因之一，所以这里先握手、把 session 缓存 10 分钟；
+        // 不实现握手的极简服务自动退回裸 tools/call（失败也缓存，避免每次多打一轮）。
         // 只取 result.content[].text；拿到什么就原样交给模型，不做二次加工。
-        const callTagLookupMcp = async (endpoint, toolName, query, limit, signal) => {
+        const MCP_SESSION_TTL_MS = 10 * 60 * 1000;
+        const mcpSessionCache = new Map();
+
+        const mcpJsonRpc = async (endpoint, payload, sessionId, signal) => {
+            const headers = {
+                'Content-Type': 'application/json',
+                // Streamable HTTP 的客户端必须同时声明接受 JSON 与 SSE。
+                'Accept': 'application/json, text/event-stream'
+            };
+            if (sessionId) headers['Mcp-Session-Id'] = sessionId;
             const response = await fetch(endpoint, {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    // Streamable HTTP 的客户端必须同时声明接受 JSON 与 SSE。
-                    'Accept': 'application/json, text/event-stream'
-                },
-                body: JSON.stringify({
-                    jsonrpc: '2.0',
-                    id: Date.now(),
-                    method: 'tools/call',
-                    params: { name: toolName || 'search_tags', arguments: { query, limit } }
-                }),
+                headers,
+                body: JSON.stringify(payload),
                 signal
             });
-            const raw = await response.text();
-            if (!response.ok) {
-                throw new Error(`MCP 端点返回 HTTP ${response.status}${raw ? `：${raw.slice(0, 200)}` : ''}`);
+            return { response, raw: await response.text() };
+        };
+
+        const getMcpSessionId = async (endpoint, signal) => {
+            const cached = mcpSessionCache.get(endpoint);
+            if (cached && Date.now() - cached.at < MCP_SESSION_TTL_MS) return cached.id;
+            try {
+                const init = await mcpJsonRpc(endpoint, {
+                    jsonrpc: '2.0',
+                    id: Date.now(),
+                    method: 'initialize',
+                    params: {
+                        protocolVersion: '2025-06-18',
+                        capabilities: {},
+                        clientInfo: { name: 'rp-hub', version: '1.0.0' }
+                    }
+                }, '', signal);
+                const sessionId = init.response.ok ? (init.response.headers.get('mcp-session-id') || '') : '';
+                if (init.response.ok) {
+                    // notifications/initialized 通常是 202 空体，拿到结果与否都不影响后续。
+                    await mcpJsonRpc(endpoint, { jsonrpc: '2.0', method: 'notifications/initialized' }, sessionId, signal)
+                        .catch(() => {});
+                }
+                mcpSessionCache.set(endpoint, { id: sessionId, at: Date.now() });
+                return sessionId;
+            } catch (error) {
+                if (error?.name === 'AbortError') throw error;
+                // 连 initialize 都发不出去（CORS / 网络）→ 由上层回落到同源代理。
+                mcpSessionCache.set(endpoint, { id: '', at: Date.now() });
+                return '';
             }
+        };
+
+        const parseMcpJsonRpcPayloads = (raw) => {
             const payloads = [];
-            const trimmed = raw.trim();
+            const trimmed = String(raw || '').trim();
             if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
                 try { payloads.push(JSON.parse(trimmed)); } catch { /* 落到 SSE 分支 */ }
             }
             if (payloads.length === 0) {
-                raw.split('\n')
+                trimmed.split('\n')
                     .filter(line => line.startsWith('data:'))
                     .forEach(line => {
                         try { payloads.push(JSON.parse(line.slice(5).trim())); } catch { /* 忽略坏行 */ }
                     });
             }
-            const message = payloads.find(item => item && (item.result !== undefined || item.error !== undefined));
+            return payloads;
+        };
+
+        const callTagLookupMcp = async (endpoint, toolName, query, limit, signal) => {
+            const sessionId = await getMcpSessionId(endpoint, signal);
+            const payload = {
+                jsonrpc: '2.0',
+                id: Date.now(),
+                method: 'tools/call',
+                params: { name: toolName || 'search_tags', arguments: { query, limit } }
+            };
+            let call = await mcpJsonRpc(endpoint, payload, sessionId, signal);
+            // session 过期/不被识别时去掉 session 再试一次，兼容不实现握手的极简服务。
+            if (!call.response.ok && sessionId && [400, 404, 410].includes(call.response.status)) {
+                mcpSessionCache.set(endpoint, { id: '', at: Date.now() });
+                call = await mcpJsonRpc(endpoint, payload, '', signal);
+            }
+            if (!call.response.ok) {
+                throw new Error(`MCP 端点返回 HTTP ${call.response.status}${call.raw ? `：${call.raw.slice(0, 200)}` : ''}`);
+            }
+            const message = parseMcpJsonRpcPayloads(call.raw)
+                .find(item => item && (item.result !== undefined || item.error !== undefined));
             if (!message) throw new Error('MCP 端点没有返回可识别的 JSON-RPC 结果');
             if (message.error) throw new Error(`MCP 报错：${message.error.message || JSON.stringify(message.error)}`);
             const texts = (Array.isArray(message.result?.content) ? message.result.content : [])
@@ -9671,14 +9727,63 @@ let removedProviderConfigCleared = false;
             return results;
         };
 
+        // 浏览器直连 Danbooru / 自建 MCP 会被 CORS 拦（表现为 TypeError: Failed to fetch，
+        // 与主模型无关）。站点与同步服务同源，所以直连失败后回落到服务端代理
+        // （sync-server 的 /v1/tag-lookup，nginx 下即 /api/v1/tag-lookup）。
+        // 代理还会补上 MCP 的 initialize 握手，并在 Danbooru 被 Cloudflare 拦时改查 safebooru。
+        const getTagLookupProxyUrl = () => {
+            const base = String(window.RPHubSync?.apiUrl || '').trim().replace(/\/+$/, '');
+            return base ? `${base}/v1/tag-lookup` : '';
+        };
+
+        const callTagLookupViaServer = async ({ mcpUrl, mcpTool, query, limit }, signal) => {
+            const proxyUrl = getTagLookupProxyUrl();
+            if (!proxyUrl) return null;
+            const response = await fetch(proxyUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mcpUrl, mcpTool, query, limit }),
+                signal
+            });
+            if (!response.ok) {
+                let detail = '';
+                try {
+                    detail = String((await response.json())?.error || '').trim();
+                } catch {
+                    // 非 JSON 响应：保留状态码即可。
+                }
+                throw new Error(`本站代理返回 HTTP ${response.status}${detail ? `：${detail}` : ''}`);
+            }
+            const data = await response.json();
+            const items = Array.isArray(data?.items) ? data.items : [];
+            // 代理可能已经回落到 safebooru：把真实来源带进 tool 结果，便于排查。
+            items.tagLookupSource = String(data?.source || 'danbooru');
+            return items;
+        };
+
         const searchImageTagsForTool = async (query, tool, signal) => {
             const clean = normalizeTagLookupQuery(query);
             if (!clean) return [];
             const limit = getTagLookupLimit(tool);
             const mcpUrl = String(tool?.mcpUrl || '').trim();
-            const results = mcpUrl
-                ? await callTagLookupMcp(mcpUrl, String(tool?.mcpTool || '').trim(), clean, limit, signal)
-                : await fetchDanbooruTagsForTool(clean, limit, signal);
+            const mcpTool = String(tool?.mcpTool || '').trim();
+            let results;
+            try {
+                results = mcpUrl
+                    ? await callTagLookupMcp(mcpUrl, mcpTool, clean, limit, signal)
+                    : await fetchDanbooruTagsForTool(clean, limit, signal);
+            } catch (directError) {
+                if (directError?.name === 'AbortError') throw directError;
+                // 直连失败（CORS / Cloudflare / MCP 无 session）→ 走同源代理。
+                try {
+                    results = await callTagLookupViaServer({ mcpUrl, mcpTool, query: clean, limit }, signal);
+                } catch (proxyError) {
+                    if (proxyError?.name === 'AbortError') throw proxyError;
+                    throw new Error(`${directError?.message || directError}；本站代理也不可用：${proxyError?.message || proxyError}`);
+                }
+                if (results === null) throw directError;
+                console.info('[生图 Tag 查询] 浏览器直连失败，已改走本站代理：', directError?.message || directError);
+            }
             results.tagLookupQuery = clean;
             if (/[\u4e00-\u9fff]/.test(clean)) results.tagLookupHint = ACTIVE_TOOL_TAG_HINT;
             return results;

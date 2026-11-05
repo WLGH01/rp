@@ -17,6 +17,18 @@ RP-Hub 是纯前端应用：数据只存在**各自浏览器**的 IndexedDB 里�
 | GET | `/v1/images` | 生图归档统计（张数 / 占用 / 最近时间） |
 | POST | `/v1/images` | 归档一张图（`data` 传 data URL 或 base64；也可传 `url`，由浏览器先取回再上传） |
 | GET | `/v1/images/<日期>/<hash>.<ext>` | **读取归档原图**（内容 hash 命名，可长期缓存） |
+| POST | `/v1/tag-lookup` | 生图 Tag 查询代理：浏览器直连 Danbooru / MCP 被 CORS 拦时回落（`{ query, limit, mcpUrl?, mcpTool? }`） |
+
+### Tag 查询代理：为什么同步服务还要管查 tag
+
+活动工具「生图 Tag 查询（MCP）」原本由浏览器直接 `fetch` `danbooru.donmai.us` 或用户自填的 MCP 端点。
+这两条路都会在浏览器里以 `TypeError: Failed to fetch` 失败：Danbooru 被 Cloudflare 拦且不带
+`Access-Control-Allow-Origin`，自建 MCP 服务通常也没配 CORS。前端直连失败后会 POST 到本站
+`/api/v1/tag-lookup`，由服务端代发请求。代理额外做三件事：
+
+1. 按 Streamable HTTP MCP 规范先 `initialize` 拿 `Mcp-Session-Id`，再 `tools/call`；不支持握手的极简服务自动退回裸 `tools/call`。
+2. Danbooru 返回非 2xx（常见是 Cloudflare 403）时，回落 `safebooru.org` 的 XML tag 接口，至少能查到 tag。
+3. 限制请求体 16KB、上游 15s 超时、只允许 http/https 的 MCP 端点（可用 `TAG_LOOKUP_DANBOORU_URL` / `TAG_LOOKUP_FALLBACK_URL` / `TAG_LOOKUP_TIMEOUT_MS` 覆盖）。
 
 ## 内存设计（为什么快照再大也不怕）
 
@@ -148,6 +160,7 @@ node tools/test-sync-state.mjs 64   # 状态接口 + 内存回归（64MB 快照�
 node tools/test-json-scan.mjs       # 顶层扫描器（UTF-8 / 转义 / 分片 / 非法输入）
 node tools/test-image-api.mjs       # 生图归档与目录穿越防护
 node tools/test-backup-rotation.mjs # 备份双重上限
+node tools/test-tag-lookup-proxy.mjs # Tag 查询代理（MCP 握手 / Danbooru→safebooru 回落 / 入参校验）
 ```
 
 ## 安全说明

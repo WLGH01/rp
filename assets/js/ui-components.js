@@ -913,7 +913,7 @@
             }
         },
         template: `
-            <modal-shell :show="show" overlay-class="z-50 p-3 sm:p-4"
+            <modal-shell :show="show" overlay-class="z-[150] p-3 sm:p-4"
                     panel-class="model-selector-panel bg-white rounded-2xl border border-gray-200 w-full max-w-3xl flex flex-col shadow-2xl overflow-hidden">
                     <section class="flex min-h-0 flex-1 flex-col" role="dialog" aria-modal="true" aria-labelledby="model-selector-title"
                         @keydown.esc.stop="$emit('close')">
@@ -1372,7 +1372,7 @@
                                 <label class="block text-xs font-bold text-gray-500 uppercase tracking-wide mb-1.5">MCP 端点（可选）</label>
                                 <input :value="tool.mcpUrl" @input="$emit('update:mcp-url', $event.target.value.trim())" type="text"
                                     class="w-full bg-white border border-gray-200 rounded-xl px-3 py-2 text-sm text-gray-800 focus:ring-4 focus:ring-primary-500/10 focus:border-primary-500 focus:outline-none transition-all" placeholder="http://127.0.0.1:8000/mcp — 留空则用 Danbooru 官方标签接口">
-                                <p class="mt-1.5 text-[11px] leading-relaxed text-gray-500">支持 Streamable HTTP 的 MCP 服务（JSON-RPC <code>tools/call</code>）。留空直接查 danbooru.donmai.us；若浏览器被 CORS 拦截，就在 nginx 里加一层反代后把地址填这里。</p>
+                                <p class="mt-1.5 text-[11px] leading-relaxed text-gray-500">支持 Streamable HTTP 的 MCP 服务（JSON-RPC <code>tools/call</code>）。留空直接查 danbooru.donmai.us；浏览器直连被 CORS 拦时会自动改走本站同步服务的 <code>/api/v1/tag-lookup</code> 代理（Danbooru 不可用时再回落 safebooru）。代理请求由容器内的同步服务发出：宿主机上的服务请填局域网 IP，<code>127.0.0.1</code> 在容器里指向容器自身。</p>
                             </div>
                             <div v-if="tool.mcpUrl">
                                 <label class="block text-xs font-bold text-gray-500 uppercase tracking-wide mb-1.5">MCP 工具名</label>

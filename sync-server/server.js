@@ -486,6 +486,285 @@ const summary = () => ({
     sizeBytes: state.payloadBytes
 });
 
+// --- 生图 Tag 查询代理 ---
+// 为什么需要它：浏览器直连 danbooru.donmai.us（Cloudflare 不带 ACAO）或自建 MCP
+// 端点（多数没配 CORS）都会以 `TypeError: Failed to fetch` 失败，表现为活动工具
+// 「生图 Tag 查询（MCP）」永远查不到 tag。站点页面与同步服务同源，由服务端代发
+// 请求、把结果回给前端，既不依赖第三方 CORS 代理，也顺手能补上 MCP 的 initialize
+// 握手（很多 Streamable HTTP MCP 服务不收没有 session 的 tools/call）。
+// 前端（app.js 的 searchImageTagsForTool）先直连，失败后回落到 /v1/tag-lookup。
+const TAG_LOOKUP_PATH = '/v1/tag-lookup';
+const TAG_LOOKUP_BODY_LIMIT = 16 * 1024;
+const TAG_LOOKUP_TIMEOUT_MS = Math.max(3000, Number(process.env.TAG_LOOKUP_TIMEOUT_MS) || 15000);
+const TAG_LOOKUP_MAX_ITEMS = 20;
+// 主源与备用源都可用环境变量覆盖：单测要起本地假上游，不能真连外网。
+const DANBOORU_TAGS_ENDPOINT = process.env.TAG_LOOKUP_DANBOORU_URL || 'https://danbooru.donmai.us/tags.json';
+const SAFEBOORU_TAGS_ENDPOINT = process.env.TAG_LOOKUP_FALLBACK_URL || 'https://safebooru.org/index.php';
+const DANBOORU_CATEGORY_NAMES = { 0: 'general', 1: 'artist', 3: 'copyright', 4: 'character', 5: 'meta' };
+// MCP 端点由前端传入、由服务端代发，天然带 SSRF 面。默认允许任意 http(s)
+// （自建 MCP 常常在私网），需要收紧时用逗号分隔的主机名白名单：
+//   TAG_LOOKUP_ALLOWED_HOSTS=mcp.example.com,192.168.3.20
+const TAG_LOOKUP_ALLOWED_HOSTS = String(process.env.TAG_LOOKUP_ALLOWED_HOSTS || '')
+    .split(',')
+    .map(item => item.trim().toLowerCase())
+    .filter(Boolean);
+
+const readJsonBody = (req, limitBytes) => new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let settled = false;
+    const fail = (error) => {
+        if (settled) return;
+        settled = true;
+        reject(error);
+    };
+    req.on('data', chunk => {
+        if (settled) return;
+        size += chunk.length;
+        if (size > limitBytes) {
+            // 不 destroy socket：直接把 413 写回去，再把剩余字节读掉（丢弃），
+            // 否则客户端只会看到连接被重置（fetch failed），拿不到可读的错误。
+            fail(Object.assign(new Error('请求体过大'), { statusCode: 413 }));
+            req.resume();
+            return;
+        }
+        chunks.push(chunk);
+    });
+    req.on('end', () => {
+        if (settled) return;
+        settled = true;
+        try {
+            resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+        } catch {
+            reject(Object.assign(new Error('请求体不是合法 JSON'), { statusCode: 400 }));
+        }
+    });
+    req.on('error', error => fail(error));
+});
+
+const fetchWithTimeout = async (url, options, timeoutMs) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+        clearTimeout(timer);
+    }
+};
+
+const parseJsonRpcPayloads = (raw) => {
+    const payloads = [];
+    const trimmed = String(raw || '').trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        try {
+            payloads.push(JSON.parse(trimmed));
+        } catch {
+            // 落到 SSE 分支：有些服务把 JSON-RPC 包在 data: 里。
+        }
+    }
+    if (payloads.length === 0) {
+        trimmed.split('\n')
+            .filter(line => line.startsWith('data:'))
+            .forEach(line => {
+                try {
+                    payloads.push(JSON.parse(line.slice(5).trim()));
+                } catch {
+                    // 忽略坏行
+                }
+            });
+    }
+    return payloads;
+};
+
+const mcpPost = async (endpoint, payload, sessionId) => {
+    const headers = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream'
+    };
+    if (sessionId) headers['Mcp-Session-Id'] = sessionId;
+    const response = await fetchWithTimeout(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload)
+    }, TAG_LOOKUP_TIMEOUT_MS);
+    const raw = await response.text();
+    return { response, raw };
+};
+
+// 规范 MCP 服务要求 initialize → notifications/initialized → tools/call；
+// 不支持握手的服务按旧方式直连（initialize 失败就不带 session 再试）。
+const fetchMcpToolText = async (endpoint, toolName, query, limit) => {
+    let sessionId = '';
+    try {
+        const init = await mcpPost(endpoint, {
+            jsonrpc: '2.0',
+            id: Date.now(),
+            method: 'initialize',
+            params: {
+                protocolVersion: '2025-06-18',
+                capabilities: {},
+                clientInfo: { name: 'rp-hub-sync', version: '1.0.0' }
+            }
+        });
+        if (init.response.ok) {
+            sessionId = init.response.headers.get('mcp-session-id') || '';
+            await mcpPost(endpoint, { jsonrpc: '2.0', method: 'notifications/initialized' }, sessionId)
+                .catch(() => {});
+        }
+    } catch {
+        sessionId = '';
+    }
+
+    const callPayload = {
+        jsonrpc: '2.0',
+        id: Date.now() + 1,
+        method: 'tools/call',
+        params: { name: toolName || 'search_tags', arguments: { query, limit } }
+    };
+    let call = await mcpPost(endpoint, callPayload, sessionId);
+    // session 过期/不被识别时去掉 session 再试一次，兼容不实现握手的极简服务。
+    if (!call.response.ok && sessionId && [400, 404, 410].includes(call.response.status)) {
+        call = await mcpPost(endpoint, callPayload, '');
+    }
+    if (!call.response.ok) {
+        throw new Error(`MCP 端点返回 HTTP ${call.response.status}${call.raw ? `：${String(call.raw).slice(0, 200)}` : ''}`);
+    }
+    const message = parseJsonRpcPayloads(call.raw)
+        .find(item => item && (item.result !== undefined || item.error !== undefined));
+    if (!message) throw new Error('MCP 端点没有返回可识别的 JSON-RPC 结果');
+    if (message.error) throw new Error(`MCP 报错：${message.error.message || JSON.stringify(message.error)}`);
+    const texts = (Array.isArray(message.result?.content) ? message.result.content : [])
+        .map(item => String(item?.text ?? '').trim())
+        .filter(Boolean);
+    const text = texts.length
+        ? texts.join('\n')
+        : typeof message.result === 'string' ? message.result : JSON.stringify(message.result ?? null);
+    return String(text || '').slice(0, 8000);
+};
+
+const fetchDanbooruTagItems = async (query, limit) => {
+    // Danbooru 的 tag 名是下划线写法；按「包含」匹配，再把结果转成 NovelAI 的空格写法。
+    const target = new URL(DANBOORU_TAGS_ENDPOINT);
+    target.searchParams.set('search[name_matches]', `*${query.replace(/\s+/g, '_')}*`);
+    target.searchParams.set('search[order]', 'count');
+    target.searchParams.set('limit', String(limit));
+    const response = await fetchWithTimeout(target.href, {
+        headers: { Accept: 'application/json', 'User-Agent': 'RP-Hub/1.0 (tag lookup proxy)' }
+    }, TAG_LOOKUP_TIMEOUT_MS);
+    if (!response.ok) throw new Error(`Danbooru 标签接口返回 HTTP ${response.status}`);
+    const data = JSON.parse(await response.text());
+    return (Array.isArray(data) ? data : [])
+        .map((item, index) => {
+            const rawTag = String(item?.name || '');
+            if (!rawTag) return null;
+            return {
+                index: index + 1,
+                tag: rawTag.replace(/_/g, ' '),
+                category: DANBOORU_CATEGORY_NAMES[item?.category] || String(item?.category ?? ''),
+                post_count: Number(item?.post_count) || 0,
+                url: `https://danbooru.donmai.us/wiki_pages/${encodeURIComponent(rawTag)}`,
+                sourceType: 'tag'
+            };
+        })
+        .filter(Boolean)
+        .slice(0, TAG_LOOKUP_MAX_ITEMS);
+};
+
+// 备用源：safebooru.org（Danbooru 1.x 风格，返回 XML，不需要任何 key）。
+// 官方 Danbooru 在部分网络会被 Cloudflare 403，这一档保证「至少能查到 tag」。
+const fetchSafebooruTagItems = async (query, limit) => {
+    const target = new URL(SAFEBOORU_TAGS_ENDPOINT);
+    target.searchParams.set('page', 'dapi');
+    target.searchParams.set('s', 'tag');
+    target.searchParams.set('q', 'index');
+    target.searchParams.set('limit', String(limit));
+    target.searchParams.set('name_pattern', `%${query.replace(/\s+/g, '_')}%`);
+    const response = await fetchWithTimeout(target.href, {
+        headers: { Accept: 'text/xml, application/xml', 'User-Agent': 'RP-Hub/1.0 (tag lookup proxy)' }
+    }, TAG_LOOKUP_TIMEOUT_MS);
+    if (!response.ok) throw new Error(`Safebooru 标签接口返回 HTTP ${response.status}`);
+    const xml = await response.text();
+    const items = [];
+    for (const match of xml.matchAll(/<tag\b([^>]*?)\/?>/g)) {
+        const attrs = match[1] || '';
+        const name = /\bname="([^"]*)"/.exec(attrs)?.[1] || '';
+        if (!name) continue;
+        const type = /\btype="(\d+)"/.exec(attrs)?.[1] || '';
+        const count = Number(/\bcount="(\d+)"/.exec(attrs)?.[1]) || 0;
+        items.push({
+            index: items.length + 1,
+            tag: name.replace(/_/g, ' '),
+            category: DANBOORU_CATEGORY_NAMES[type] || String(type || ''),
+            post_count: count,
+            url: `https://safebooru.org/index.php?page=wiki&s=list&search=${encodeURIComponent(name)}`,
+            sourceType: 'tag'
+        });
+        if (items.length >= TAG_LOOKUP_MAX_ITEMS) break;
+    }
+    return items;
+};
+
+const handleTagLookup = async (req, res) => {
+    let body;
+    try {
+        body = await readJsonBody(req, TAG_LOOKUP_BODY_LIMIT);
+    } catch (error) {
+        return sendJson(res, error.statusCode || 400, { ok: false, error: error.message });
+    }
+    const query = String(body?.query || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+    if (!query) return sendJson(res, 400, { ok: false, error: '缺少 query' });
+    const limit = Math.max(1, Math.min(TAG_LOOKUP_MAX_ITEMS, Number(body?.limit) || 8));
+    const mcpUrl = String(body?.mcpUrl || '').trim();
+    const mcpTool = String(body?.mcpTool || '').trim().slice(0, 100);
+
+    try {
+        if (mcpUrl) {
+            if (mcpUrl.length > 2048) return sendJson(res, 400, { ok: false, error: 'MCP 端点过长' });
+            let parsed;
+            try {
+                parsed = new URL(mcpUrl);
+            } catch {
+                return sendJson(res, 400, { ok: false, error: 'MCP 端点不是合法 URL' });
+            }
+            if (!/^https?:$/.test(parsed.protocol)) {
+                return sendJson(res, 400, { ok: false, error: 'MCP 端点只支持 http/https' });
+            }
+            if (TAG_LOOKUP_ALLOWED_HOSTS.length
+                && !TAG_LOOKUP_ALLOWED_HOSTS.includes(String(parsed.hostname || '').toLowerCase())) {
+                return sendJson(res, 403, { ok: false, error: 'MCP 端点不在 TAG_LOOKUP_ALLOWED_HOSTS 允许列表里' });
+            }
+            const text = await fetchMcpToolText(mcpUrl, mcpTool, query, limit);
+            log(`Tag 查询代理: MCP ${mcpTool || 'search_tags'} query="${query}"`);
+            return sendJson(res, 200, {
+                ok: true,
+                source: 'mcp',
+                items: [{
+                    index: 1,
+                    title: `MCP · ${mcpTool || 'search_tags'}`,
+                    content: text,
+                    sourceType: 'mcp'
+                }]
+            });
+        }
+
+        let items;
+        let source = 'danbooru';
+        let primaryError = null;
+        try {
+            items = await fetchDanbooruTagItems(query, limit);
+        } catch (error) {
+            primaryError = error;
+            items = await fetchSafebooruTagItems(query, limit);
+            source = 'safebooru';
+        }
+        log(`Tag 查询代理: ${source} query="${query}" 命中 ${items.length} 条${primaryError ? `（Danbooru 失败：${primaryError.message}）` : ''}`);
+        return sendJson(res, 200, { ok: true, source, items });
+    } catch (error) {
+        log(`Tag 查询代理失败: query="${query}" ${error?.message || error}`);
+        return sendJson(res, 502, { ok: false, error: error?.message || String(error) });
+    }
+};
+
 // 请求处理入口。
 const handle = async (req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
@@ -520,6 +799,11 @@ const handle = async (req, res) => {
             },
             uptimeSeconds: Math.round(process.uptime())
         });
+    }
+
+    // 生图 Tag 查询代理：浏览器直连被 CORS 拦时的同源回落（见 handleTagLookup 注释）。
+    if (req.method === 'POST' && url.pathname === TAG_LOOKUP_PATH) {
+        return handleTagLookup(req, res);
     }
 
     // 生图归档：统计信息

@@ -83,6 +83,7 @@ node tools/test-image-pipeline.mjs   # 生图链路（含 tag 词典、世界书
 node tools/test-chat-presets.mjs     # 预设集与酒馆预设导入
 node tools/test-tts-voice.mjs        # TTS 音色与朗读
 node tools/test-sync-state.mjs       # 跨设备同步状态机
+node tools/test-tag-lookup-proxy.mjs # Tag 查询代理（MCP 握手 / Danbooru 回落）
 ```
 
 ## 协议与许可
