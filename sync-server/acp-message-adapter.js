@@ -187,10 +187,37 @@ export const splitRphubMessages = (messages = []) => {
     };
 };
 
+/**
+ * 归一化单条对话文本用于前缀指纹比对（不影响实际发送给 ACP 的 promptBlocks）。
+ * 目的：RPHub 每轮会对历史消息做以下「非用户编辑」的常规变更：
+ *   1. 对 assistant 历史截断或剥离 <cot>/<thinking>/<think> 思考块、<ui_template_update> 与 [M#] 记忆角标；
+ *   2. 仅在当轮最新 user 消息尾部附着 <next_response>、<enhanced_memory_recall>、<ui_template_state_context>、
+ *      <ui_template_update_prompt> 等一次性引导块，下一轮变成历史消息后会自动移除。
+ * 若直接按原文做指纹，开着 CoT 或 UI 模板时每轮都会误判为「历史被编辑」而重建 ACP 会话导致缓存归零。
+ */
+const normalizeEntryTextForFingerprint = (entry) => {
+    let text = String(entry?.trimmedText || '');
+    if (!text) return '';
+    if (entry?.role === 'assistant') {
+        text = text
+            .replace(/<(?:cot|thinking|think)>[\s\S]*?<\/(?:cot|thinking|think)>/gi, '')
+            .replace(/<ui_template_update>[\s\S]*?<\/ui_template_update>/gi, '')
+            .replace(/\[M\d{1,6}\]/g, '');
+    } else if (entry?.role === 'user') {
+        text = text
+            .replace(/<next_response>[\s\S]*?<\/next_response>/gi, '')
+            .replace(/<enhanced_memory_recall>[\s\S]*?<\/enhanced_memory_recall>/gi, '')
+            .replace(/<ui_template_state_context>[\s\S]*?<\/ui_template_state_context>/gi, '')
+            .replace(/<ui_template_update_prompt>[\s\S]*?<\/ui_template_update_prompt>/gi, '')
+            .replace(/\n*\[UI模板变量更新\][\s\S]*$/i, '');
+    }
+    return text.replace(/\s+/g, ' ').trim();
+};
+
 const hashEntry = (entry) => sha256(JSON.stringify({
     role: entry.role,
     name: entry.name,
-    text: entry.trimmedText,
+    text: normalizeEntryTextForFingerprint(entry),
     images: entry.imageDigests
 }));
 

@@ -10118,7 +10118,10 @@ let removedProviderConfigCleared = false;
             if (activeToolDepth === 0) messages = appendActiveToolReminderToLatestUserMessage(messages);
             // 将动态 UI 模板状态附着到最后一条 user 消息尾部，保持前序 system/history 前缀稳定以提高 KV-Cache 命中率
             if (uiTemplateContextPrompt || mainModelUiTemplatePrompt) {
-                const tailUiBlocks = [uiTemplateContextPrompt, mainModelUiTemplatePrompt].filter(Boolean).join('\n\n');
+                const wrappedMainUiPrompt = mainModelUiTemplatePrompt
+                    ? `<ui_template_update_prompt>\n${mainModelUiTemplatePrompt}\n</ui_template_update_prompt>`
+                    : '';
+                const tailUiBlocks = [uiTemplateContextPrompt, wrappedMainUiPrompt].filter(Boolean).join('\n\n');
                 let lastUserIdx = -1;
                 for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
                     if (messages[idx]?.role === 'user') {

@@ -138,6 +138,68 @@ check('正常续聊命中前缀指纹，增量发送；编辑历史自动判定�
     assert.equal(planReset.mode, 'fresh');
 });
 
+check('开启 CoT 剥离与每轮动态尾部块（<next_response>/记忆召回/UI 状态）时仍能稳定复用 ACP 会话', () => {
+    // Turn 1：最新用户消息带 <next_response>、<enhanced_memory_recall>、<ui_template_state_context>
+    const turn1Messages = [
+        { role: 'system', content: '角色卡：艾莉丝' },
+        {
+            role: 'user',
+            name: '旅人',
+            content: '你好艾莉丝。\n\n<next_response>要求1</next_response>\n\n<enhanced_memory_recall>记忆A</enhanced_memory_recall>\n\n<ui_template_state_context>hp=100</ui_template_state_context>'
+        }
+    ];
+    const plan1 = planAcpTurn({ messages: turn1Messages, previousSession: null });
+    assert.equal(plan1.mode, 'fresh');
+
+    // 模型输出带 <cot> 与 <ui_template_update> 与 [M1] 角标
+    const confirmed1 = computeNextConfirmedPrefix({
+        dialogueEntries: plan1.dialogueEntries,
+        assistantText: '<cot>超长思考过程...</cot>\n欢迎回来，旅人。[M1]\n<ui_template_update>{"hp":95}</ui_template_update>',
+        assistantName: '艾莉丝'
+    });
+    const session1 = { sessionId: 'sess-cot-1', systemHash: plan1.systemHash, ...confirmed1 };
+
+    // Turn 2：历史 user1 不再带尾部块，历史 assistant1 的 <cot> 被截断、<ui_template_update> 与 [M1] 被剥离
+    const turn2Messages = [
+        { role: 'system', content: '角色卡：艾莉丝' },
+        { role: 'user', name: '旅人', content: '你好艾莉丝。' },
+        { role: 'assistant', name: '艾莉丝', content: '<cot>截断后的思考</cot>\n欢迎回来，旅人。' },
+        {
+            role: 'user',
+            name: '旅人',
+            content: '今天天气不错。\n\n<next_response>要求2</next_response>\n\n<ui_template_state_context>hp=95</ui_template_state_context>'
+        }
+    ];
+    const plan2 = planAcpTurn({ messages: turn2Messages, previousSession: session1 });
+    assert.equal(plan2.mode, 'reuse');
+    assert.equal(plan2.sessionId, 'sess-cot-1');
+
+    // Turn 3：Turn 1 的 assistant1 的 <cot> 被完全剥离，Turn 2 的 user2 尾部块被移除 -> 依然 reuse！
+    const confirmed2 = computeNextConfirmedPrefix({
+        dialogueEntries: plan2.dialogueEntries,
+        assistantText: '<thinking>第二轮思考</thinking>\n是的，阳光很好。',
+        assistantName: '艾莉丝'
+    });
+    const session2 = { sessionId: 'sess-cot-1', systemHash: plan2.systemHash, ...confirmed2 };
+    const turn3Messages = [
+        { role: 'system', content: '角色卡：艾莉丝' },
+        { role: 'user', name: '旅人', content: '你好艾莉丝。' },
+        { role: 'assistant', name: '艾莉丝', content: '欢迎回来，旅人。' },
+        { role: 'user', name: '旅人', content: '今天天气不错。' },
+        { role: 'assistant', name: '艾莉丝', content: '<thinking>第二轮思考</thinking>\n是的，阳光很好。' },
+        { role: 'user', name: '旅人', content: '去散步吧。\n\n<next_response>要求3</next_response>' }
+    ];
+    const plan3 = planAcpTurn({ messages: turn3Messages, previousSession: session2 });
+    assert.equal(plan3.mode, 'reuse');
+    assert.equal(plan3.sessionId, 'sess-cot-1');
+    assert.ok(plan3.promptBlocks[0].text.includes('去散步吧。'));
+
+    // 如果用户真的编辑了历史正文 -> 依然准确触发 fresh 分叉重建
+    const turn3Edited = turn3Messages.map((m, idx) => (idx === 2 ? { ...m, content: '欢迎回来（用户改过）' } : m));
+    const plan3Edited = planAcpTurn({ messages: turn3Edited, previousSession: session2 });
+    assert.equal(plan3Edited.mode, 'fresh');
+});
+
 check('buildAcpPromptBlocks 在末尾为 assistant 时附带续写提示', () => {
     const parsed = splitRphubMessages([
         { role: 'user', content: '开场' },
