@@ -12042,9 +12042,14 @@ let removedProviderConfigCleared = false;
             );
         };
 
-        const isMessageThinkingOrRunning = (message) => {
-            // 只要该消息有正在运行的工具调用（含主模型工具交接阶段与另配模型生图 Tag 规范化），保持时间线展开
-            if (Array.isArray(message?.toolCalls) && message.toolCalls.some(tc => tc && TOOL_CALL_RUNNING_STATUSES.includes(getToolCallEffectiveStatus(tc)))) {
+        const isMessageThinkingOrRunning = (message, { includeAux = true } = {}) => {
+            // 只要该消息有正在运行的工具调用（含主模型工具交接阶段与另配模型生图 Tag 规范化），保持时间线展开；
+            // 但底部消息操作栏应忽略 mode === 'aux' 的后台出图辅助任务，避免正文明明生成完却隐藏重试/删除/语音/复制按钮。
+            if (Array.isArray(message?.toolCalls) && message.toolCalls.some(tc => (
+                tc
+                && (includeAux || tc.mode !== 'aux')
+                && TOOL_CALL_RUNNING_STATUSES.includes(getToolCallEffectiveStatus(tc))
+            ))) {
                 return true;
             }
             const isLast = chatHistory.value && chatHistory.value[chatHistory.value.length - 1] === message;
