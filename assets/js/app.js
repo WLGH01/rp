@@ -3603,7 +3603,7 @@ let removedProviderConfigCleared = false;
                 settings.imageCacheMaxEntries = Math.max(100, Math.min(200000,
                     Math.round(Number(settings.imageCacheMaxEntries) || 20000)));
                 // 服务端模式下历史图缓存由服务端 SQLite 托管、按需查询，启动时只拉条数统计（几十字节），不再全量同步几万条进内存。
-                if (serverClient && serverAuth.enabled && serverAuth.authenticated && typeof serverClient.getImageCacheStats === 'function') {
+                if (serverClient && serverAuth.enabled && serverAuth.user && typeof serverClient.getImageCacheStats === 'function') {
                     completedImageJobsByTag.clear();
                     missingServerImageTagKeys.clear();
                     serverClient.getImageCacheStats().then((stats) => {
@@ -4693,7 +4693,7 @@ let removedProviderConfigCleared = false;
         const isServerImageCacheEnabled = () => Boolean(
             serverClient
             && serverAuth.enabled
-            && serverAuth.authenticated
+            && serverAuth.user
             && typeof serverClient.lookupImageCache === 'function'
             && typeof serverClient.upsertImageCacheEntry === 'function'
         );
@@ -8033,7 +8033,7 @@ let removedProviderConfigCleared = false;
         };
 
         const evictInactiveFullCharacters = (keepUuid = '') => {
-            if (!(serverClient && serverAuth.enabled && serverAuth.authenticated && typeof serverClient.fetchCharacterDetail === 'function')) {
+            if (!(serverClient && serverAuth.enabled && serverAuth.user && typeof serverClient.fetchCharacterDetail === 'function')) {
                 return;
             }
             const activeUuid = characters.value[currentCharacterIndex.value]?.uuid || '';
@@ -8063,7 +8063,7 @@ let removedProviderConfigCleared = false;
                 touchLoadedCharacterLru(current.uuid);
                 return current;
             }
-            if (!(serverClient && serverAuth.enabled && serverAuth.authenticated && typeof serverClient.fetchCharacterDetail === 'function')) {
+            if (!(serverClient && serverAuth.enabled && serverAuth.user && typeof serverClient.fetchCharacterDetail === 'function')) {
                 return current;
             }
             const uuid = current.uuid;
