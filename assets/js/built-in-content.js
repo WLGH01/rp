@@ -123,7 +123,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         if (isAcp) {
             return [
                 '<active_tools>',
-                '当前为 Google Antigravity ACP 通道，请使用以下专用标签调用 RPHub 站内工具（绝不要调用本机文件/终端/代码工具）：',
+                '当前为 Google Antigravity ACP 通道，若需使用 RPHub 站内工具，请使用以下专用标签：',
                 '<rphub_tool_call>{"name":"工具名","arguments":{...}}</rphub_tool_call>',
                 `当前策略：${aggressivenessLabel}。${reminder}`,
                 `本轮最多进行 ${maxRounds} 轮工具调用，每次最多 5 项。需要调用工具时，可先写简短分析（如有），然后仅输出一个或多个 <rphub_tool_call>...</rphub_tool_call> 标签并立即结束本轮回复，不要提前编造工具结果或写出最终正文；系统会在下一条 [Tool] 消息中返回结果，取得结果后再写出正式回复。`,

@@ -64,6 +64,29 @@ const isSessionNotFoundError = (error) => {
     return /session.*not found|unknown session|invalid session|session.*closed/.test(msg);
 };
 
+// Antigravity Runtime 会把上游 API 错误/风控提示以 "⚠ ..." 文本流形式发回，
+// 并在内部持续重试数分钟导致卡死超时。识别后立即中止并转为结构化错误，不污染对话正文。
+const ACP_SOFT_ERROR_RE = /^\s*(?:⚠|The prompt could not be submitted|Generative AI Prohibited Use policy|Your prompt contains sensitive words)/i;
+const classifyAcpSoftError = (text) => {
+    const raw = sanitizeLogText(String(text || '').trim(), 300);
+    const lower = raw.toLowerCase();
+    const err = new Error(raw || 'Antigravity ACP 返回上游错误');
+    if (lower.includes('resource_exhausted') || lower.includes('code 429') || lower.includes('quota')) {
+        err.statusCode = 429;
+        err.code = 'RESOURCE_EXHAUSTED';
+    } else if (lower.includes('verification required') || lower.includes('valid license') || lower.includes('#3501')) {
+        err.statusCode = 403;
+        err.code = 'ACP_ACCOUNT_RESTRICTED';
+    } else if (lower.includes('authentication') || lower.includes('unauthenticated')) {
+        err.statusCode = 401;
+        err.code = 'ACP_UNAUTHENTICATED';
+    } else {
+        err.statusCode = 502;
+        err.code = 'ACP_UPSTREAM_ERROR';
+    }
+    return err;
+};
+
 const resolveDefaultBinary = () => {
     const envBin = String(process.env.ACP_BINARY || '').trim();
     if (envBin) return envBin;
@@ -1061,6 +1084,7 @@ export class AcpRuntimeBridge {
 
             let fullText = '';
             let fullReasoning = '';
+            let softErrorText = '';
             let cancelSent = false;
             let timedOut = false;
             let idleTimer = null;
@@ -1104,6 +1128,16 @@ export class AcpRuntimeBridge {
                     if (kind === 'agent_message_chunk') {
                         const text = typeof update.content?.text === 'string' ? update.content.text : '';
                         if (text) {
+                            if (!fullText && !softErrorText && ACP_SOFT_ERROR_RE.test(text)) {
+                                softErrorText = text.trim();
+                                // 立即取消，防止 agy 内部连续重试数分钟拖死请求
+                                sendCancel();
+                                return;
+                            }
+                            if (softErrorText) {
+                                if (softErrorText.length < 400) softErrorText += text;
+                                return;
+                            }
                             fullText += text;
                             onEvent?.({ type: 'text', text });
                         }
@@ -1140,6 +1174,10 @@ export class AcpRuntimeBridge {
                 // 防止强制退出后底层 RPC 晚到 reject 造成 unhandledRejection
                 promptRpcPromise.catch(() => {});
                 const promptResult = await Promise.race([promptRpcPromise, forceCancelPromise]);
+
+                if (softErrorText) {
+                    throw classifyAcpSoftError(softErrorText);
+                }
 
                 if (timedOut) {
                     const err = new Error('Antigravity ACP 响应超时，请稍后重试');

@@ -76,12 +76,7 @@ export const buildRpSystemPrompt = (systemSegments = []) => {
     const framing = [
         '[RPHub Interactive Roleplay Context]',
         'You are responding inside RPHub, an interactive roleplay and creative writing client.',
-        'Follow the RPHub system instructions, character card, worldbook entries, and conversation context below faithfully.',
-        'Important constraints:',
-        '- Output ONLY the roleplay / requested text response directly.',
-        '- Preserve ALL RPHub formatting tags required by the instructions below (such as <cot>/<thinking> analysis blocks, image###...### tags, [[voice:...]] tags, <ui_template_updates>, and <rphub_tool_call> blocks when tools are provided).',
-        '- Do NOT invoke coding, filesystem, shell, terminal, or workspace tools.',
-        '- Do NOT mention local directories, repositories, IDE tools, or coding-agent workflows.'
+        'Answer directly from the conversation context and follow all RPHub system instructions, character card, worldbook entries, and formatting tags (such as <cot>/<thinking>, image###...###, [[voice:...]], <ui_template_updates>, and <rphub_tool_call> when described below) faithfully.'
     ].join('\n');
 
     if (!cleaned.length) return framing;
