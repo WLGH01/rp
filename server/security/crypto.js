@@ -121,15 +121,27 @@ export const maskSecret = (value) => {
 export const isMaskedPlaceholder = (value) => typeof value === 'string' && value.includes('••••');
 
 // 从 RPHub settings 对象中剥离所有敏感凭据，返回 { publicSettings, secrets }。
-const TOP_LEVEL_SECRET_KEYS = [
-    'apiKey',
+// 全部凭据落盘时均以 AES-256-GCM 静态加密存于 secrets_encrypted（settings_json 中不留明文）。
+// 其中：
+//   - apiKey / apiProviderKeys 由服务端 /v1/proxy/chat/completions 代理代发，绝不向前端回传明文；
+//   - CLIENT_DIRECT_SECRET_KEYS（生图 / TTS / 局域网 ACP 桥接令牌）由浏览器直连对应服务，
+//     在已登录用户拉取自己的 /v1/settings 时从 secrets_encrypted 解密回填，避免刷新或更新镜像后变空。
+export const CLIENT_DIRECT_SECRET_KEYS = [
     'imageGenKey',
     'naiOfficialToken',
     'ttsMinimaxKey',
     'ttsNovelKey',
+    'ttsNovelToken',
     'ttsMimoKey',
     'acpRemoteToken'
 ];
+
+const TOP_LEVEL_SECRET_KEYS = [
+    'apiKey',
+    ...CLIENT_DIRECT_SECRET_KEYS
+];
+
+const CLIENT_DIRECT_SECRET_SET = new Set(CLIENT_DIRECT_SECRET_KEYS);
 
 export const splitSettingsAndSecrets = (incomingSettings = {}, existingSecrets = {}) => {
     const publicSettings = incomingSettings && typeof incomingSettings === 'object'
@@ -137,7 +149,8 @@ export const splitSettingsAndSecrets = (incomingSettings = {}, existingSecrets =
         : {};
     const secrets = {
         top: { ...(existingSecrets?.top || {}) },
-        apiProviderKeys: { ...(existingSecrets?.apiProviderKeys || {}) }
+        apiProviderKeys: { ...(existingSecrets?.apiProviderKeys || {}) },
+        ...(existingSecrets?.imageEndpointKeys ? { imageEndpointKeys: { ...existingSecrets.imageEndpointKeys } } : {})
     };
 
     for (const key of TOP_LEVEL_SECRET_KEYS) {
@@ -147,9 +160,9 @@ export const splitSettingsAndSecrets = (incomingSettings = {}, existingSecrets =
                 delete secrets.top[key];
             } else if (typeof val === 'string' && val.trim() && !isMaskedPlaceholder(val)) {
                 secrets.top[key] = val.trim();
-            } else if (val === '') {
-                // 仅当显式传空串且该字段不在 masked 态时保留为空或清除由 clearSecrets 控制；
-                // 为防止未编辑其它设置时误清空密钥，显式清空通过 secretActions.clear 触发。
+            } else if (val === '' && CLIENT_DIRECT_SECRET_SET.has(key)) {
+                // 客户端直连类密钥在界面输入框中已回填，用户主动清空时同步清除
+                delete secrets.top[key];
             }
             delete publicSettings[key];
         }
@@ -174,7 +187,7 @@ export const splitSettingsAndSecrets = (incomingSettings = {}, existingSecrets =
             const epId = String(copy.id || '').trim();
             if (Object.prototype.hasOwnProperty.call(copy, 'key')) {
                 const rawKey = copy.key;
-                if (rawKey === null && epId) {
+                if ((rawKey === null || rawKey === '') && epId) {
                     delete secrets.imageEndpointKeys[epId];
                 } else if (epId && typeof rawKey === 'string' && rawKey.trim() && !isMaskedPlaceholder(rawKey)) {
                     secrets.imageEndpointKeys[epId] = rawKey.trim();
@@ -192,6 +205,29 @@ export const splitSettingsAndSecrets = (incomingSettings = {}, existingSecrets =
     }
 
     return { publicSettings, secrets };
+};
+
+/**
+ * 为已认证的所属用户回填浏览器直连所需的生图 / TTS / 远程桥接密钥；
+ * 绝不回填 LLM apiKey / apiProviderKeys（由服务端代理代发）。
+ */
+export const hydrateClientDirectSecrets = (publicSettings = {}, secrets = {}) => {
+    const out = publicSettings && typeof publicSettings === 'object'
+        ? JSON.parse(JSON.stringify(publicSettings))
+        : {};
+    for (const key of CLIENT_DIRECT_SECRET_KEYS) {
+        const val = String(secrets?.top?.[key] || '').trim();
+        if (val) out[key] = val;
+    }
+    if (Array.isArray(out.savedImageEndpoints) && secrets?.imageEndpointKeys && typeof secrets.imageEndpointKeys === 'object') {
+        out.savedImageEndpoints = out.savedImageEndpoints.map((ep) => {
+            if (!ep || typeof ep !== 'object') return ep;
+            const epId = String(ep.id || '').trim();
+            const storedKey = epId ? String(secrets.imageEndpointKeys[epId] || '').trim() : '';
+            return storedKey ? { ...ep, key: storedKey } : ep;
+        });
+    }
+    return out;
 };
 
 export const applyClearSecrets = (secrets, clearList = []) => {

@@ -170,10 +170,37 @@ try {
         assert.ok(rawRow.secrets_encrypted.startsWith('v1:'), 'secrets_encrypted 必须为 AES-256-GCM 密文');
         assert.ok(!rawRow.secrets_encrypted.includes(secretKeyVal), '密文中不得出现明文');
 
-        // GET /v1/settings 绝不下发明文
+        // GET /v1/settings 绝不下发明文 LLM Key
         const getRes = await api('/v1/settings', { token: adminToken });
         assert.ok(!JSON.stringify(getRes.data).includes(secretKeyVal), '接口返回严禁泄露明文 Key');
         assert.equal(getRes.data.secretStatus.apiProviderKeys.deepseek.masked, 'sk-••••9999');
+
+        // 浏览器直连类密钥（生图 / TTS / 端点密钥）静态加密落盘，拉取设置时自动回填不丢失
+        const saveClientKeys = await api('/v1/settings', {
+            method: 'PUT',
+            token: adminToken,
+            body: {
+                settings: {
+                    apiProviderId: 'deepseek',
+                    imageGenKey: 'img-secret-1111',
+                    naiOfficialToken: 'pst-nai-2222',
+                    ttsMimoKey: 'mimo-key-3333',
+                    ttsNovelToken: 'novel-tts-4444',
+                    savedImageEndpoints: [{ id: 'ep-1', name: 'NAI', url: 'https://example.com', key: 'ep-key-5555' }]
+                }
+            }
+        });
+        assert.equal(saveClientKeys.status, 200);
+        const rawAfter = app.db.prepare('SELECT settings_json, secrets_encrypted FROM user_settings WHERE user_id = ?').get(adminUser.id);
+        assert.ok(!rawAfter.settings_json.includes('img-secret-1111'), 'settings_json 不得存明文生图密钥');
+        assert.ok(!rawAfter.settings_json.includes('mimo-key-3333'), 'settings_json 不得存明文 TTS 密钥');
+        const reloaded = await api('/v1/settings', { token: adminToken });
+        assert.equal(reloaded.data.settings.imageGenKey, 'img-secret-1111');
+        assert.equal(reloaded.data.settings.naiOfficialToken, 'pst-nai-2222');
+        assert.equal(reloaded.data.settings.ttsMimoKey, 'mimo-key-3333');
+        assert.equal(reloaded.data.settings.ttsNovelToken, 'novel-tts-4444');
+        assert.equal(reloaded.data.settings.savedImageEndpoints[0].key, 'ep-key-5555');
+        assert.ok(!JSON.stringify(reloaded.data).includes(secretKeyVal), 'LLM API Key 仍严禁下发明文');
 
         // 服务端加密密钥代理流式透传
         const streamRes = await fetch(`${baseUrl}/v1/proxy/chat/completions`, {

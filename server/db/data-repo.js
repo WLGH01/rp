@@ -11,6 +11,7 @@ import {
     buildMaskedSecretSummary,
     decryptJson,
     encryptJson,
+    hydrateClientDirectSecrets,
     splitSettingsAndSecrets
 } from '../security/crypto.js';
 
@@ -166,7 +167,7 @@ export const createDataRepo = (db, config) => {
         const row = ensureSettingsRow(userId);
         const secrets = decryptJson(row.secrets_encrypted, config.secretKey);
         return {
-            settings: safeJsonParse(row.settings_json, {}),
+            settings: hydrateClientDirectSecrets(safeJsonParse(row.settings_json, {}), secrets),
             secretStatus: buildMaskedSecretSummary(secrets),
             memorySettings: safeJsonParse(row.memory_settings_json, {}),
             worldinfoSettings: safeJsonParse(row.worldinfo_settings_json, {}),
