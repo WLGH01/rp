@@ -1866,18 +1866,34 @@ let removedProviderConfigCleared = false;
         );
         let workshopImportPending = false;
         let squareImportPending = false;
-        const getSquareFrame = () => document.querySelector(`iframe[src="${squareUrl.value}"]`);
+        const getSquareOrigin = () => new URL(squareUrl.value).origin;
+        const getSquareFrame = () => (
+            document.querySelector(`iframe[src="${squareUrl.value}"]`)
+            || document.querySelector(`iframe[src^="${getSquareOrigin()}"]`)
+        );
         // The plaza follows RP-Hub's day/night theme while it is embedded here.
         const sendSquareTheme = (target = getSquareFrame()?.contentWindow) => target?.postMessage(
-            { type: 'RPHUB_THEME', theme: document.documentElement.dataset.appTheme }, new URL(squareUrl.value).origin
+            { type: 'RPHUB_THEME', theme: document.documentElement.dataset.appTheme }, getSquareOrigin()
         );
         const handleSquareThemeChange = () => sendSquareTheme();
         window.addEventListener('rphub-theme-change', handleSquareThemeChange);
+        const normalizeSquareCardBytes = async (rawBuffer) => {
+            if (rawBuffer instanceof ArrayBuffer || Object.prototype.toString.call(rawBuffer) === '[object ArrayBuffer]') {
+                return new Uint8Array(rawBuffer);
+            }
+            if (ArrayBuffer.isView(rawBuffer)) {
+                return new Uint8Array(rawBuffer.buffer, rawBuffer.byteOffset, rawBuffer.byteLength);
+            }
+            if (typeof Blob !== 'undefined' && rawBuffer instanceof Blob) {
+                return new Uint8Array(await rawBuffer.arrayBuffer());
+            }
+            return null;
+        };
         // Each embedded page may only use its own message bridge.
         const handleWindowMessage = async (event) => {
             if (['RPH_FORUM_READY', 'RPH_FORUM_IMPORT_CARD', 'RPH_FORUM_THEME_REQUEST'].includes(event.data?.type)) {
                 const iframe = getSquareFrame();
-                if (!iframe || event.source !== iframe.contentWindow || event.origin !== new URL(squareUrl.value).origin) return;
+                if (!iframe || event.source !== iframe.contentWindow || event.origin !== getSquareOrigin()) return;
                 if (event.data.type === 'RPH_FORUM_THEME_REQUEST') {
                     sendSquareTheme(event.source);
                     return;
@@ -1895,17 +1911,21 @@ let removedProviderConfigCleared = false;
                 }
                 squareImportPending = true;
                 try {
-                    if (!(buffer instanceof ArrayBuffer) || !buffer.byteLength || buffer.byteLength > 100 * 1024 * 1024) {
+                    const bytes = await normalizeSquareCardBytes(buffer);
+                    if (!bytes || !bytes.byteLength || bytes.byteLength > 100 * 1024 * 1024) {
                         throw new Error('角色卡文件无效或超过 100 MB');
                     }
-                    const { data } = cardUtils.parsePngCharacterData(buffer);
+                    const parsed = await cardUtils.parseCharacterCardBuffer(bytes);
+                    const data = parsed.data;
                     const source = data?.data || data;
                     if (!source || typeof source.name !== 'string' || !source.name.trim()) throw new Error('角色卡缺少有效名称');
-                    const avatar = await shrinkAvatarDataUrl(await cardUtils.blobToDataUrl(new Blob([buffer], { type: 'image/png' })));
+                    const avatar = parsed.format === 'png'
+                        ? await shrinkAvatarBlob(new Blob([bytes], { type: 'image/png' }))
+                        : null;
                     const char = await importCharacterData(data, avatar, { activate: false });
                     try {
                         const index = characters.value.findIndex(item => item.uuid === char.uuid);
-                        if (!await selectCharacter(index, false, { silent: true })) throw new Error('切换未完成');
+                        if (index < 0 || !await selectCharacter(index, false, { silent: true })) throw new Error('切换未完成');
                     } catch (error) {
                         console.error('Square character switch failed:', error);
                         throw new Error('角色卡已导入，但自动切换未完成，请在角色库手动选择，无需重复导入');
@@ -3312,13 +3332,15 @@ let removedProviderConfigCleared = false;
             syncSettingsToGenerator();
         };
 
-        // Square State
+        // Square State（首次打开后保活，避免切页重载海外站点或打断正在下载的卡片）
+        const hasOpenedSquare = ref(false);
         const isSquareLoading = ref(true);
         const squareUrl = ref('https://rphforum.zeabur.app/');
 
         const onSquareLoad = () => {
             isSquareLoading.value = false;
-            getSquareFrame()?.contentWindow.postMessage({ type: 'RPHUB_IMPORT_READY' }, new URL(squareUrl.value).origin);
+            getSquareFrame()?.contentWindow?.postMessage({ type: 'RPHUB_IMPORT_READY' }, getSquareOrigin());
+            sendSquareTheme();
         };
 
         // Novel State
@@ -3383,8 +3405,12 @@ let removedProviderConfigCleared = false;
                 isGeneratorLoading.value = true;
                 generatorUrl.value = `./character/index.html?t=${Date.now()}`;
             } else if (newView === 'square') {
-                isSquareLoading.value = true;
-                squareUrl.value = `https://rphforum.zeabur.app/?t=${Date.now()}`;
+                if (!hasOpenedSquare.value) {
+                    hasOpenedSquare.value = true;
+                    isSquareLoading.value = true;
+                } else {
+                    sendSquareTheme();
+                }
             } else if (newView === 'novel') {
                 isNovelLoading.value = true;
                 novelUrl.value = `./novel/index.html?t=${Date.now()}`;
@@ -13905,7 +13931,13 @@ let removedProviderConfigCleared = false;
             characters.value.push(char);
             if (save) {
                 try {
-                    await saveCharactersNow();
+                    if (serverAuth.enabled && serverClient?.upsertCharacter) {
+                        // 服务端模式走单卡增量落盘 POST /v1/characters，避免导入单卡时全量重传整个角色库导致超时或 413。
+                        const savedCard = await serverClient.upsertCharacter(unwrapForStorage(char));
+                        if (savedCard?.avatar) char.avatar = savedCard.avatar;
+                    } else {
+                        await saveCharactersNow();
+                    }
                 } catch (error) {
                     const index = characters.value.findIndex(item => item.uuid === char.uuid);
                     if (index >= 0) characters.value.splice(index, 1);
@@ -15327,7 +15359,7 @@ let removedProviderConfigCleared = false;
             chatRoundStats, conversationBodyLength, summaryCompressedBodyLength, summaryCompressionRate,
             editingCharacter, editingPreset, editingUiTemplate, toasts, chatContainer, isChatFullscreen, isMobileKeyboardOpen, inputBox, messageElements,
             isGeneratorLoading, generatorUrl, onGeneratorLoad, // Generator exports
-            isSquareLoading, squareUrl, onSquareLoad, // Square exports
+            hasOpenedSquare, isSquareLoading, squareUrl, onSquareLoad, // Square exports
             isNovelLoading, novelUrl, onNovelLoad, // Novel exports
             editorTab, characterDisplayLimit, hasOpenedCharacterManager, isDesktopCharacterLayout, characterGridView, characterDeck, useCharacterDeck, displayedCharacters, loadMoreCharacters, getCharacterWICount, getCharacterRegexCount,
             isAutoImageGenEnabled,

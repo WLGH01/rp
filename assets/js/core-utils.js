@@ -153,6 +153,41 @@ const shrinkAvatarDataUrl = async (dataUrl, options = {}) => {
     }
 };
 
+// 直接从 Blob 压缩头像（ObjectURL → Canvas JPEG），避免大 PNG 先转几十 MB Base64 再解码导致卡顿。
+const shrinkAvatarBlob = async (blob, options = {}) => {
+    if (!blob || !blob.size) return '';
+    const maxWidth = Number(options.maxWidth) > 0 ? Number(options.maxWidth) : AVATAR_MAX_WIDTH;
+    const quality = Number(options.quality) > 0 ? Number(options.quality) : AVATAR_QUALITY;
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Image !== 'undefined') {
+        const objectUrl = URL.createObjectURL(blob);
+        try {
+            const image = await new Promise((resolve, reject) => {
+                const element = new Image();
+                element.onload = () => resolve(element);
+                element.onerror = () => reject(new Error('头像解码失败'));
+                element.src = objectUrl;
+            });
+            const scale = Math.min(1, maxWidth / Math.max(1, image.width));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(image.width * scale));
+            canvas.height = Math.max(1, Math.round(image.height * scale));
+            const context = canvas.getContext('2d');
+            context.fillStyle = '#FFFFFF';
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            context.drawImage(image, 0, 0, canvas.width, canvas.height);
+            const compressed = canvas.toDataURL('image/jpeg', quality);
+            if (compressed && compressed.startsWith('data:image/')) {
+                return compressed;
+            }
+        } catch {
+            // 回落下方常规 DataURL 压缩链路
+        } finally {
+            URL.revokeObjectURL(objectUrl);
+        }
+    }
+    return shrinkAvatarDataUrl(await window.RPHubCardUtils.blobToDataUrl(blob), options);
+};
+
 // 判断一个头像是否值得压缩（给「一键压缩」统计用）。
 const isAvatarWorthShrinking = (dataUrl) => {
     const text = String(dataUrl || '');
@@ -702,6 +737,98 @@ window.RPHubUtils = {
         }
     };
 
+    const inflateZlibBytes = async (bytes) => {
+        if (typeof DecompressionStream !== 'function') return null;
+        try {
+            const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'));
+            const buf = await new Response(stream).arrayBuffer();
+            return new Uint8Array(buf);
+        } catch {
+            return null;
+        }
+    };
+
+    const readPngChunksAsync = async (buffer) => {
+        const chunks = readPngChunks(buffer);
+        if (chunks.chara || chunks.ccv3) return chunks;
+        // 兜底：若角色卡使用了 zlib 压缩的 zTXt 或压缩 iTXt，通过原生 DecompressionStream 解压
+        const bytes = toBytes(buffer);
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        let offset = 8;
+        try {
+            while (offset + 8 <= bytes.byteLength) {
+                const length = view.getUint32(offset, false);
+                const type = String.fromCharCode(
+                    view.getUint8(offset + 4),
+                    view.getUint8(offset + 5),
+                    view.getUint8(offset + 6),
+                    view.getUint8(offset + 7)
+                );
+                const dataStart = offset + 8;
+                const dataEnd = dataStart + length;
+                if (dataEnd + 4 > bytes.byteLength) break;
+
+                if (type === 'zTXt' || type === 'iTXt') {
+                    const data = bytes.slice(dataStart, dataEnd);
+                    let cursor = 0;
+                    while (cursor < data.length && data[cursor] !== 0) cursor += 1;
+                    const key = decodeUtf8(data.slice(0, cursor));
+                    cursor += 1;
+                    if (type === 'zTXt' && key && cursor + 1 < data.length && data[cursor] === 0) {
+                        const inflated = await inflateZlibBytes(data.slice(cursor + 1));
+                        if (inflated) chunks[key] = decodeUtf8(inflated);
+                    } else if (type === 'iTXt' && key && cursor + 2 <= data.length) {
+                        const compressionFlag = data[cursor];
+                        const compressionMethod = data[cursor + 1];
+                        cursor += 2;
+                        while (cursor < data.length && data[cursor] !== 0) cursor += 1;
+                        cursor += 1;
+                        while (cursor < data.length && data[cursor] !== 0) cursor += 1;
+                        cursor += 1;
+                        if (compressionFlag === 1 && compressionMethod === 0 && cursor < data.length) {
+                            const inflated = await inflateZlibBytes(data.slice(cursor));
+                            if (inflated) chunks[key] = decodeUtf8(inflated);
+                        }
+                    }
+                }
+                offset += 12 + length;
+            }
+        } catch (error) {
+            console.warn('PNG compressed chunk read failed:', error);
+        }
+        return chunks;
+    };
+
+    const isPngBuffer = (bytes) => (
+        bytes.byteLength >= 8
+        && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47
+        && bytes[4] === 0x0D && bytes[5] === 0x0A && bytes[6] === 0x1A && bytes[7] === 0x0A
+    );
+
+    const parseCharacterCardBuffer = async (input) => {
+        const bytes = toBytes(input);
+        if (!bytes.byteLength) throw new Error('角色卡文件为空');
+        if (isPngBuffer(bytes)) {
+            const chunks = await readPngChunksAsync(bytes);
+            const payload = findPngCharacterPayload(chunks);
+            if (!payload) {
+                const error = new Error('PNG 中未找到角色卡数据');
+                error.chunks = chunks;
+                throw error;
+            }
+            return { format: 'png', bytes, chunks, payload, data: parseCharacterPayload(payload) };
+        }
+        const text = decodeUtf8(bytes).replace(/^\uFEFF/, '').trim();
+        if (text.startsWith('{')) {
+            try {
+                return { format: 'json', bytes, data: JSON.parse(text) };
+            } catch (error) {
+                throw new Error(`角色卡 JSON 解析失败：${error.message}`);
+            }
+        }
+        throw new Error('不支持的角色卡文件格式（仅支持 PNG / JSON）');
+    };
+
     const parsePngCharacterData = (buffer) => {
         const chunks = readPngChunks(buffer);
         const payload = findPngCharacterPayload(chunks);
@@ -1183,10 +1310,12 @@ window.RPHubUtils = {
         normalizeRegexModifiers,
         normalizeWorldInfoEntry,
         parseImportedCharacterCard,
+        parseCharacterCardBuffer,
         parseCharacterPayload,
         parseWorldInfoKeysText,
         parsePngCharacterData,
         readPngChunks,
+        readPngChunksAsync,
         toBoolean,
         toNumber,
         toRegexExportEntry,

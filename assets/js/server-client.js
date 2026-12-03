@@ -235,9 +235,18 @@
         timeoutMs: 15_000
     });
 
-    // --- 角色卡按需详情读取 ---
+    // --- 角色卡按需详情读取与单卡保存 ---
     const fetchCharacterDetail = async (uuid) => {
         const res = await apiRequest(`/v1/characters/${encodeURIComponent(uuid)}`, { timeoutMs: 15_000 });
+        return res?.character || null;
+    };
+
+    const upsertCharacter = async (character) => {
+        const res = await apiRequest('/v1/characters', {
+            method: 'POST',
+            body: { character },
+            timeoutMs: 30_000
+        });
         return res?.character || null;
     };
 
@@ -492,6 +501,7 @@
         upsertImageCacheEntry,
         pruneImageCache,
         fetchCharacterDetail,
+        upsertCharacter,
         clearSettingsSecret,
         getSecretStatus,
         isProviderKeyConfiguredOnServer,
