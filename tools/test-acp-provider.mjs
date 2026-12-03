@@ -186,12 +186,13 @@ check('resolveAcpModelAndThought 遵守 Runtime 实际能力与档位', () => {
     );
 });
 
-check('sanitizeLogText 脱敏 Bearer / OAuth / Refresh Token / API Key', () => {
-    const dirty = 'Authorization: Bearer ya29.a0AfH6SMB_secret_token refresh_token=1//09abcdef123456789 key=sk-secret1234567890';
+check('sanitizeLogText 脱敏 Bearer / OAuth / Refresh Token / API Key / OAuth code', () => {
+    const dirty = 'Authorization: Bearer ya29.a0AfH6SMB_secret_token refresh_token=1//09abcdef123456789 key=sk-secret1234567890 https://antigravity.google/oauth-callback?state=abc123&code=4/0AX4XfWh_secret_code';
     const clean = sanitizeLogText(dirty);
     assert.ok(!clean.includes('ya29.'));
     assert.ok(!clean.includes('1//09abcdef'));
     assert.ok(!clean.includes('sk-secret1234567890'));
+    assert.ok(!clean.includes('4/0AX4XfWh_secret_code'));
     assert.ok(clean.includes('[REDACTED]'));
 });
 
@@ -738,12 +739,164 @@ await checkAsync('index.html / app.js / docker 配置接线完整', async () => 
     assert.ok(indexHtml.includes('startAcpLogin') && indexHtml.includes('logoutAcp'), 'index.html 必须暴露官方登录/退出控件');
     assert.ok(appJs.includes('const acpProvider = window.RPHubAcpProvider;'), 'app.js 必须引入 RPHubAcpProvider');
     assert.ok(appJs.includes("if (target.kind === 'acp')"), 'app.js 统一出口必须原生分流到 ACP Provider');
-    assert.ok(appJs.includes('isAcpApiProvider, acpState, refreshAcpStatus, startAcpLogin, logoutAcp, resetCurrentAcpSession'), 'app.js return 白名单必须暴露 ACP 状态与方法');
+    assert.ok(appJs.includes('isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession'), 'app.js return 白名单必须暴露 ACP 状态与方法');
     assert.ok(nginxConf.includes('location /api/v1/acp/') && nginxConf.includes('proxy_buffering off;'), 'nginx 必须为 ACP SSE 关闭缓冲');
-    assert.ok(dockerfile.includes('sync-server/acp-runtime.js') && dockerfile.includes('sync-server/acp-message-adapter.js'), 'Dockerfile 必须打包 ACP 桥接模块');
+    assert.ok(dockerfile.includes('sync-server/acp-runtime.js') && dockerfile.includes('sync-server/acp-http-handler.js') && dockerfile.includes('sync-server/acp-message-adapter.js'), 'Dockerfile 必须打包 ACP 桥接模块');
     assert.ok(dockerfile.includes('https://antigravity.google/cli/install.sh') && dockerfile.includes('ACP_BINARY=/usr/local/bin/agy'), 'Dockerfile 必须通过官方安装脚本内置 agy');
     assert.ok(entrypoint.includes('acp-home/.gemini') && entrypoint.includes('ln -s'), 'entrypoint.sh 必须将 /root/.gemini 持久化到 DATA_DIR');
+    assert.ok(indexHtml.includes('setAcpConnectionMode') && indexHtml.includes('acpState.pendingAuthUrl') && indexHtml.includes('getAcpAuthMethodLabel'), 'index.html 必须包含双模式切换、中文登录标签与无界面授权码引导');
 });
+
+// =========================================================================
+// 5. 无浏览器环境官方授权码流 + 方案二独立桌面桥接（含令牌鉴权与中文标签）
+// =========================================================================
+console.log('\n[5] 无浏览器环境授权码流与方案二桌面桥接测试');
+
+check('前端中文登录方式标签与远程桥接地址自动归一化', () => {
+    assert.equal(acpFrontend.getAuthMethodLabel({ id: 'oauth-personal', name: 'Log in with Google' }), '使用 Google 个人账号登录');
+    assert.equal(acpFrontend.getAuthMethodLabel({ id: 'oauth-business', name: 'Log in with Gemini Enterprise' }), '使用 Gemini Enterprise 企业账号登录');
+    assert.equal(acpFrontend.normalizeAcpRemoteUrl('192.168.1.50:8791'), 'http://192.168.1.50:8791/v1/acp');
+    assert.equal(acpFrontend.normalizeAcpRemoteUrl('http://192.168.1.50:8791/v1/acp/'), 'http://192.168.1.50:8791/v1/acp');
+    const conn = acpFrontend.resolveAcpConnection({ mode: 'remote', remoteUrl: 'http://192.168.1.50:8791', remoteToken: 'lan-secret' });
+    assert.equal(conn.mode, 'remote');
+    assert.equal(conn.endpoint, 'http://192.168.1.50:8791/v1/acp');
+    assert.equal(conn.bridgeToken, 'lan-secret');
+});
+
+const headlessTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'rphub-acp-headless-'));
+const authFlagFile = path.join(headlessTmp, 'authed.flag');
+const mockHeadlessAcp = path.join(headlessTmp, 'mock-headless-acp.mjs');
+const mockHeadlessLogin = path.join(headlessTmp, 'mock-headless-login.mjs');
+
+await fs.writeFile(mockHeadlessAcp, `
+import fs from 'node:fs';
+import readline from 'node:readline';
+const flagFile = ${JSON.stringify(authFlagFile)};
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') {
+        return send({
+            jsonrpc: '2.0', id: msg.id,
+            result: {
+                protocolVersion: 1,
+                agentInfo: { name: 'Mock Headless ACP', version: '1.5.23' },
+                agentCapabilities: { auth: { logout: {} }, _meta: { antigravity: { tier: true, systemPrompt: { append: true } } } },
+                authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }]
+            }
+        });
+    }
+    if (msg.method === 'authenticate') {
+        return send({
+            jsonrpc: '2.0', id: msg.id,
+            error: { code: -32603, message: 'No browser is available here (no graphical display is available to open a browser). Run \`agy acp --login\` in a terminal on this machine, then retry.' }
+        });
+    }
+    if (msg.method === 'session/new') {
+        if (!fs.existsSync(flagFile)) {
+            return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Authentication required' } });
+        }
+        return send({
+            jsonrpc: '2.0', id: msg.id,
+            result: {
+                sessionId: 'headless-sess-1',
+                models: { availableModels: [{ modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' }], currentModelId: 'gemini-4-neon-high' },
+                _meta: { antigravity: { tier: { id: 'g1-pro-tier', name: 'Google AI Pro' } } }
+            }
+        });
+    }
+    if (msg.method === 'session/close') {
+        return send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    }
+});
+`, 'utf8');
+
+await fs.writeFile(mockHeadlessLogin, `
+import fs from 'node:fs';
+import readline from 'node:readline';
+const flagFile = ${JSON.stringify(authFlagFile)};
+process.stdout.write('Open this link in a browser to log in with Google:\\n\\n  https://accounts.google.com/o/oauth2/auth?client_id=test&state=xyz\\n\\nThen paste the authorization code, or the full URL of the page you land on, and press Enter:\\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.once('line', (line) => {
+    if (String(line || '').trim() === 'VALID_OFFICIAL_CODE_123') {
+        fs.writeFileSync(flagFile, '1', 'utf8');
+        process.stdout.write('Logged in successfully.\\n');
+        process.exit(0);
+    } else {
+        process.stderr.write('Invalid code\\n');
+        process.exit(1);
+    }
+});
+`, 'utf8');
+
+const bridgePort = 18960 + Math.floor(Math.random() * 200);
+const bridgeToken = 'test-lan-token-999';
+const bridgeProc = spawn(process.execPath, [path.join(ROOT, 'tools/acp-bridge.mjs'), '--port', String(bridgePort), '--host', '127.0.0.1', '--token', bridgeToken], {
+    env: {
+        ...process.env,
+        DATA_DIR: path.join(headlessTmp, 'data'),
+        ACP_BINARY: process.execPath,
+        ACP_ARGS_JSON: JSON.stringify([mockHeadlessAcp]),
+        ACP_LOGIN_ARGS_JSON: JSON.stringify([mockHeadlessLogin])
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+});
+
+const waitBridgeReady = async () => {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+        try {
+            const res = await fetch(`http://127.0.0.1:${bridgePort}/health`);
+            if (res.ok) return;
+        } catch { }
+        await new Promise(r => setTimeout(r, 120));
+    }
+    throw new Error('acp-bridge 启动超时');
+};
+
+const bridgeEndpoint = `http://127.0.0.1:${bridgePort}/v1/acp`;
+try {
+    await waitBridgeReady();
+
+    await checkAsync('方案二桌面桥接启用令牌时，缺失或错误令牌返回 401 bridge_unauthorized', async () => {
+        let caught = null;
+        try {
+            await acpFrontend.fetchStatus({ endpoint: bridgeEndpoint, bridgeToken: 'wrong', includeQuota: false });
+        } catch (error) {
+            caught = error;
+        }
+        assert.equal(caught?.statusCode, 401);
+        assert.equal(caught?.acpStatus, 'bridge_unauthorized');
+    });
+
+    await checkAsync('无桌面浏览器时 startLogin 自动回落官方 agy acp --login 并通过 completeLogin 完成授权', async () => {
+        const step1 = await acpFrontend.startLogin({ endpoint: bridgeEndpoint, bridgeToken, methodId: 'oauth-personal' });
+        assert.equal(step1.ok, false);
+        assert.equal(step1.needsCodeInput, true);
+        assert.ok(step1.authUrl.startsWith('https://accounts.google.com/o/oauth2/auth'));
+        assert.ok(step1.loginSessionId);
+
+        const step2 = await acpFrontend.completeLogin({
+            endpoint: bridgeEndpoint,
+            bridgeToken,
+            loginSessionId: step1.loginSessionId,
+            codeOrUrl: 'VALID_OFFICIAL_CODE_123'
+        });
+        assert.equal(step2.ok, true, `step2 应成功，实际返回：${JSON.stringify(step2)}`);
+        assert.equal(step2.status.authenticated, true);
+        assert.equal(step2.status.tier?.name, 'Google AI Pro');
+
+        const models = await acpFrontend.fetchModels({ endpoint: bridgeEndpoint, bridgeToken });
+        assert.equal(models.models.length, 1);
+        assert.equal(models.models[0].id, 'gemini-4-neon-high');
+    });
+} finally {
+    bridgeProc.kill();
+    await new Promise(r => setTimeout(r, 300));
+    await fs.rm(headlessTmp, { recursive: true, force: true });
+}
 
 await fs.rm(tmpRoot, { recursive: true, force: true });
 

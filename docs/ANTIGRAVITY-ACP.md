@@ -82,22 +82,36 @@ $env:SYNC_PORT="8791"; node tools/serve.mjs 8788
 
 随后浏览器打开 `http://127.0.0.1:8788/`。
 
-### 2.3 Docker 与 Unraid 部署说明
+### 2.3 Docker 与 Unraid 部署说明（支持两种可选连接方式）
 
-- `docker/Dockerfile` 在构建镜像时已通过 Google 官方脚本（`https://antigravity.google/cli/install.sh`）内置官方 `agy`（自动选择对应 `linux_amd64_musl` / `linux_arm64_musl` 版本并校验 SHA-512），同时在 `docker/entrypoint.sh` 中自动将 `/root/.gemini` 软链持久化到 `/data/acp-home/.gemini`，因此 **Unraid 更新镜像重建容器后无需重新安装或重新登录**。
-- **Unraid 首次使用步骤**：
-  1. 在 Unraid Docker 页面点击 **Update** 拉取最新 `ghcr.io/wlgh01/rp:latest` 镜像；
-  2. 如果你挂载了自定义宿主机 `/mnt/user/appdata/rp-hub/nginx/default.conf`，请将本仓库 `docker/default.conf` 中的 `location /api/v1/acp/` 段（带 `proxy_buffering off;`）复制到宿主机 `default.conf` 的 `location /api/` 之前，然后重启容器；
-  3. 在 Unraid Web UI 打开 `RP-Hub` 容器的 **Console**（或在 Unraid SSH 执行 `docker exec -it RP-Hub sh`），运行官方登录命令：
-     ```bash
-     agy acp --login
+RPHub 在设置页「Google Antigravity ACP」卡片内提供 **两种可一键切换的连接方式**：
+
+#### 方案一：容器内置 / 本机模式（默认，不依赖电脑开机）
+- `docker/Dockerfile` 在构建镜像时已通过 Google 官方脚本（`https://antigravity.google/cli/install.sh`）内置官方 `agy`（自动选择 `linux_amd64_musl` / `linux_arm64_musl` 并校验 SHA-512），同时在 `docker/entrypoint.sh` 中将 `/root/.gemini` 软链持久化到 `/data/acp-home/.gemini`，**Unraid 更新镜像重建容器后登录态自动保留**。
+- **在网页内直接完成无界面/Docker 官方授权**（不再需要 SSH 或 `curl`）：
+  1. 在 Unraid Docker 页面点击 **Update** 拉取最新 `ghcr.io/wlgh01/rp:latest`；
+  2. 若挂载了自定义宿主机 `/mnt/user/appdata/rp-hub/nginx/default.conf`，请把本仓库 `docker/default.conf` 的 `location /api/v1/acp/` 段（含 `proxy_buffering off;`）复制到宿主机 `default.conf` 的 `location /api/` 之前并重启容器；
+  3. 打开 RPHub → **设置 → API 连接与服务 → 选择 `Google Antigravity ACP`** → 保持 **方案一：容器内置 / 本机模式**；
+  4. 点击 **登录 Google Antigravity**（或直接点 **授权码方式登录（Docker / 无浏览器）**），系统检测到无桌面浏览器后会自动启动官方 `agy acp --login` 并在页面内弹出两步授权引导：
+     - **步骤 1**：点击「打开 Google 官方授权页」完成 Google 登录；
+     - **步骤 2**：将 Google 授权页显示的授权码（或跳转后的完整 URL）粘贴到输入框，点击「提交完成授权」即可自动生效并刷新模型列表。
+
+#### 方案二：电脑端局域网桥接（直接复用 Windows / macOS / Linux 上已登录的官方 `agy`）
+如果你的电脑上已经安装并登录好官方 `agy`，不想在 Unraid 容器内再次授权，可直接复用电脑端：
+1. 在已装好官方 `agy` 的电脑上启动独立 ACP 桥接服务（零 npm 依赖，只需 Node.js 20+）：
+   - **Windows**：直接双击 `tools/start-acp-bridge.bat`，或在终端运行：
+     ```powershell
+     node tools/acp-bridge.mjs
      ```
-  4. 复制终端打印的 Google 官方授权链接（`https://accounts.google.com/...`），在电脑浏览器中打开并完成 Google 账号登录；
-  5. 授权完成后浏览器跳转到 `http://127.0.0.1:<端口>/?state=...&code=...`（电脑上提示无法连接属正常现象），复制地址栏完整 URL，回到容器 Console 执行：
+   - **macOS / Linux**：
      ```bash
-     curl "<粘贴完整回调 URL>"
+     node tools/acp-bridge.mjs
      ```
-  6. 回到 RPHub 网页 → **设置 → API 连接与服务 → 选择 `Google Antigravity ACP`** → 点击 **刷新状态** 与 **刷新可用模型列表** 即可使用。
+   - 如需加一层局域网访问校验，可加 `--token 你的令牌`（或环境变量 `ACP_BRIDGE_TOKEN`）。
+2. 启动后终端会自动打印本机局域网地址（例如 `http://192.168.1.50:8791/v1/acp`）；
+3. 打开 Unraid 上的 RPHub → **设置 → API 连接与服务 → 选择 `Google Antigravity ACP`** → 切换到 **方案二：电脑端局域网桥接**；
+4. 填入终端打印的地址（以及可选的访问令牌），点击 **刷新状态** 和 **刷新可用模型列表** 即可直接使用。
+   > 注：若 Unraid RPHub 通过 `https://` 访问，浏览器会拦截指向 `http://` 局域网地址的直连（Mixed Content）。此时可改用局域网 `http://` 访问，或在 Unraid nginx 中反代到同源路径（如 `/acp-desktop/v1/acp`）后填入相对路径。
 
 ---
 

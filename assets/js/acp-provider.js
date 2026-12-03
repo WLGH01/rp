@@ -1,5 +1,6 @@
 // Native Google Antigravity ACP Provider for RPHub.
-// Directly speaks to RPHub's native ACP bridge (/api/v1/acp/*) without any OpenAI API translation layer.
+// Directly speaks to RPHub's native ACP bridge (/api/v1/acp/* or desktop LAN bridge)
+// without any OpenAI API translation layer.
 (function () {
     const ACP_PROVIDER_ID = 'antigravity-acp';
     const DEFAULT_ACP_ENDPOINT = '/api/v1/acp';
@@ -7,12 +8,59 @@
     const CONTROL_TIMEOUT_MS = 15000;
     const LOGIN_TIMEOUT_MS = 180000;
 
+    const AUTH_METHOD_LABELS = Object.freeze({
+        'oauth-personal': '使用 Google 个人账号登录',
+        'oauth-business': '使用 Gemini Enterprise 企业账号登录',
+        'gemini-api-key': '使用 Gemini API 密钥',
+        'agent-platform': '使用 Gemini Enterprise Agent Platform（ADC）'
+    });
+
     const isAcpProviderId = (id) => String(id || '').trim() === ACP_PROVIDER_ID;
+
+    const getAuthMethodLabel = (method) => {
+        const id = typeof method === 'string' ? method : String(method?.id || '').trim();
+        if (AUTH_METHOD_LABELS[id]) return AUTH_METHOD_LABELS[id];
+        if (method && typeof method === 'object' && method.name) return String(method.name);
+        return id || AUTH_METHOD_LABELS['oauth-personal'];
+    };
 
     const resolveAcpBaseUrl = (endpoint) => {
         const raw = String(endpoint || '').trim();
         if (!raw) return DEFAULT_ACP_ENDPOINT;
         return raw.replace(/\/+$/, '');
+    };
+
+    const normalizeAcpRemoteUrl = (endpoint) => {
+        let raw = String(endpoint || '').trim();
+        if (!raw) return '';
+        if (!/^https?:\/\//i.test(raw) && !raw.startsWith('/')) {
+            raw = `http://${raw}`;
+        }
+        raw = raw.replace(/\/+$/, '');
+        if (/\/v1\/acp$/i.test(raw) || /\/acp$/i.test(raw)) return raw;
+        return `${raw}/v1/acp`;
+    };
+
+    const resolveAcpConnection = ({ mode = 'local', localEndpoint = '', remoteUrl = '', remoteToken = '' } = {}) => {
+        if (String(mode || 'local') === 'remote') {
+            return {
+                mode: 'remote',
+                endpoint: normalizeAcpRemoteUrl(remoteUrl),
+                bridgeToken: String(remoteToken || '').trim()
+            };
+        }
+        return {
+            mode: 'local',
+            endpoint: resolveAcpBaseUrl(localEndpoint),
+            bridgeToken: ''
+        };
+    };
+
+    const buildBridgeHeaders = (baseHeaders = {}, bridgeToken = '') => {
+        const headers = { ...baseHeaders };
+        const token = String(bridgeToken || '').trim();
+        if (token) headers['X-RPHub-ACP-Token'] = token;
+        return headers;
     };
 
     const generateTurnId = () => {
@@ -29,28 +77,34 @@
         return err;
     };
 
-    const translateAcpError = (message, statusCode = 0, code = '') => {
+    const translateAcpError = (message, statusCode = 0, code = '', acpStatus = '') => {
         const raw = String(message || '').trim();
         const lower = raw.toLowerCase();
+        if (acpStatus === 'bridge_unauthorized' || lower.includes('桥接访问令牌')) {
+            return raw || 'ACP 桥接访问令牌无效或未填写，请核对设置中的「桥接访问令牌」';
+        }
         if (code === 'ENOENT' || lower.includes('未检测到官方 antigravity cli')) {
-            return raw || '未检测到官方 Antigravity CLI（agy），请先安装 Google Antigravity CLI';
+            return raw || '未检测到官方 Antigravity CLI（agy），请更新内置 agy 的容器镜像，或切换到「方案二：电脑端局域网桥接」';
+        }
+        if (lower.includes('no browser is available') || lower.includes('no graphical display')) {
+            return '当前运行环境没有桌面浏览器（如 Unraid / Docker），请使用「授权码方式登录」或在容器终端运行 agy acp --login';
         }
         if (statusCode === 401 || lower.includes('unauthenticated') || lower.includes('尚未登录') || lower.includes('授权')) {
-            return raw || 'Google Antigravity 尚未登录或授权已过期，请在设置中点击登录完成官方授权';
+            return raw || 'Google Antigravity 尚未登录或授权已过期，请在设置中完成官方授权';
         }
         if (statusCode === 404) {
-            return '本地 ACP 桥接服务未就绪（/api/v1/acp 返回 404），请确认已启动同步与 ACP 桥接服务';
+            return 'ACP 桥接服务未就绪（返回 404），请确认服务已更新并正确配置了 /api/v1/acp 或远程桥接地址';
         }
         if (statusCode === 504 || lower.includes('timeout') || lower.includes('超时')) {
             return 'Antigravity ACP 响应超时，请稍后重试';
         }
         if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('load failed')) {
-            return '无法连接到本地 Antigravity ACP 桥接服务，请确认 RPHub 服务正在运行';
+            return '无法连接到 Antigravity ACP 桥接服务，请确认本地/电脑端桥接进程正在运行、地址可达且防火墙已放行';
         }
         return raw || `Antigravity ACP 请求失败（HTTP ${statusCode || '未知'}）`;
     };
 
-    const fetchControlJson = async (url, { method = 'GET', body, timeoutMs = CONTROL_TIMEOUT_MS, signal } = {}) => {
+    const fetchControlJson = async (url, { method = 'GET', body, bridgeToken = '', timeoutMs = CONTROL_TIMEOUT_MS, signal } = {}) => {
         const controller = new AbortController();
         let timedOut = false;
         const timer = setTimeout(() => {
@@ -62,9 +116,15 @@
         else signal?.addEventListener('abort', onAbort, { once: true });
 
         try {
+            const headers = buildBridgeHeaders(
+                body === undefined
+                    ? { Accept: 'application/json' }
+                    : { 'Content-Type': 'application/json', Accept: 'application/json' },
+                bridgeToken
+            );
             const response = await fetch(url, {
                 method,
-                headers: body === undefined ? { Accept: 'application/json' } : { 'Content-Type': 'application/json', Accept: 'application/json' },
+                headers,
                 ...(body === undefined ? {} : { body: JSON.stringify(body) }),
                 signal: controller.signal
             });
@@ -76,7 +136,7 @@
                 data = null;
             }
             if (!response.ok) {
-                const err = new Error(translateAcpError(data?.error || rawText, response.status, data?.code));
+                const err = new Error(translateAcpError(data?.error || rawText, response.status, data?.code, data?.acpStatus));
                 err.statusCode = response.status;
                 err.acpStatus = data?.acpStatus || '';
                 throw err;
@@ -101,16 +161,17 @@
         }
     };
 
-    const fetchStatus = ({ endpoint = '', includeQuota = true, refresh = false, signal } = {}) => {
+    const fetchStatus = ({ endpoint = '', bridgeToken = '', includeQuota = true, refresh = false, signal } = {}) => {
         const base = resolveAcpBaseUrl(endpoint);
         const query = `?quota=${includeQuota ? '1' : '0'}${refresh ? '&refresh=1' : ''}`;
-        return fetchControlJson(`${base}/status${query}`, { method: 'GET', timeoutMs: 25000, signal });
+        return fetchControlJson(`${base}/status${query}`, { method: 'GET', bridgeToken, timeoutMs: 25000, signal });
     };
 
-    const fetchModels = async ({ endpoint = '', refresh = false, signal } = {}) => {
+    const fetchModels = async ({ endpoint = '', bridgeToken = '', refresh = false, signal } = {}) => {
         const base = resolveAcpBaseUrl(endpoint);
         const data = await fetchControlJson(`${base}/models${refresh ? '?refresh=1' : ''}`, {
             method: 'GET',
+            bridgeToken,
             timeoutMs: 30000,
             signal
         });
@@ -127,48 +188,73 @@
         };
     };
 
-    const startLogin = ({ endpoint = '', methodId = 'oauth-personal', signal } = {}) => {
+    const startLogin = ({ endpoint = '', bridgeToken = '', methodId = 'oauth-personal', forceCodeFlow = false, signal } = {}) => {
         const base = resolveAcpBaseUrl(endpoint);
         return fetchControlJson(`${base}/auth/login`, {
             method: 'POST',
-            body: { methodId },
+            bridgeToken,
+            body: { methodId, forceCodeFlow: Boolean(forceCodeFlow) },
             timeoutMs: LOGIN_TIMEOUT_MS,
             signal
         });
     };
 
-    const logout = ({ endpoint = '', signal } = {}) => {
+    const completeLogin = ({ endpoint = '', bridgeToken = '', loginSessionId = '', codeOrUrl = '', signal } = {}) => {
+        const base = resolveAcpBaseUrl(endpoint);
+        return fetchControlJson(`${base}/auth/complete`, {
+            method: 'POST',
+            bridgeToken,
+            body: { loginSessionId, codeOrUrl },
+            timeoutMs: 45000,
+            signal
+        });
+    };
+
+    const cancelLogin = ({ endpoint = '', bridgeToken = '', signal } = {}) => {
+        const base = resolveAcpBaseUrl(endpoint);
+        return fetchControlJson(`${base}/auth/cancel`, {
+            method: 'POST',
+            bridgeToken,
+            body: {},
+            timeoutMs: 10000,
+            signal
+        });
+    };
+
+    const logout = ({ endpoint = '', bridgeToken = '', signal } = {}) => {
         const base = resolveAcpBaseUrl(endpoint);
         return fetchControlJson(`${base}/auth/logout`, {
             method: 'POST',
+            bridgeToken,
             body: {},
             timeoutMs: 20000,
             signal
         });
     };
 
-    const resetSession = ({ endpoint = '', conversationKey = '', signal } = {}) => {
+    const resetSession = ({ endpoint = '', bridgeToken = '', conversationKey = '', signal } = {}) => {
         const base = resolveAcpBaseUrl(endpoint);
         return fetchControlJson(`${base}/sessions/reset`, {
             method: 'POST',
+            bridgeToken,
             body: { conversationKey },
             timeoutMs: 10000,
             signal
         });
     };
 
-    const sendCancel = (base, turnId) => {
+    const sendCancel = (base, turnId, bridgeToken = '') => {
         if (!turnId) return;
         fetch(`${base}/cancel`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: buildBridgeHeaders({ 'Content-Type': 'application/json' }, bridgeToken),
             body: JSON.stringify({ turnId })
         }).catch(() => {});
     };
 
     /**
      * 适配 RPHub 现有 Provider 调用契约：
-     *   输入：{ endpoint, model, messages, reasoningEffort, conversationKey, assistantName,
+     *   输入：{ endpoint, bridgeToken, model, messages, reasoningEffort, conversationKey, assistantName,
      *          resetSession, stream, timeoutMs, signal, onBeforeRequest, onDelta, onUsage, onSession }
      *   返回：{ content, reasoning, toolCalls: [], assistantMessage: null, usage, finishReason, isStream,
      *          acpSessionId, acpSessionReused }
@@ -176,6 +262,7 @@
     const requestChatCompletion = async (options = {}) => {
         const startedAt = Date.now();
         const base = resolveAcpBaseUrl(options.endpoint);
+        const bridgeToken = String(options.bridgeToken || '').trim();
         const turnId = generateTurnId();
         const stream = options.stream !== false;
         const idleTimeoutMs = Math.max(5000, Number(options.timeoutMs) || DEFAULT_TIMEOUT_MS);
@@ -201,13 +288,13 @@
             clearTimeout(idleTimer);
             idleTimer = setTimeout(() => {
                 timedOut = true;
-                sendCancel(base, turnId);
+                sendCancel(base, turnId, bridgeToken);
                 controller.abort();
             }, idleTimeoutMs);
         };
 
         const onUserAbort = () => {
-            sendCancel(base, turnId);
+            sendCancel(base, turnId, bridgeToken);
             controller.abort();
         };
 
@@ -221,10 +308,10 @@
         try {
             const response = await fetch(`${base}/chat`, {
                 method: 'POST',
-                headers: {
+                headers: buildBridgeHeaders({
                     'Content-Type': 'application/json',
                     Accept: stream ? 'text/event-stream, application/json' : 'application/json'
-                },
+                }, bridgeToken),
                 body: JSON.stringify({
                     turnId,
                     conversationKey: String(options.conversationKey || 'default'),
@@ -244,7 +331,7 @@
                 const rawText = await response.text();
                 let payload = null;
                 try { payload = JSON.parse(rawText); } catch (_) { }
-                throw new Error(translateAcpError(payload?.error || rawText, response.status, payload?.code));
+                throw new Error(translateAcpError(payload?.error || rawText, response.status, payload?.code, payload?.acpStatus));
             }
 
             const contentType = String(response.headers.get('content-type') || '').toLowerCase();
@@ -252,7 +339,7 @@
                 const rawText = await response.text();
                 const data = rawText ? JSON.parse(rawText) : {};
                 if (data.ok === false) {
-                    throw new Error(translateAcpError(data.error, response.status, data.code));
+                    throw new Error(translateAcpError(data.error, response.status, data.code, data.acpStatus));
                 }
                 receivedPayload = true;
                 result.isStream = false;
@@ -346,7 +433,7 @@
                     return;
                 }
                 if (eventName === 'error') {
-                    streamError = new Error(translateAcpError(payload.error, payload.statusCode, payload.code));
+                    streamError = new Error(translateAcpError(payload.error, payload.statusCode, payload.code, payload.acpStatus));
                 }
             };
 
@@ -423,12 +510,18 @@
     window.RPHubAcpProvider = Object.freeze({
         ACP_PROVIDER_ID,
         DEFAULT_ACP_ENDPOINT,
+        AUTH_METHOD_LABELS,
         isAcpProviderId,
+        getAuthMethodLabel,
         resolveAcpBaseUrl,
+        normalizeAcpRemoteUrl,
+        resolveAcpConnection,
         translateAcpError,
         fetchStatus,
         fetchModels,
         startLogin,
+        completeLogin,
+        cancelLogin,
         logout,
         resetSession,
         requestChatCompletion

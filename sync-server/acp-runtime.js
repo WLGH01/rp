@@ -29,17 +29,24 @@ const SESSION_IDLE_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_INIT_TIMEOUT_MS = 15000;
 const DEFAULT_RPC_TIMEOUT_MS = 30000;
 const DEFAULT_AUTH_TIMEOUT_MS = 180000;
+const DEFAULT_HEADLESS_LOGIN_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_CHAT_IDLE_TIMEOUT_MS = 120000;
 
-// 脱敏日志：防止任何意外的 token/bearer/key 字符串落入控制台。
+// 脱敏日志：防止任何意外的 token/bearer/key/oauth code 字符串落入控制台。
 export const sanitizeLogText = (value, maxLen = 400) => {
     const text = String(value ?? '')
         .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[REDACTED]')
         .replace(/\bya29\.[A-Za-z0-9._-]{10,}/g, '[REDACTED_OAUTH_TOKEN]')
         .replace(/\b1\/\/[A-Za-z0-9._-]{10,}/g, '[REDACTED_REFRESH_TOKEN]')
         .replace(/\bsk-[A-Za-z0-9_-]{12,}/g, '[REDACTED_KEY]')
-        .replace(/("?(?:access_token|refresh_token|id_token|api_key|apiKey|authorization)"?\s*[:=]\s*"?)[^",\s}]+/gi, '$1[REDACTED]');
+        .replace(/([?&](?:code|state|access_token|refresh_token|id_token)=)[^&\s"'<>]+/gi, '$1[REDACTED]')
+        .replace(/("?(?:access_token|refresh_token|id_token|api_key|apiKey|authorization|codeOrUrl)"?\s*[:=]\s*"?)[^",\s}]+/gi, '$1[REDACTED]');
     return text.length > maxLen ? `${text.slice(0, maxLen)}...` : text;
+};
+
+const isNoBrowserError = (error) => {
+    const msg = String(error?.message || error || '').toLowerCase();
+    return /no browser is available|no graphical display|cannot open browser|xdg-open|unable to open browser/.test(msg);
 };
 
 const isAuthError = (error) => {
@@ -95,12 +102,18 @@ export class AcpRuntimeBridge {
     constructor(options = {}) {
         this.binary = options.binary || resolveDefaultBinary();
         this.args = parseConfiguredArgs(options.args);
+        this.loginArgs = Array.isArray(options.loginArgs)
+            ? options.loginArgs.map(String)
+            : (process.env.ACP_LOGIN_ARGS_JSON
+                ? (() => { try { const parsed = JSON.parse(process.env.ACP_LOGIN_ARGS_JSON); return Array.isArray(parsed) ? parsed.map(String) : ['acp', '--login']; } catch { return ['acp', '--login']; } })()
+                : ['acp', '--login']);
         this.dataDir = options.dataDir || process.env.DATA_DIR || os.tmpdir();
         this.workspaceDir = options.workspaceDir || path.join(this.dataDir, 'acp-workspace');
         this.log = typeof options.log === 'function' ? options.log : (...args) => console.log(new Date().toISOString(), ...args);
         this.enableUsageCli = options.enableUsageCli ?? !process.env.ACP_ARGS_JSON;
 
         this.child = null;
+        this.pendingLogin = null; // { id, child, authUrl, timer, exitPromise }
         this.stdoutBuffer = '';
         this.nextRpcId = 1;
         this.pendingRequests = new Map(); // id -> { resolve, reject, timer, method }
@@ -178,12 +191,12 @@ export class AcpRuntimeBridge {
                 }
             });
             child.on('exit', (code, signal) => {
+                // 只处理当前活跃子进程的退出；已被替换/主动重启的旧子进程异步退出不得干扰新进程。
+                if (this.child !== child) return;
                 const reason = new Error(`Antigravity ACP Runtime 已退出 (code=${code ?? 'null'}, signal=${signal ?? 'null'})`);
                 reason.code = 'ACP_PROCESS_EXITED';
-                if (this.child === child) {
-                    this.child = null;
-                    this.initialized = false;
-                }
+                this.child = null;
+                this.initialized = false;
                 this._rejectAllPending(reason);
                 this.sessions.clear();
             });
@@ -532,16 +545,188 @@ export class AcpRuntimeBridge {
     }
 
     /**
-     * 触发官方 Antigravity ACP 认证流程（调用原生 ACP authenticate RPC）。
+     * 取消正在等待授权码输入的官方 `agy acp --login` 进程。
      */
-    async authenticate({ methodId = 'oauth-personal' } = {}) {
+    cancelInteractiveLogin() {
+        const pending = this.pendingLogin;
+        if (!pending) return false;
+        this.pendingLogin = null;
+        clearTimeout(pending.timer);
+        try { pending.child.kill(); } catch { }
+        return true;
+    }
+
+    /**
+     * 无桌面浏览器环境（如 Unraid / Docker / SSH）下启动官方 `agy acp --login` 终端认证流：
+     * 捕获官方打印的 Google OAuth 链接返回给前端，等待用户在浏览器完成登录后把授权码或回调 URL 粘贴回官方 stdin。
+     * 绝不读取、提取或持久化任何 OAuth Token。
+     */
+    async startInteractiveLogin() {
+        this.cancelInteractiveLogin();
+        await this.ensureWorkspaceDir();
+
+        const loginSessionId = crypto.randomUUID();
+        const child = spawn(this.binary, this.loginArgs, {
+            cwd: this.workspaceDir,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            windowsHide: true
+        });
+
+        let outputBuffer = '';
+        let authUrl = '';
+        let exited = false;
+        let exitCode = null;
+        let exitResolve;
+        const exitPromise = new Promise((resolve) => { exitResolve = resolve; });
+
+        const urlPromise = new Promise((resolve, reject) => {
+            const startupTimer = setTimeout(() => {
+                if (!authUrl) {
+                    try { child.kill(); } catch { }
+                    reject(new Error('启动官方 agy acp --login 超时，未获取到 Google 授权链接'));
+                }
+            }, 15000);
+
+            const inspectText = (chunk) => {
+                outputBuffer += chunk.toString('utf8');
+                if (authUrl) return;
+                const match = outputBuffer.match(/https:\/\/accounts\.google\.com\/[^\s"'<>]+/i);
+                if (match) {
+                    authUrl = match[0].trim();
+                    clearTimeout(startupTimer);
+                    resolve(authUrl);
+                }
+            };
+
+            child.stdout.on('data', inspectText);
+            child.stderr.on('data', inspectText);
+            child.once('error', (error) => {
+                clearTimeout(startupTimer);
+                reject(error.code === 'ENOENT'
+                    ? new Error(`未检测到官方 Antigravity CLI（${this.binary}），请先安装 Google Antigravity CLI`)
+                    : new Error(`启动官方 agy acp --login 失败：${sanitizeLogText(error.message)}`));
+            });
+            child.once('exit', (code, signal) => {
+                exited = true;
+                exitCode = code;
+                clearTimeout(startupTimer);
+                exitResolve({ code, signal, output: outputBuffer });
+                if (this.pendingLogin?.id === loginSessionId) {
+                    clearTimeout(this.pendingLogin.timer);
+                    this.pendingLogin = null;
+                }
+                if (!authUrl) {
+                    if (code === 0) {
+                        resolve('');
+                    } else {
+                        reject(new Error(sanitizeLogText(outputBuffer.trim() || `agy acp --login 异常退出 (code=${code ?? 'null'})`)));
+                    }
+                }
+            });
+        });
+
+        const capturedUrl = await urlPromise;
+        if (!capturedUrl && exited && exitCode === 0) {
+            // 已经处于有效登录状态，直接刷新
+            this._cleanupProcessState(new Error('刷新登录后的 ACP Runtime'));
+            const status = await this.getStatus({ includeQuota: true, refreshModels: true });
+            return { ok: status.authenticated, methodId: 'oauth-personal', status };
+        }
+
+        const ttlTimer = setTimeout(() => {
+            if (this.pendingLogin?.id === loginSessionId) {
+                this.cancelInteractiveLogin();
+            }
+        }, DEFAULT_HEADLESS_LOGIN_TTL_MS);
+
+        this.pendingLogin = {
+            id: loginSessionId,
+            child,
+            authUrl: capturedUrl,
+            timer: ttlTimer,
+            exitPromise
+        };
+
+        this.log('[ACP] 当前环境无桌面浏览器，已启动官方 agy acp --login 授权码流程');
+        return {
+            ok: false,
+            needsCodeInput: true,
+            loginSessionId,
+            authUrl: capturedUrl,
+            message: '当前运行环境无桌面浏览器（如 Unraid / Docker），请打开下方官方链接完成 Google 登录，然后将页面显示的授权码或完整回调 URL 粘贴到下方提交。'
+        };
+    }
+
+    /**
+     * 将用户粘贴的授权码或完整回调 URL 原样提交给正在等待 stdin 的官方 `agy acp --login` 进程。
+     * 不解析、不记录授权码与任何凭据。
+     */
+    async completeInteractiveLogin({ loginSessionId = '', codeOrUrl = '' } = {}) {
+        const pending = this.pendingLogin;
+        if (!pending) {
+            throw Object.assign(new Error('没有进行中的官方授权流程，请重新点击「登录 Google Antigravity」'), { statusCode: 400 });
+        }
+        if (loginSessionId && pending.id !== String(loginSessionId)) {
+            throw Object.assign(new Error('授权会话已过期，请重新点击「登录 Google Antigravity」'), { statusCode: 400 });
+        }
+        const cleaned = String(codeOrUrl || '').replace(/[\r\n]+/g, '').trim();
+        if (!cleaned) {
+            throw Object.assign(new Error('请先粘贴 Google 授权页面返回的授权码或完整回调 URL'), { statusCode: 400 });
+        }
+        if (!pending.child?.stdin?.writable) {
+            this.cancelInteractiveLogin();
+            throw Object.assign(new Error('官方登录进程已结束，请重新点击「登录 Google Antigravity」'), { statusCode: 400 });
+        }
+
+        pending.child.stdin.write(`${cleaned}\n`);
+        try { pending.child.stdin.end(); } catch { }
+
+        const outcome = await Promise.race([
+            pending.exitPromise,
+            new Promise((_, reject) => setTimeout(() => reject(new Error('等待官方授权确认超时，请重试')), 30000))
+        ]);
+
+        this.cancelInteractiveLogin();
+        if (outcome.code !== 0) {
+            const tail = sanitizeLogText(String(outcome.output || '').split('\n').slice(-4).join(' '), 300);
+            throw Object.assign(new Error(tail || '官方授权码校验失败，请重新获取授权链接并重试'), { statusCode: 401 });
+        }
+
+        // 重启 ACP 常驻进程以加载刚刚由官方 agy 保存的凭据，然后探测状态与模型列表
+        this._cleanupProcessState(new Error('重新加载官方授权状态'));
+        this.cachedModels = [];
+        this.cachedTier = null;
+        this.lastAuthOkAt = 0;
+        const status = await this.getStatus({ includeQuota: true, refreshModels: true });
+        return {
+            ok: Boolean(status.authenticated),
+            status
+        };
+    }
+
+    /**
+     * 触发官方 Antigravity ACP 认证流程（调用原生 ACP authenticate RPC）。
+     * 若当前环境无桌面浏览器（如 Unraid Docker），自动切换到官方 `agy acp --login` 授权码引导流。
+     */
+    async authenticate({ methodId = 'oauth-personal', forceCodeFlow = false } = {}) {
+        if (forceCodeFlow) {
+            return this.startInteractiveLogin();
+        }
         await this.ensureConnected();
         const chosen = String(methodId || 'oauth-personal').trim();
         if (this.authMethods.length && !this.authMethods.some(m => m.id === chosen)) {
             throw Object.assign(new Error(`不支持的官方认证方式：${chosen}`), { statusCode: 400 });
         }
 
-        const authResult = await this._sendRequest('authenticate', { methodId: chosen }, DEFAULT_AUTH_TIMEOUT_MS);
+        let authResult;
+        try {
+            authResult = await this._sendRequest('authenticate', { methodId: chosen }, DEFAULT_AUTH_TIMEOUT_MS);
+        } catch (error) {
+            if (isNoBrowserError(error) && (chosen === 'oauth-personal' || chosen === 'oauth-business')) {
+                return this.startInteractiveLogin();
+            }
+            throw error;
+        }
         const tier = authResult?._meta?.antigravity?.tier;
         if (tier && typeof tier === 'object') {
             this.cachedTier = { id: String(tier.id || ''), name: String(tier.name || '') };
@@ -939,6 +1124,7 @@ export class AcpRuntimeBridge {
 
     async dispose() {
         this.disposed = true;
+        this.cancelInteractiveLogin();
         for (const [, entry] of this.sessions.entries()) {
             await this._closeSessionQuietly(entry.sessionId);
         }

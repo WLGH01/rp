@@ -1599,6 +1599,10 @@
                                                     class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-700 border border-amber-200">
                                                     未登录
                                                 </span>
+                                                <span v-else-if="acpState.status === 'bridge_unauthorized'"
+                                                    class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-100 text-red-700 border border-red-200">
+                                                    桥接令牌未通过
+                                                </span>
                                                 <span v-else-if="acpState.status === 'binary_missing'"
                                                     class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-100 text-red-700 border border-red-200">
                                                     未检测到 agy CLI
@@ -1634,6 +1638,66 @@
                                         </div>
                                     </div>
 
+                                    <!-- 连接方式选择：方案一（容器内置/本机同源） vs 方案二（电脑端局域网桥接） -->
+                                    <div class="space-y-2">
+                                        <label class="block text-[11px] font-bold text-gray-500 uppercase tracking-wider">ACP 连接方式</label>
+                                        <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                            <button type="button" @click="setAcpConnectionMode('local')"
+                                                :class="['p-3 rounded-xl border-2 text-left transition-all', settings.acpConnectionMode !== 'remote' ? 'bg-white border-teal-500 shadow-sm' : 'bg-white/60 border-gray-200 hover:border-teal-200']">
+                                                <div class="flex items-center justify-between gap-2">
+                                                    <span class="text-xs font-bold text-gray-800">方案一：容器内置 / 本机模式</span>
+                                                    <span v-if="settings.acpConnectionMode !== 'remote'" class="text-[10px] font-bold text-teal-600">当前</span>
+                                                </div>
+                                                <p class="text-[11px] text-gray-500 mt-1">使用当前 RPHub 服务（含 Unraid 镜像）内置的官方 agy，登录态持久化在 /data。</p>
+                                            </button>
+                                            <button type="button" @click="setAcpConnectionMode('remote')"
+                                                :class="['p-3 rounded-xl border-2 text-left transition-all', settings.acpConnectionMode === 'remote' ? 'bg-white border-teal-500 shadow-sm' : 'bg-white/60 border-gray-200 hover:border-teal-200']">
+                                                <div class="flex items-center justify-between gap-2">
+                                                    <span class="text-xs font-bold text-gray-800">方案二：电脑端局域网桥接</span>
+                                                    <span v-if="settings.acpConnectionMode === 'remote'" class="text-[10px] font-bold text-teal-600">当前</span>
+                                                </div>
+                                                <p class="text-[11px] text-gray-500 mt-1">直接复用 Windows / Mac / Linux 电脑上已安装且已登录的官方 agy。</p>
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <!-- 方案二专属配置 -->
+                                    <div v-if="settings.acpConnectionMode === 'remote'" class="rounded-xl bg-white/90 border border-teal-100 p-3 space-y-3">
+                                        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                            <div>
+                                                <label class="block text-[11px] font-bold text-gray-600 mb-1">电脑端桥接地址</label>
+                                                <input v-model="settings.acpRemoteUrl" type="text"
+                                                    class="w-full h-10 bg-gray-50/70 border border-gray-200 rounded-xl px-3 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none placeholder-gray-400"
+                                                    placeholder="http://192.168.1.50:8791/v1/acp">
+                                            </div>
+                                            <div>
+                                                <label class="block text-[11px] font-bold text-gray-600 mb-1">桥接访问令牌（可选）</label>
+                                                <input v-model="settings.acpRemoteToken" type="password"
+                                                    class="w-full h-10 bg-gray-50/70 border border-gray-200 rounded-xl px-3 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none placeholder-gray-400"
+                                                    placeholder="未在电脑端设置 --token 时留空">
+                                            </div>
+                                        </div>
+                                        <p class="text-[11px] text-gray-500 leading-relaxed">
+                                            在已安装官方 <code class="font-mono text-gray-700">agy</code> 的电脑上运行
+                                            <code class="font-mono text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded">node tools/acp-bridge.mjs</code>
+                                            （Windows 可直接双击 <code class="font-mono text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded">tools/start-acp-bridge.bat</code>），
+                                            把终端打印的局域网地址填到上方后点击「刷新状态」即可。
+                                        </p>
+                                        <div v-if="acpMixedContentWarning" class="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-800">
+                                            当前页面通过 HTTPS 访问，浏览器会拦截指向 HTTP 局域网地址的直连请求。请改用局域网 HTTP 访问 RPHub，或在 Unraid 的 nginx 中把该地址反代到同源路径后填入相对路径（如 <code class="font-mono">/acp-desktop/v1/acp</code>）。
+                                        </div>
+                                    </div>
+
+                                    <!-- 方案一专属配置 -->
+                                    <div v-else class="pt-1">
+                                        <label class="block text-[11px] font-bold text-gray-500 mb-1.5">
+                                            本地同源 ACP 桥接路径（可选，默认 <code class="font-mono">/api/v1/acp</code>）
+                                        </label>
+                                        <input v-model="settings.acpEndpoint" type="text"
+                                            class="w-full h-10 bg-white border border-gray-200 rounded-xl px-3 text-gray-700 font-mono text-xs focus:border-teal-500 focus:outline-none placeholder-gray-400"
+                                            placeholder="/api/v1/acp">
+                                    </div>
+
                                     <div v-if="acpState.error" class="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
                                         {{ acpState.error }}
                                     </div>
@@ -1649,18 +1713,24 @@
                                         </div>
                                     </div>
 
-                                    <div class="flex flex-col md:flex-row gap-2 items-stretch md:items-center">
+                                    <div class="flex flex-wrap gap-2 items-center">
                                         <select v-model="acpState.selectedAuthMethod"
                                             class="h-10 rounded-xl border border-gray-200 bg-white px-3 text-xs font-medium text-gray-700 focus:border-teal-500 focus:outline-none">
-                                            <option v-if="!acpState.authMethods.length" value="oauth-personal">Log in with Google (oauth-personal)</option>
+                                            <option v-if="!acpState.authMethods.length" value="oauth-personal">使用 Google 个人账号登录</option>
                                             <option v-for="method in acpState.authMethods" :key="method.id" :value="method.id">
-                                                {{ method.name }} ({{ method.id }})
+                                                {{ getAcpAuthMethodLabel(method) }}
                                             </option>
                                         </select>
-                                        <button type="button" @click="startAcpLogin"
+                                        <button type="button" @click="startAcpLogin({ forceCodeFlow: false })"
                                             :disabled="acpState.authBusy || acpState.status === 'binary_missing'"
                                             class="h-10 px-4 rounded-xl text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-sm transition-all active:scale-95 disabled:opacity-50">
                                             {{ acpState.authBusy ? '授权中...' : (acpState.authenticated ? '重新验证官方授权' : '登录 Google Antigravity') }}
+                                        </button>
+                                        <button v-if="!acpState.authenticated" type="button" @click="startAcpLogin({ forceCodeFlow: true })"
+                                            :disabled="acpState.authBusy || acpState.status === 'binary_missing'"
+                                            class="h-10 px-3 rounded-xl text-xs font-semibold bg-white border border-teal-200 text-teal-700 hover:bg-teal-50 transition-all disabled:opacity-50"
+                                            title="适用于 Unraid / Docker / SSH 等没有本地桌面浏览器的环境">
+                                            授权码方式登录（Docker / 无浏览器）
                                         </button>
                                         <button v-if="acpState.authenticated" type="button" @click="logoutAcp"
                                             :disabled="acpState.authBusy"
@@ -1669,13 +1739,42 @@
                                         </button>
                                     </div>
 
-                                    <div class="pt-1 border-t border-teal-100/80">
-                                        <label class="block text-[11px] font-bold text-gray-500 mb-1.5">
-                                            本地 ACP 桥接路径（可选，默认同源 <code class="font-mono">/api/v1/acp</code>）
-                                        </label>
-                                        <input v-model="settings.acpEndpoint" type="text"
-                                            class="w-full h-10 bg-white border border-gray-200 rounded-xl px-3 text-gray-700 font-mono text-xs focus:border-teal-500 focus:outline-none placeholder-gray-400"
-                                            placeholder="/api/v1/acp">
+                                    <!-- 无界面 / Docker 官方授权码两步引导（自动在无浏览器环境触发） -->
+                                    <div v-if="acpState.pendingAuthUrl" class="rounded-xl bg-white border-2 border-teal-300 p-4 space-y-3 shadow-sm">
+                                        <div class="flex items-start justify-between gap-2">
+                                            <div>
+                                                <div class="text-xs font-bold text-teal-800">Google 官方授权码登录（适用于 Unraid / Docker 无浏览器环境）</div>
+                                                <p class="text-[11px] text-gray-500 mt-1">{{ acpState.pendingAuthMessage }}</p>
+                                            </div>
+                                            <button type="button" @click="cancelAcpLogin"
+                                                class="text-xs text-gray-400 hover:text-gray-600 px-2 py-1">
+                                                取消
+                                            </button>
+                                        </div>
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <a :href="acpState.pendingAuthUrl" target="_blank" rel="noopener noreferrer"
+                                                class="inline-flex items-center h-9 px-3.5 rounded-lg text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-sm transition-all">
+                                                1. 打开 Google 官方授权页
+                                            </a>
+                                            <button type="button" @click="copyAcpAuthUrl"
+                                                class="inline-flex items-center h-9 px-3 rounded-lg text-xs font-semibold bg-gray-50 hover:bg-gray-100 border border-gray-200 text-gray-700 transition-all">
+                                                复制授权链接
+                                            </button>
+                                        </div>
+                                        <div class="space-y-1.5">
+                                            <label class="block text-[11px] font-bold text-gray-600">2. 粘贴授权完成后页面显示的授权码（或完整回调 URL）：</label>
+                                            <div class="flex flex-col sm:flex-row gap-2">
+                                                <input v-model="acpState.pendingAuthInput" type="text"
+                                                    @keydown.enter.prevent="completeAcpLogin"
+                                                    class="flex-1 h-10 bg-gray-50 border border-gray-200 rounded-xl px-3 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none placeholder-gray-400"
+                                                    placeholder="粘贴 Google 官方授权码或回调 URL">
+                                                <button type="button" @click="completeAcpLogin"
+                                                    :disabled="acpState.authBusy || !acpState.pendingAuthInput.trim()"
+                                                    class="h-10 px-4 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-all disabled:opacity-50 shrink-0">
+                                                    {{ acpState.authBusy ? '验证中...' : '提交完成授权' }}
+                                                </button>
+                                            </div>
+                                        </div>
                                     </div>
                                 </div>
                                 <div v-else class="group">

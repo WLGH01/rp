@@ -30,6 +30,7 @@ COPY docker/default.conf /etc/nginx/conf.d/default.conf
 
 COPY sync-server/server.js /app/server.js
 COPY sync-server/acp-runtime.js /app/acp-runtime.js
+COPY sync-server/acp-http-handler.js /app/acp-http-handler.js
 COPY sync-server/acp-message-adapter.js /app/acp-message-adapter.js
 COPY sync-server/json-scan.js /app/json-scan.js
 COPY sync-server/base64-stream.js /app/base64-stream.js

@@ -617,8 +617,13 @@ const app = createApp({
             apiKey: DEFAULT_API_CONFIG.apiKey,
             apiProviderId: DEFAULT_API_PROVIDER_ID,
             apiProviderKeys: {},
-            // Google Antigravity ACP 本地桥接地址（留空使用同源 /api/v1/acp）。
+            // Google Antigravity ACP 连接方式：
+            //   local  = 方案一（容器内置 / 本机同源 /api/v1/acp）
+            //   remote = 方案二（电脑端局域网桥接，复用 Windows/Mac 已登录的官方 agy）
+            acpConnectionMode: 'local',
             acpEndpoint: '',
+            acpRemoteUrl: '',
+            acpRemoteToken: '',
             // 自定义 API 地址列表：{ id, name, url }。id 稳定（老存档的 custom / custom2 原样保留，
             // 密钥表 apiProviderKeys 也按 id 存），name 可随意改，可增可删。
             customApiProviders: DEFAULT_CUSTOM_API_PROVIDERS.map(provider => ({ ...provider })),
@@ -1153,9 +1158,23 @@ let removedProviderConfigCleared = false;
         });
         const isCustomApiProvider = computed(() => isCustomApiProviderId(selectedApiProvider.value.id));
         const isAcpApiProvider = computed(() => selectedApiProvider.value?.kind === 'acp' || acpProvider.isAcpProviderId(selectedApiProvider.value?.id));
-        const resolveAcpEndpointUrl = () => acpProvider.resolveAcpBaseUrl(settings.acpEndpoint);
+        const resolveAcpConnectionConfig = () => acpProvider.resolveAcpConnection({
+            mode: settings.acpConnectionMode,
+            localEndpoint: settings.acpEndpoint,
+            remoteUrl: settings.acpRemoteUrl,
+            remoteToken: settings.acpRemoteToken
+        });
+        const resolveAcpEndpointUrl = () => resolveAcpConnectionConfig().endpoint;
+        const acpMixedContentWarning = computed(() => {
+            if (settings.acpConnectionMode !== 'remote') return false;
+            const endpoint = resolveAcpEndpointUrl();
+            return typeof window !== 'undefined'
+                && window.location?.protocol === 'https:'
+                && /^http:\/\//i.test(endpoint);
+        });
+        const getAcpAuthMethodLabel = (method) => acpProvider.getAuthMethodLabel(method);
         const acpState = reactive({
-            status: 'unknown', // 'unknown' | 'checking' | 'ready' | 'unauthenticated' | 'binary_missing' | 'error'
+            status: 'unknown', // 'unknown' | 'checking' | 'ready' | 'unauthenticated' | 'binary_missing' | 'bridge_unauthorized' | 'error'
             installed: false,
             authenticated: false,
             runtimeName: '',
@@ -1166,12 +1185,23 @@ let removedProviderConfigCleared = false;
             modelsCount: 0,
             activeSessions: 0,
             quota: null,
+            bridgeMode: '',
+            pendingAuthUrl: '',
+            pendingLoginSessionId: '',
+            pendingAuthInput: '',
+            pendingAuthMessage: '',
             lastSessionId: '',
             lastSessionReused: false,
             loading: false,
             authBusy: false,
             error: ''
         });
+        const clearPendingAcpLogin = () => {
+            acpState.pendingAuthUrl = '';
+            acpState.pendingLoginSessionId = '';
+            acpState.pendingAuthInput = '';
+            acpState.pendingAuthMessage = '';
+        };
         const applyAcpStatusPayload = (payload) => {
             if (!payload || typeof payload !== 'object') return;
             acpState.status = String(payload.status || (payload.authenticated ? 'ready' : 'error'));
@@ -1180,6 +1210,7 @@ let removedProviderConfigCleared = false;
             acpState.runtimeName = String(payload.runtime?.name || '');
             acpState.runtimeVersion = String(payload.runtime?.version || '');
             acpState.tierName = String(payload.tier?.name || '');
+            acpState.bridgeMode = String(payload.bridgeMode || '');
             acpState.authMethods = Array.isArray(payload.authMethods) ? payload.authMethods : [];
             if (acpState.authMethods.length && !acpState.authMethods.some(m => m.id === acpState.selectedAuthMethod)) {
                 acpState.selectedAuthMethod = acpState.authMethods[0].id;
@@ -1188,20 +1219,30 @@ let removedProviderConfigCleared = false;
             acpState.activeSessions = Number(payload.activeSessions) || 0;
             if (payload.quota !== undefined) acpState.quota = payload.quota;
             acpState.error = String(payload.error || '');
+            if (acpState.authenticated) clearPendingAcpLogin();
         };
         const refreshAcpStatus = async ({ includeQuota = true, refresh = false, silent = false } = {}) => {
+            const conn = resolveAcpConnectionConfig();
+            if (!conn.endpoint) {
+                acpState.status = 'error';
+                acpState.authenticated = false;
+                acpState.error = '请先填写电脑端局域网桥接地址（例如 http://192.168.1.50:8791/v1/acp）';
+                if (!silent) showToast(acpState.error, 'warning');
+                return null;
+            }
             acpState.loading = true;
             if (!silent) acpState.error = '';
             try {
                 const payload = await acpProvider.fetchStatus({
-                    endpoint: resolveAcpEndpointUrl(),
+                    endpoint: conn.endpoint,
+                    bridgeToken: conn.bridgeToken,
                     includeQuota,
                     refresh
                 });
                 applyAcpStatusPayload(payload);
                 return payload;
             } catch (error) {
-                acpState.status = 'error';
+                acpState.status = error?.acpStatus || 'error';
                 acpState.authenticated = false;
                 acpState.error = error?.message || '无法连接 Antigravity ACP 桥接服务';
                 if (!silent) showToast(acpState.error, 'error');
@@ -1210,23 +1251,54 @@ let removedProviderConfigCleared = false;
                 acpState.loading = false;
             }
         };
-        const startAcpLogin = async () => {
+        const setAcpConnectionMode = (mode) => {
+            const next = mode === 'remote' ? 'remote' : 'local';
+            if (settings.acpConnectionMode === next) return;
+            settings.acpConnectionMode = next;
+            clearPendingAcpLogin();
+            acpState.error = '';
+            acpState.status = 'unknown';
+            if (next === 'local' || resolveAcpEndpointUrl()) {
+                refreshAcpStatus({ includeQuota: true, refresh: false, silent: true });
+            }
+        };
+        const startAcpLogin = async (options = {}) => {
             if (acpState.authBusy) return;
+            const forceCodeFlow = Boolean(options?.forceCodeFlow);
+            const conn = resolveAcpConnectionConfig();
+            if (!conn.endpoint) {
+                showToast('请先填写电脑端局域网桥接地址（例如 http://192.168.1.50:8791/v1/acp）', 'warning');
+                return;
+            }
             acpState.authBusy = true;
             acpState.error = '';
-            showToast('正在调用官方 Google Antigravity 授权流程，请在弹出的浏览器窗口中完成登录...', 'info');
+            clearPendingAcpLogin();
+            showToast(forceCodeFlow
+                ? '正在获取 Google 官方授权码登录链接...'
+                : '正在调用官方 Google Antigravity 授权流程...', 'info');
             try {
                 const result = await acpProvider.startLogin({
-                    endpoint: resolveAcpEndpointUrl(),
-                    methodId: acpState.selectedAuthMethod || 'oauth-personal'
+                    endpoint: conn.endpoint,
+                    bridgeToken: conn.bridgeToken,
+                    methodId: acpState.selectedAuthMethod || 'oauth-personal',
+                    forceCodeFlow
                 });
                 if (result?.status) applyAcpStatusPayload(result.status);
+                if (result?.needsCodeInput && result?.authUrl) {
+                    acpState.pendingAuthUrl = String(result.authUrl);
+                    acpState.pendingLoginSessionId = String(result.loginSessionId || '');
+                    acpState.pendingAuthInput = '';
+                    acpState.pendingAuthMessage = String(result.message || '请打开下方 Google 官方链接完成登录，并将页面显示的授权码或完整回调 URL 粘贴到下方提交。');
+                    showToast('已生成 Google 官方授权链接，请按下方两步完成登录', 'info');
+                    return;
+                }
                 if (result?.ok) {
+                    clearPendingAcpLogin();
                     showToast('Google Antigravity 授权成功，正在刷新模型列表...', 'success');
                     await fetchModels(false);
                     checkApiStatus();
                 } else {
-                    const msg = result?.status?.error || '未完成 Google Antigravity 授权，请重试或运行 agy acp --login';
+                    const msg = result?.status?.error || '未完成 Google Antigravity 授权，请重试';
                     acpState.error = msg;
                     showToast(msg, 'warning');
                 }
@@ -1237,13 +1309,66 @@ let removedProviderConfigCleared = false;
                 acpState.authBusy = false;
             }
         };
+        const completeAcpLogin = async () => {
+            if (acpState.authBusy) return;
+            const codeOrUrl = String(acpState.pendingAuthInput || '').trim();
+            if (!codeOrUrl) {
+                showToast('请先粘贴 Google 授权页面返回的授权码或完整 URL', 'warning');
+                return;
+            }
+            const conn = resolveAcpConnectionConfig();
+            acpState.authBusy = true;
+            acpState.error = '';
+            try {
+                const result = await acpProvider.completeLogin({
+                    endpoint: conn.endpoint,
+                    bridgeToken: conn.bridgeToken,
+                    loginSessionId: acpState.pendingLoginSessionId,
+                    codeOrUrl
+                });
+                if (result?.status) applyAcpStatusPayload(result.status);
+                if (result?.ok) {
+                    clearPendingAcpLogin();
+                    showToast('Google Antigravity 授权成功，正在刷新模型列表...', 'success');
+                    await fetchModels(false);
+                    checkApiStatus();
+                } else {
+                    const msg = result?.status?.error || '授权尚未生效，请重试';
+                    acpState.error = msg;
+                    showToast(msg, 'warning');
+                }
+            } catch (error) {
+                acpState.error = error?.message || '提交官方授权码失败';
+                showToast(acpState.error, 'error');
+            } finally {
+                acpState.authBusy = false;
+            }
+        };
+        const cancelAcpLogin = async () => {
+            const conn = resolveAcpConnectionConfig();
+            clearPendingAcpLogin();
+            if (conn.endpoint) {
+                acpProvider.cancelLogin({ endpoint: conn.endpoint, bridgeToken: conn.bridgeToken }).catch(() => {});
+            }
+        };
+        const copyAcpAuthUrl = async () => {
+            if (!acpState.pendingAuthUrl) return;
+            try {
+                await navigator.clipboard.writeText(acpState.pendingAuthUrl);
+                showToast('已复制 Google 官方授权链接', 'success');
+            } catch (_) {
+                showToast('复制失败，请直接点击「打开 Google 官方授权页」', 'warning');
+            }
+        };
         const logoutAcp = async () => {
             if (acpState.authBusy) return;
             confirmAction('确定要退出当前 Google Antigravity 账号吗？退出后需要重新完成官方登录才能继续使用 ACP 模型。', async () => {
                 acpState.authBusy = true;
                 try {
-                    await acpProvider.logout({ endpoint: resolveAcpEndpointUrl() });
+                    const conn = resolveAcpConnectionConfig();
+                    await acpProvider.logout({ endpoint: conn.endpoint, bridgeToken: conn.bridgeToken });
                     delete providerModelCache[acpProvider.ACP_PROVIDER_ID];
+                    clearPendingAcpLogin();
                     acpState.authenticated = false;
                     acpState.status = 'unauthenticated';
                     acpState.tierName = '';
@@ -1265,8 +1390,11 @@ let removedProviderConfigCleared = false;
         const getCurrentAcpConversationKey = () => `${currentCharacter.value?.uuid || 'global'}::${activeStoryBranchId.value || 'main'}`;
         const resetCurrentAcpSession = async (silent = false) => {
             try {
+                const conn = resolveAcpConnectionConfig();
+                if (!conn.endpoint) return;
                 await acpProvider.resetSession({
-                    endpoint: resolveAcpEndpointUrl(),
+                    endpoint: conn.endpoint,
+                    bridgeToken: conn.bridgeToken,
                     conversationKey: getCurrentAcpConversationKey()
                 });
                 acpState.lastSessionId = '';
@@ -1352,10 +1480,12 @@ let removedProviderConfigCleared = false;
             const provider = resolveApiProviderForModel(model, providerId);
             if (provider) {
                 if (provider.kind === 'acp' || acpProvider.isAcpProviderId(provider.id)) {
+                    const conn = resolveAcpConnectionConfig();
                     return {
                         providerId: provider.id,
                         kind: 'acp',
-                        url: resolveAcpEndpointUrl(),
+                        url: conn.endpoint,
+                        bridgeToken: conn.bridgeToken,
                         apiKey: ''
                     };
                 }
@@ -2192,6 +2322,7 @@ let removedProviderConfigCleared = false;
                     : `aux::${type || 'generic'}`);
                 return acpProvider.requestChatCompletion({
                     endpoint: target.url,
+                    bridgeToken: target.bridgeToken || '',
                     model: rest.model,
                     messages: rest.messages,
                     reasoningEffort: String(rest.reasoningEffort || '').trim(),
@@ -3444,6 +3575,7 @@ let removedProviderConfigCleared = false;
             if (target.kind === 'acp') {
                 const result = await acpProvider.requestChatCompletion({
                     endpoint: target.url,
+                    bridgeToken: target.bridgeToken || '',
                     model: settings.model,
                     reasoningEffort: String(settings.reasoningEffort || '').trim(),
                     conversationKey: 'aux::tts_assistant',
@@ -7158,9 +7290,14 @@ let removedProviderConfigCleared = false;
             if (isManual) showToast('正在获取全部已配置提供商的模型列表...', 'info');
             const results = await Promise.all(targets.map(async provider => {
                 if (provider.kind === 'acp') {
+                    const conn = resolveAcpConnectionConfig();
+                    if (!conn.endpoint) {
+                        return { provider, models: null, error: new Error('请先填写电脑端局域网桥接地址'), silentSkip: !acpInUse };
+                    }
                     try {
                         const data = await acpProvider.fetchModels({
-                            endpoint: resolveAcpEndpointUrl(),
+                            endpoint: conn.endpoint,
+                            bridgeToken: conn.bridgeToken,
                             refresh: isManual
                         });
                         acpState.authenticated = true;
@@ -7353,9 +7490,15 @@ let removedProviderConfigCleared = false;
 
         const checkApiStatus = async () => {
             if (isAcpApiProvider.value) {
+                const conn = resolveAcpConnectionConfig();
+                if (!conn.endpoint) {
+                    apiStatus.value = 'error';
+                    return;
+                }
                 await checkConnectionStatus(apiStatus, apiLatency, 'Antigravity ACP', async signal => {
                     const payload = await acpProvider.fetchStatus({
-                        endpoint: resolveAcpEndpointUrl(),
+                        endpoint: conn.endpoint,
+                        bridgeToken: conn.bridgeToken,
                         includeQuota: true,
                         refresh: false,
                         signal
@@ -13455,7 +13598,7 @@ let removedProviderConfigCleared = false;
             updateModalRef, latestUpdateConfig,
             showConfirmModal, confirmMessage, modelMode, isGeminiModel, isTruncationEnabled, isPresetEnabled, chatModelSlots, selectChatModelSlot, reasoningEffortSlider, reasoningEffortLabel, showNoMemoryNeededModal, // Export for template
             isGenerating, isRemoteGenerating, remoteEstimatedTime, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, isRecognizingImages, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
-            user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, refreshAcpStatus, startAcpLogin, logoutAcp, resetCurrentAcpSession, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
+            user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             // 生图方式与 SD 专用
             isSdProvider, imageProviderOptions, sdCapabilities, refreshSdCapabilities, sdModelOptions, sdVaeOptions, sdSamplerOptions, sdSchedulerOptions,
             // Forge 专属：UI Preset（架构档位）+ Text Encoder 多选 + Shift/Distilled CFG
