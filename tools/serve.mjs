@@ -41,8 +41,15 @@ http.createServer((request, response) => {
             upstream.pipe(response);
         });
         proxy.on('error', error => {
-            response.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' })
-                .end(JSON.stringify({ ok: false, error: `同步服务不可达: ${error.message}` }));
+            if (!response.headersSent) {
+                response.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' })
+                    .end(JSON.stringify({ ok: false, error: `同步服务不可达: ${error.message}` }));
+            } else if (!response.writableEnded) {
+                response.end();
+            }
+        });
+        response.on('close', () => {
+            if (!response.writableEnded) proxy.destroy();
         });
         request.pipe(proxy);
         return;

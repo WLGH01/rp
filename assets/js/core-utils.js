@@ -1648,6 +1648,14 @@ window.RPHubUtils = {
         }),
         apiProviderOptions: Object.freeze([
             Object.freeze({
+                id: 'antigravity-acp',
+                name: 'Google Antigravity ACP',
+                apiUrl: '/api/v1/acp',
+                icon: 'assets/vendor/providers/antigravity.svg',
+                kind: 'acp',
+                requiresApiKey: false
+            }),
+            Object.freeze({
                 id: 'deepseek',
                 name: 'DeepSeek',
                 apiUrl: 'https://api.deepseek.com/v1',

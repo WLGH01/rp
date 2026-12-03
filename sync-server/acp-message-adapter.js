@@ -1,0 +1,411 @@
+// RPHub ↔ Google Antigravity ACP 消息与上下文适配器（纯函数模块，零外部依赖）。
+//
+// 职责：
+//   1. 将 RPHub 的聊天上下文（预设 System Prompt、角色卡、世界书、记忆召回、多轮历史、
+//      识图图片、深度注入提示词）转换为 Antigravity ACP 原生协议载荷：
+//      - 稳定的前置系统设定 → session/new 的 _meta.antigravity.systemPrompt.append
+//      - 动态触发的世界书 / 记忆召回 / 对话历史 / 图片 → session/prompt 的 ContentBlock[]
+//   2. 通过确定性前缀指纹检测「正常续聊」与「编辑/重抽/切分支/改设定」：
+//      - 续聊：复用现有 ACP sessionId，只发送增量消息与本轮动态上下文（保留长上下文与缓存命中）
+//      - 分叉：自动重建干净的 ACP session 并完整还原上下文
+//   3. 将 ACP 的 usage / model / thought_level 映射为 RPHub 现有数据结构。
+
+import crypto from 'node:crypto';
+
+const DATA_URL_IMAGE_RE = /^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=\s]+)$/i;
+
+const sha256 = (value) => crypto.createHash('sha256').update(String(value || ''), 'utf8').digest('hex');
+
+const normalizeLineEndings = (text) => String(text ?? '').replace(/\r\n?/g, '\n');
+
+const trimNormalized = (text) => normalizeLineEndings(text).trim();
+
+/**
+ * 提取单条 RPHub 消息中的纯文本与内联 base64 图片。
+ * 兼容 string、OpenAI 风格 content array（text / image_url）及原生 ACP 块。
+ */
+export const extractMessageParts = (content) => {
+    if (typeof content === 'string') {
+        return { text: normalizeLineEndings(content), images: [] };
+    }
+    if (!Array.isArray(content)) {
+        if (content == null) return { text: '', images: [] };
+        return { text: normalizeLineEndings(String(content)), images: [] };
+    }
+
+    const texts = [];
+    const images = [];
+    for (const part of content) {
+        if (!part) continue;
+        if (typeof part === 'string') {
+            texts.push(normalizeLineEndings(part));
+            continue;
+        }
+        if (part.type === 'text' || part.type === 'input_text') {
+            if (typeof part.text === 'string') texts.push(normalizeLineEndings(part.text));
+            else if (typeof part.content === 'string') texts.push(normalizeLineEndings(part.content));
+            continue;
+        }
+        if (part.type === 'image' && typeof part.data === 'string' && typeof part.mimeType === 'string') {
+            images.push({ mimeType: part.mimeType, data: part.data.replace(/\s+/g, '') });
+            continue;
+        }
+        if (part.type === 'image_url') {
+            const rawUrl = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
+            const match = DATA_URL_IMAGE_RE.exec(String(rawUrl || '').trim());
+            if (match) {
+                images.push({ mimeType: match[1].toLowerCase(), data: match[2].replace(/\s+/g, '') });
+            } else if (rawUrl) {
+                texts.push(`[图片引用: ${String(rawUrl).slice(0, 200)}]`);
+            }
+        }
+    }
+
+    return { text: texts.join('\n'), images };
+};
+
+/**
+ * 为 ACP 构造 RPHub 角色扮演系统提示词（通过 _meta.antigravity.systemPrompt.append 注入）。
+ * 明确要求仅输出角色扮演/文本回复，不调用编码工具、不操作文件系统、不提及开发环境。
+ */
+export const buildRpSystemPrompt = (systemSegments = []) => {
+    const cleaned = systemSegments
+        .map(item => trimNormalized(item))
+        .filter(Boolean);
+
+    const framing = [
+        '[RPHub Interactive Roleplay Context]',
+        'You are responding inside RPHub, an interactive roleplay and creative writing client.',
+        'Follow the RPHub system instructions, character card, worldbook entries, and conversation context below faithfully.',
+        'Important constraints:',
+        '- Output ONLY the roleplay / requested text response directly.',
+        '- Do NOT invoke coding, filesystem, shell, terminal, or workspace tools.',
+        '- Do NOT mention local directories, repositories, IDE tools, or coding-agent workflows.'
+    ].join('\n');
+
+    if (!cleaned.length) return framing;
+    return `${framing}\n\n${cleaned.join('\n\n')}`;
+};
+
+const normalizeRole = (role) => {
+    const value = String(role || 'user').toLowerCase().trim();
+    if (value === 'system' || value === 'developer') return 'system';
+    if (value === 'assistant' || value === 'model') return 'assistant';
+    if (value === 'tool') return 'tool';
+    return 'user';
+};
+
+/**
+ * 将 RPHub messages[] 拆分为：
+ *   - systemPrompt: 前置静态系统设定（注入 session/new）
+ *   - systemHash: 前置系统设定指纹
+ *   - dialogueEntries: 所有 user/assistant/tool 对话条目（含规范化文本、图片摘要、挂载的动态系统注记）
+ *   - trailingSystemNotes: 出现在最后一条对话之后的系统提示/世界书/Post-History Instructions
+ */
+export const splitRphubMessages = (messages = []) => {
+    const list = Array.isArray(messages) ? messages : [];
+    const leadingSystem = [];
+    const dialogueEntries = [];
+    let pendingDynamicSystem = [];
+    let seenDialogue = false;
+
+    for (const raw of list) {
+        if (!raw || typeof raw !== 'object') continue;
+        const role = normalizeRole(raw.role);
+        const name = String(raw.name || '').trim();
+        const { text, images } = extractMessageParts(raw.content);
+        const trimmed = text.trim();
+
+        if (role === 'system') {
+            if (!trimmed) continue;
+            if (!seenDialogue) {
+                leadingSystem.push(trimmed);
+            } else {
+                pendingDynamicSystem.push(trimmed);
+            }
+            continue;
+        }
+
+        // 跳过完全空白且无图片的占位消息
+        if (!trimmed && !images.length) continue;
+
+        seenDialogue = true;
+        const imageDigests = images.map(img => `${img.mimeType}:${sha256(img.data).slice(0, 16)}`);
+        dialogueEntries.push({
+            role,
+            name,
+            text: normalizeLineEndings(text),
+            trimmedText: trimmed,
+            images,
+            imageDigests,
+            precedingSystemNotes: pendingDynamicSystem
+        });
+        pendingDynamicSystem = [];
+    }
+
+    const trailingSystemNotes = pendingDynamicSystem;
+    const systemPrompt = buildRpSystemPrompt(leadingSystem);
+    const systemHash = sha256(systemPrompt);
+
+    return {
+        leadingSystem,
+        systemPrompt,
+        systemHash,
+        dialogueEntries,
+        trailingSystemNotes
+    };
+};
+
+const hashEntry = (entry) => sha256(JSON.stringify({
+    role: entry.role,
+    name: entry.name,
+    text: entry.trimmedText,
+    images: entry.imageDigests
+}));
+
+/**
+ * 计算前 count 条对话条目的累积指纹，用于安全判断是否可以复用 ACP 会话。
+ */
+export const computePrefixHash = (entries, count = entries.length) => {
+    const hash = crypto.createHash('sha256');
+    const limit = Math.max(0, Math.min(entries.length, Number(count) || 0));
+    hash.update(`len:${limit}\n`);
+    for (let i = 0; i < limit; i += 1) {
+        hash.update(hashEntry(entries[i]));
+        hash.update('\n');
+    }
+    return hash.digest('hex');
+};
+
+const formatRoleHeader = (entry) => {
+    if (entry.role === 'assistant') return entry.name ? `[Assistant (${entry.name})]` : '[Assistant]';
+    if (entry.role === 'tool') return entry.name ? `[Tool (${entry.name})]` : '[Tool]';
+    return entry.name ? `[User (${entry.name})]` : '[User]';
+};
+
+const formatSystemNotesBlock = (notes, title = 'Context & Worldbook Notes') => {
+    const cleaned = (Array.isArray(notes) ? notes : []).map(n => trimNormalized(n)).filter(Boolean);
+    if (!cleaned.length) return '';
+    return `[${title}]\n${cleaned.join('\n\n')}`;
+};
+
+/**
+ * 将对话条目与动态世界书/后置提示词渲染为 ACP ContentBlock[]。
+ * - incremental = true 时：只包含本轮新增消息与动态上下文，尽量贴近自然单轮输入。
+ * - incremental = false 时：包含完整多轮对话历史，明确标出 User / Assistant 角色边界。
+ */
+export const buildAcpPromptBlocks = ({ entries, trailingSystemNotes = [], incremental = false }) => {
+    const blocks = [];
+    const textSections = [];
+    const list = Array.isArray(entries) ? entries : [];
+
+    if (incremental) {
+        const singlePureUserTurn = list.length === 1 && list[0].role === 'user';
+        for (const entry of list) {
+            const notesBlock = formatSystemNotesBlock(entry.precedingSystemNotes);
+            if (notesBlock) textSections.push(notesBlock);
+
+            if (singlePureUserTurn) {
+                if (entry.trimmedText) textSections.push(entry.trimmedText);
+            } else {
+                const header = formatRoleHeader(entry);
+                textSections.push(entry.trimmedText ? `${header}\n${entry.trimmedText}` : header);
+            }
+            for (const img of entry.images) {
+                blocks.push({ type: 'image', mimeType: img.mimeType, data: img.data });
+            }
+        }
+    } else if (list.length === 1 && list[0].role === 'user' && !list[0].precedingSystemNotes.length) {
+        const only = list[0];
+        if (only.trimmedText) textSections.push(only.trimmedText);
+        for (const img of only.images) {
+            blocks.push({ type: 'image', mimeType: img.mimeType, data: img.data });
+        }
+    } else if (list.length > 0) {
+        const lastIndex = list.length - 1;
+        const historyLines = [];
+        for (let i = 0; i < list.length; i += 1) {
+            const entry = list[i];
+            const notesBlock = formatSystemNotesBlock(entry.precedingSystemNotes);
+            if (notesBlock) historyLines.push(notesBlock);
+
+            const isFinalUser = i === lastIndex && entry.role === 'user';
+            if (isFinalUser && i > 0) {
+                if (historyLines.length) {
+                    textSections.push(`[Conversation History]\n${historyLines.join('\n\n')}`);
+                    historyLines.length = 0;
+                }
+                const header = entry.name ? `[Current User Message (${entry.name})]` : '[Current User Message]';
+                textSections.push(entry.trimmedText ? `${header}\n${entry.trimmedText}` : header);
+            } else {
+                const header = formatRoleHeader(entry);
+                historyLines.push(entry.trimmedText ? `${header}\n${entry.trimmedText}` : header);
+            }
+
+            for (const img of entry.images) {
+                blocks.push({ type: 'image', mimeType: img.mimeType, data: img.data });
+            }
+        }
+        if (historyLines.length) {
+            textSections.push(`[Conversation History]\n${historyLines.join('\n\n')}`);
+            // 如果最后一条是 assistant（例如「继续生成」），给出明确续写指令
+            if (list[lastIndex]?.role === 'assistant') {
+                textSections.push('[Instruction]\nContinue the roleplay seamlessly from the last assistant message above without repeating it.');
+            }
+        }
+    }
+
+    const trailingBlock = formatSystemNotesBlock(trailingSystemNotes, 'Post-History & Scene Instructions');
+    if (trailingBlock) textSections.push(trailingBlock);
+
+    const combinedText = textSections.join('\n\n').trim() || 'Continue.';
+    return [{ type: 'text', text: combinedText }, ...blocks];
+};
+
+/**
+ * 综合当前请求与已缓存会话状态，决策是「增量续聊」还是「新建会话」。
+ */
+export const planAcpTurn = ({ messages, previousSession = null, resetSession = false }) => {
+    const parsed = splitRphubMessages(messages);
+    const { dialogueEntries, trailingSystemNotes, systemPrompt, systemHash } = parsed;
+
+    const canReuse = Boolean(
+        !resetSession
+        && previousSession
+        && previousSession.sessionId
+        && previousSession.systemHash === systemHash
+        && previousSession.confirmedPrefixCount > 0
+        && dialogueEntries.length > previousSession.confirmedPrefixCount
+        && computePrefixHash(dialogueEntries, previousSession.confirmedPrefixCount) === previousSession.confirmedPrefixHash
+    );
+
+    if (canReuse) {
+        const deltaEntries = dialogueEntries.slice(previousSession.confirmedPrefixCount);
+        const promptBlocks = buildAcpPromptBlocks({
+            entries: deltaEntries,
+            trailingSystemNotes,
+            incremental: true
+        });
+        return {
+            mode: 'reuse',
+            sessionId: previousSession.sessionId,
+            systemPrompt,
+            systemHash,
+            promptBlocks,
+            dialogueEntries,
+            inputEntryCount: dialogueEntries.length
+        };
+    }
+
+    const promptBlocks = buildAcpPromptBlocks({
+        entries: dialogueEntries,
+        trailingSystemNotes,
+        incremental: false
+    });
+    return {
+        mode: 'fresh',
+        sessionId: '',
+        systemPrompt,
+        systemHash,
+        promptBlocks,
+        dialogueEntries,
+        inputEntryCount: dialogueEntries.length
+    };
+};
+
+/**
+ * 一轮对话成功后，计算「包含刚刚生成的助手回复在内」的下一轮预期前缀指纹。
+ * 下一次 RPHub 正常续聊时，会带着 [...dialogueEntries, { role: 'assistant', content: assistantText }, newUserMsg]，
+ * 前 inputEntryCount + 1 条正好与这里算出的指纹吻合。
+ */
+export const computeNextConfirmedPrefix = ({ dialogueEntries, assistantText, assistantName = '' }) => {
+    const nextEntries = [
+        ...(Array.isArray(dialogueEntries) ? dialogueEntries : []),
+        {
+            role: 'assistant',
+            name: String(assistantName || '').trim(),
+            text: normalizeLineEndings(assistantText || ''),
+            trimmedText: trimNormalized(assistantText || ''),
+            images: [],
+            imageDigests: [],
+            precedingSystemNotes: []
+        }
+    ];
+    return {
+        confirmedPrefixCount: nextEntries.length,
+        confirmedPrefixHash: computePrefixHash(nextEntries, nextEntries.length)
+    };
+};
+
+/**
+ * 将 ACP session/prompt 返回的 usage 转为 RPHub 现有统计模块认得的格式。
+ */
+export const normalizeAcpUsage = (usage) => {
+    if (!usage || typeof usage !== 'object') return null;
+    const inputTokens = Number(usage.inputTokens ?? usage.input_tokens ?? 0) || 0;
+    const outputTokens = Number(usage.outputTokens ?? usage.output_tokens ?? 0) || 0;
+    const cachedReadTokens = Number(usage.cachedReadTokens ?? usage.cached_read_tokens ?? 0) || 0;
+    const thoughtTokens = Number(usage.thoughtTokens ?? usage.thought_tokens ?? 0) || 0;
+    const totalTokens = Number(usage.totalTokens ?? usage.total_tokens ?? (inputTokens + outputTokens + cachedReadTokens)) || 0;
+
+    if (!inputTokens && !outputTokens && !cachedReadTokens && !thoughtTokens && !totalTokens) return null;
+
+    return {
+        prompt_tokens: inputTokens + cachedReadTokens,
+        completion_tokens: outputTokens,
+        total_tokens: totalTokens,
+        prompt_tokens_details: {
+            cached_tokens: cachedReadTokens
+        },
+        completion_tokens_details: {
+            reasoning_tokens: thoughtTokens
+        }
+    };
+};
+
+const THOUGHT_LEVEL_MAP = {
+    low: ['low'],
+    minimal: ['low'],
+    medium: ['medium'],
+    high: ['high'],
+    max: ['xhigh', 'max', 'high'],
+    xhigh: ['xhigh', 'max', 'high']
+};
+
+/**
+ * 根据 Runtime 实际返回的 availableModels / configOptions 解析目标模型与思考档位。
+ * 绝不绕过 Runtime 限制：仅在 Runtime 确实提供该选项时下发。
+ */
+export const resolveAcpModelAndThought = ({ model, reasoningEffort, availableModels = [], configOptions = [] }) => {
+    const requestedModel = String(model || '').trim();
+    const models = Array.isArray(availableModels) ? availableModels : [];
+    const options = Array.isArray(configOptions) ? configOptions : [];
+
+    let targetModelId = '';
+    if (requestedModel) {
+        const exact = models.find(item => item?.modelId === requestedModel || item?.id === requestedModel);
+        if (exact) {
+            targetModelId = exact.modelId || exact.id;
+        } else {
+            // 也兼容直接传 configOptions.model 的基座名（如 gemini-4-neon）
+            const prefixMatch = models.find(item => String(item?.modelId || item?.id || '').startsWith(`${requestedModel}-`));
+            targetModelId = prefixMatch ? (prefixMatch.modelId || prefixMatch.id) : requestedModel;
+        }
+    }
+
+    let targetThoughtLevel = '';
+    const rawEffort = String(reasoningEffort || '').trim().toLowerCase();
+    // 只有用户显式传了受支持的档位，且与模型名里本身携带的后缀不冲突时，才按 configOptions 覆盖。
+    if (rawEffort && THOUGHT_LEVEL_MAP[rawEffort]) {
+        const thoughtOpt = options.find(opt => opt && (opt.id === 'thought_level' || opt.category === 'thought_level'));
+        const allowedValues = Array.isArray(thoughtOpt?.options)
+            ? thoughtOpt.options.map(item => String(item?.value || '').trim().toLowerCase()).filter(Boolean)
+            : [];
+        if (allowedValues.length) {
+            const matched = THOUGHT_LEVEL_MAP[rawEffort].find(candidate => allowedValues.includes(candidate));
+            if (matched) targetThoughtLevel = matched;
+        }
+    }
+
+    return { targetModelId, targetThoughtLevel };
+};

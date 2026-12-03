@@ -1523,9 +1523,11 @@
                                                     <span class="block text-sm font-bold truncate">{{ provider.name
                                                         }}</span>
                                                     <span class="block text-xs text-gray-400 font-mono truncate">{{
-                                                        provider.apiUrl || (provider.builtin ? '未填写' : '手动输入 API 地址') }}</span>
+                                                        provider.kind === 'acp' ? '原生 Antigravity ACP（官方授权，无需 API Key）' : (provider.apiUrl || (provider.builtin ? '未填写' : '手动输入 API 地址')) }}</span>
                                                 </span>
-                                                <span v-if="!provider.builtin"
+                                                <span v-if="provider.kind === 'acp'"
+                                                    class="ml-2 shrink-0 rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-700">ACP 原生</span>
+                                                <span v-else-if="!provider.builtin"
                                                     class="ml-2 shrink-0 rounded-full border border-gray-200 bg-gray-50 px-2 py-0.5 text-[10px] font-bold text-gray-400">自定义</span>
                                                 <svg v-if="selectedApiProvider.id === provider.id"
                                                     class="w-4 h-4 ml-2 text-teal-600 shrink-0" fill="none"
@@ -1584,7 +1586,99 @@
                                         </button>
                                     </div>
                                 </div>
-                                <div class="group">
+                                <div v-if="isAcpApiProvider" class="rounded-2xl border border-teal-100 bg-teal-50/40 p-4 space-y-4">
+                                    <div class="flex flex-wrap items-start justify-between gap-3">
+                                        <div class="min-w-0 space-y-1">
+                                            <div class="flex flex-wrap items-center gap-2">
+                                                <span class="text-sm font-bold text-gray-800">Google Antigravity ACP Runtime</span>
+                                                <span v-if="acpState.authenticated"
+                                                    class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-700 border border-emerald-200">
+                                                    已授权
+                                                </span>
+                                                <span v-else-if="acpState.status === 'unauthenticated'"
+                                                    class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-700 border border-amber-200">
+                                                    未登录
+                                                </span>
+                                                <span v-else-if="acpState.status === 'binary_missing'"
+                                                    class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-100 text-red-700 border border-red-200">
+                                                    未检测到 agy CLI
+                                                </span>
+                                                <span v-else
+                                                    class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-gray-100 text-gray-600 border border-gray-200">
+                                                    {{ acpState.loading ? '检测中...' : '待检测' }}
+                                                </span>
+                                                <span v-if="acpState.tierName"
+                                                    class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-white text-teal-700 border border-teal-200">
+                                                    {{ acpState.tierName }}
+                                                </span>
+                                            </div>
+                                            <p class="text-xs text-gray-500">
+                                                直接对接官方 Antigravity ACP Runtime（无需 API Key、不经第三方 OpenAI 网关、凭据仅由官方 Runtime 本地管理）。
+                                                <span v-if="acpState.runtimeName" class="font-mono text-gray-600">
+                                                    {{ acpState.runtimeName }} {{ acpState.runtimeVersion }}
+                                                </span>
+                                            </p>
+                                        </div>
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <button type="button" @click="refreshAcpStatus({ includeQuota: true, refresh: true })"
+                                                :disabled="acpState.loading || acpState.authBusy"
+                                                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-gray-200 text-gray-700 hover:border-teal-300 hover:text-teal-700 transition-all disabled:opacity-50">
+                                                {{ acpState.loading ? '检测中...' : '刷新状态' }}
+                                            </button>
+                                            <button type="button" @click="resetCurrentAcpSession(false)"
+                                                :disabled="acpState.loading || acpState.authBusy"
+                                                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-gray-200 text-gray-700 hover:border-teal-300 hover:text-teal-700 transition-all disabled:opacity-50"
+                                                title="清空当前对话缓存的 ACP 会话，下一轮将重新同步完整上下文">
+                                                重置当前会话
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div v-if="acpState.error" class="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
+                                        {{ acpState.error }}
+                                    </div>
+
+                                    <div v-if="acpState.quota && acpState.quota.length" class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                        <div v-for="group in acpState.quota" :key="group.name"
+                                            class="rounded-xl bg-white/90 border border-teal-100 px-3 py-2 text-xs space-y-1">
+                                            <div class="font-bold text-gray-700">{{ group.name }}</div>
+                                            <div v-for="bucket in group.buckets" :key="bucket.id" class="flex items-center justify-between text-gray-500">
+                                                <span>{{ bucket.window === 'weekly' ? '每周剩余' : (bucket.window === '5h' ? '5 小时剩余' : bucket.name) }}</span>
+                                                <span class="font-mono font-semibold text-teal-700">{{ Math.round((Number(bucket.remainingFraction) || 0) * 100) }}%</span>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div class="flex flex-col md:flex-row gap-2 items-stretch md:items-center">
+                                        <select v-model="acpState.selectedAuthMethod"
+                                            class="h-10 rounded-xl border border-gray-200 bg-white px-3 text-xs font-medium text-gray-700 focus:border-teal-500 focus:outline-none">
+                                            <option v-if="!acpState.authMethods.length" value="oauth-personal">Log in with Google (oauth-personal)</option>
+                                            <option v-for="method in acpState.authMethods" :key="method.id" :value="method.id">
+                                                {{ method.name }} ({{ method.id }})
+                                            </option>
+                                        </select>
+                                        <button type="button" @click="startAcpLogin"
+                                            :disabled="acpState.authBusy || acpState.status === 'binary_missing'"
+                                            class="h-10 px-4 rounded-xl text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-sm transition-all active:scale-95 disabled:opacity-50">
+                                            {{ acpState.authBusy ? '授权中...' : (acpState.authenticated ? '重新验证官方授权' : '登录 Google Antigravity') }}
+                                        </button>
+                                        <button v-if="acpState.authenticated" type="button" @click="logoutAcp"
+                                            :disabled="acpState.authBusy"
+                                            class="h-10 px-4 rounded-xl text-xs font-semibold bg-white border border-red-200 text-red-600 hover:bg-red-50 transition-all disabled:opacity-50">
+                                            退出登录
+                                        </button>
+                                    </div>
+
+                                    <div class="pt-1 border-t border-teal-100/80">
+                                        <label class="block text-[11px] font-bold text-gray-500 mb-1.5">
+                                            本地 ACP 桥接路径（可选，默认同源 <code class="font-mono">/api/v1/acp</code>）
+                                        </label>
+                                        <input v-model="settings.acpEndpoint" type="text"
+                                            class="w-full h-10 bg-white border border-gray-200 rounded-xl px-3 text-gray-700 font-mono text-xs focus:border-teal-500 focus:outline-none placeholder-gray-400"
+                                            placeholder="/api/v1/acp">
+                                    </div>
+                                </div>
+                                <div v-else class="group">
                                     <label
                                         class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 ml-1">API
                                         Key</label>
@@ -4238,6 +4332,7 @@
         document.write('<script src="assets/js/built-in-content.js?v=' + new Date().getTime() + '"><\/script>');
         document.write('<script src="assets/js/core-utils.js?v=' + new Date().getTime() + '"><\/script>');
         document.write('<script src="assets/js/api-utils.js?v=' + new Date().getTime() + '"><\/script>');
+        document.write('<script src="assets/js/acp-provider.js?v=' + new Date().getTime() + '"><\/script>');
         document.write('<script src="assets/js/data-services.js?v=' + new Date().getTime() + '"><\/script>');
         document.write('<script src="assets/js/runtime-services.js?v=' + new Date().getTime() + '"><\/script>');
         document.write('<script src="assets/js/tts-services.js?v=' + new Date().getTime() + '"><\/script>');

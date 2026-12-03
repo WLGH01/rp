@@ -39,6 +39,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { scanFileTopLevel } from './json-scan.js';
+import { AcpRuntimeBridge, sanitizeLogText } from './acp-runtime.js';
 import {
     decodeJsonFieldToFile,
     readToken,
@@ -765,6 +766,210 @@ const handleTagLookup = async (req, res) => {
     }
 };
 
+// --- Google Antigravity ACP 原生桥接 ---
+// 直接与官方 Antigravity ACP Runtime（agy acp --stdio）通信，
+// 不提供 OpenAI 兼容端点，仅服务于 RPHub 自身的交互式 RP 聊天、授权状态与模型选择。
+const ACP_PREFIX = '/v1/acp';
+const ACP_CONTROL_BODY_LIMIT = 64 * 1024;
+const ACP_CHAT_BODY_LIMIT = 32 * 1024 * 1024;
+const acpBridge = new AcpRuntimeBridge({ dataDir: DATA_DIR, log });
+
+const writeSseEvent = (res, event, data) => {
+    if (res.writableEnded || res.destroyed) return;
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+};
+
+const handleAcpRequest = async (req, res, url) => {
+    const subPath = url.pathname.slice(ACP_PREFIX.length) || '/';
+
+    if (req.method === 'GET' && subPath === '/status') {
+        const includeQuota = url.searchParams.get('quota') !== '0';
+        const refreshModels = url.searchParams.get('refresh') === '1';
+        const status = await acpBridge.getStatus({ includeQuota, refreshModels });
+        return sendJson(res, 200, status);
+    }
+
+    if (req.method === 'GET' && subPath === '/models') {
+        try {
+            const refresh = url.searchParams.get('refresh') === '1';
+            const data = await acpBridge.listModels({ refresh });
+            return sendJson(res, 200, { ok: true, ...data });
+        } catch (error) {
+            return sendJson(res, error.statusCode || 502, {
+                ok: false,
+                error: sanitizeLogText(error.message || '获取 ACP 模型列表失败'),
+                acpStatus: error.acpStatus || 'error'
+            });
+        }
+    }
+
+    if (req.method === 'POST' && subPath === '/auth/login') {
+        let body = {};
+        try {
+            body = await readJsonBody(req, ACP_CONTROL_BODY_LIMIT);
+        } catch (error) {
+            return sendJson(res, error.statusCode || 400, { ok: false, error: error.message });
+        }
+        try {
+            const result = await acpBridge.authenticate({ methodId: body?.methodId || 'oauth-personal' });
+            return sendJson(res, 200, result);
+        } catch (error) {
+            return sendJson(res, error.statusCode || 502, {
+                ok: false,
+                error: sanitizeLogText(error.message || 'Google Antigravity 授权失败')
+            });
+        }
+    }
+
+    if (req.method === 'POST' && subPath === '/auth/logout') {
+        try {
+            const result = await acpBridge.logout();
+            return sendJson(res, 200, result);
+        } catch (error) {
+            return sendJson(res, error.statusCode || 502, {
+                ok: false,
+                error: sanitizeLogText(error.message || '退出登录失败')
+            });
+        }
+    }
+
+    if (req.method === 'POST' && subPath === '/sessions/reset') {
+        let body = {};
+        try {
+            body = await readJsonBody(req, ACP_CONTROL_BODY_LIMIT);
+        } catch (error) {
+            return sendJson(res, error.statusCode || 400, { ok: false, error: error.message });
+        }
+        const result = await acpBridge.resetSession(body?.conversationKey || '');
+        return sendJson(res, 200, result);
+    }
+
+    if (req.method === 'POST' && subPath === '/cancel') {
+        let body = {};
+        try {
+            body = await readJsonBody(req, ACP_CONTROL_BODY_LIMIT);
+        } catch (error) {
+            return sendJson(res, error.statusCode || 400, { ok: false, error: error.message });
+        }
+        const cancelled = acpBridge.cancelTurn(body?.turnId || '');
+        return sendJson(res, 200, { ok: true, cancelled });
+    }
+
+    if (req.method === 'POST' && subPath === '/chat') {
+        let body;
+        try {
+            body = await readJsonBody(req, ACP_CHAT_BODY_LIMIT);
+        } catch (error) {
+            return sendJson(res, error.statusCode || 400, { ok: false, error: error.message }, { close: error.statusCode === 413 });
+        }
+
+        if (!Array.isArray(body?.messages) || !body.messages.length) {
+            return sendJson(res, 400, { ok: false, error: '缺少对话上下文 messages' });
+        }
+
+        const stream = body.stream !== false;
+        const turnId = String(body.turnId || crypto.randomUUID()).slice(0, 100);
+        const controller = new AbortController();
+        // 使用 res.on('close') 而不是 req.on('close')：POST 请求体读完时 req 就会 close，
+        // 只有响应尚未 writableEnded 时 close 才代表浏览器主动断开/停止生成。
+        const onClientClose = () => {
+            if (!res.writableEnded) controller.abort();
+        };
+        res.on('close', onClientClose);
+
+        const startedAt = Date.now();
+        if (stream) {
+            res.writeHead(200, {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-cache, no-store, must-revalidate',
+                Connection: 'keep-alive',
+                'X-Accel-Buffering': 'no',
+                'Access-Control-Allow-Origin': '*'
+            });
+            res.flushHeaders?.();
+
+            try {
+                const result = await acpBridge.runChatTurn({
+                    turnId,
+                    conversationKey: body.conversationKey,
+                    model: body.model,
+                    messages: body.messages,
+                    reasoningEffort: body.reasoningEffort,
+                    assistantName: body.assistantName,
+                    resetSession: Boolean(body.resetSession),
+                    timeoutMs: body.timeoutMs,
+                    signal: controller.signal,
+                    onEvent: (event) => {
+                        if (event.type === 'session') writeSseEvent(res, 'session', event);
+                        else if (event.type === 'thought') writeSseEvent(res, 'thought', { text: event.text });
+                        else if (event.type === 'text') writeSseEvent(res, 'text', { text: event.text });
+                        else if (event.type === 'usage') writeSseEvent(res, 'usage', { usage: event.usage });
+                        else if (event.type === 'context_usage') writeSseEvent(res, 'context_usage', { used: event.used, size: event.size });
+                    }
+                });
+                log(`[ACP] 对话完成 turn=${turnId} model=${result.modelId} reused=${result.sessionReused} ms=${Date.now() - startedAt}`);
+                writeSseEvent(res, 'done', {
+                    turnId: result.turnId,
+                    sessionId: result.sessionId,
+                    sessionReused: result.sessionReused,
+                    modelId: result.modelId,
+                    stopReason: result.stopReason,
+                    usage: result.usage
+                });
+            } catch (error) {
+                if (error?.cancelled || controller.signal.aborted) {
+                    writeSseEvent(res, 'done', {
+                        turnId,
+                        stopReason: 'cancelled',
+                        usage: error?.partial?.usage || null
+                    });
+                } else {
+                    log(`[ACP] 对话失败 turn=${turnId}: ${sanitizeLogText(error?.message || error)}`);
+                    writeSseEvent(res, 'error', {
+                        error: sanitizeLogText(error?.message || 'ACP 对话失败'),
+                        code: error?.code || '',
+                        statusCode: error?.statusCode || 502
+                    });
+                }
+            } finally {
+                res.off('close', onClientClose);
+                if (!res.writableEnded) res.end();
+            }
+            return;
+        }
+
+        try {
+            const result = await acpBridge.runChatTurn({
+                turnId,
+                conversationKey: body.conversationKey,
+                model: body.model,
+                messages: body.messages,
+                reasoningEffort: body.reasoningEffort,
+                assistantName: body.assistantName,
+                resetSession: Boolean(body.resetSession),
+                timeoutMs: body.timeoutMs,
+                signal: controller.signal
+            });
+            log(`[ACP] 对话完成(非流式) turn=${turnId} model=${result.modelId} reused=${result.sessionReused} ms=${Date.now() - startedAt}`);
+            return sendJson(res, 200, { ok: true, ...result });
+        } catch (error) {
+            if (error?.cancelled || controller.signal.aborted) {
+                return sendJson(res, 499, { ok: false, cancelled: true, error: '已停止生成' });
+            }
+            log(`[ACP] 对话失败(非流式) turn=${turnId}: ${sanitizeLogText(error?.message || error)}`);
+            return sendJson(res, error.statusCode || 502, {
+                ok: false,
+                error: sanitizeLogText(error?.message || 'ACP 对话失败'),
+                code: error?.code || ''
+            });
+        } finally {
+            res.off('close', onClientClose);
+        }
+    }
+
+    return sendJson(res, 404, { ok: false, error: 'ACP 接口不存在' });
+};
+
 // 请求处理入口。
 const handle = async (req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
@@ -804,6 +1009,11 @@ const handle = async (req, res) => {
     // 生图 Tag 查询代理：浏览器直连被 CORS 拦时的同源回落（见 handleTagLookup 注释）。
     if (req.method === 'POST' && url.pathname === TAG_LOOKUP_PATH) {
         return handleTagLookup(req, res);
+    }
+
+    // Google Antigravity ACP 原生桥接接口（状态 / 官方认证 / 模型列表 / 交互式流式对话 / 取消 / 会话重置）。
+    if (url.pathname === ACP_PREFIX || url.pathname.startsWith(`${ACP_PREFIX}/`)) {
+        return handleAcpRequest(req, res, url);
     }
 
     // 生图归档：统计信息
@@ -994,7 +1204,9 @@ const server = http.createServer((req, res) => {
 });
 
 const shutdown = () => {
-    server.close(() => process.exit(0));
+    acpBridge.dispose().catch(() => {}).finally(() => {
+        server.close(() => process.exit(0));
+    });
 };
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);

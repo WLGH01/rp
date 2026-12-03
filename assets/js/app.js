@@ -4,6 +4,7 @@ const { createMessageRenderer } = window.RPHubMessageRenderer;
 const { AppNavigation } = window.RPHubLayoutComponents;
 const { requestChatCompletion, requestJson } = window.RPHubApiClient;
 const { buildApiEndpoint, buildUserInputToolMessages } = window.RPHubApiUtils;
+const acpProvider = window.RPHubAcpProvider;
 const {
     ActionConfirmModal,
     ActiveToolEditorModal,
@@ -616,6 +617,8 @@ const app = createApp({
             apiKey: DEFAULT_API_CONFIG.apiKey,
             apiProviderId: DEFAULT_API_PROVIDER_ID,
             apiProviderKeys: {},
+            // Google Antigravity ACP 本地桥接地址（留空使用同源 /api/v1/acp）。
+            acpEndpoint: '',
             // 自定义 API 地址列表：{ id, name, url }。id 稳定（老存档的 custom / custom2 原样保留，
             // 密钥表 apiProviderKeys 也按 id 存），name 可随意改，可增可删。
             customApiProviders: DEFAULT_CUSTOM_API_PROVIDERS.map(provider => ({ ...provider })),
@@ -1149,6 +1152,130 @@ let removedProviderConfigCleared = false;
                 || { id: '', name: '未选择地址', apiUrl: String(settings.apiUrl || ''), icon: '', builtin: false };
         });
         const isCustomApiProvider = computed(() => isCustomApiProviderId(selectedApiProvider.value.id));
+        const isAcpApiProvider = computed(() => selectedApiProvider.value?.kind === 'acp' || acpProvider.isAcpProviderId(selectedApiProvider.value?.id));
+        const resolveAcpEndpointUrl = () => acpProvider.resolveAcpBaseUrl(settings.acpEndpoint);
+        const acpState = reactive({
+            status: 'unknown', // 'unknown' | 'checking' | 'ready' | 'unauthenticated' | 'binary_missing' | 'error'
+            installed: false,
+            authenticated: false,
+            runtimeName: '',
+            runtimeVersion: '',
+            tierName: '',
+            authMethods: [],
+            selectedAuthMethod: 'oauth-personal',
+            modelsCount: 0,
+            activeSessions: 0,
+            quota: null,
+            lastSessionId: '',
+            lastSessionReused: false,
+            loading: false,
+            authBusy: false,
+            error: ''
+        });
+        const applyAcpStatusPayload = (payload) => {
+            if (!payload || typeof payload !== 'object') return;
+            acpState.status = String(payload.status || (payload.authenticated ? 'ready' : 'error'));
+            acpState.installed = Boolean(payload.installed);
+            acpState.authenticated = Boolean(payload.authenticated);
+            acpState.runtimeName = String(payload.runtime?.name || '');
+            acpState.runtimeVersion = String(payload.runtime?.version || '');
+            acpState.tierName = String(payload.tier?.name || '');
+            acpState.authMethods = Array.isArray(payload.authMethods) ? payload.authMethods : [];
+            if (acpState.authMethods.length && !acpState.authMethods.some(m => m.id === acpState.selectedAuthMethod)) {
+                acpState.selectedAuthMethod = acpState.authMethods[0].id;
+            }
+            acpState.modelsCount = Number(payload.modelsCount) || 0;
+            acpState.activeSessions = Number(payload.activeSessions) || 0;
+            if (payload.quota !== undefined) acpState.quota = payload.quota;
+            acpState.error = String(payload.error || '');
+        };
+        const refreshAcpStatus = async ({ includeQuota = true, refresh = false, silent = false } = {}) => {
+            acpState.loading = true;
+            if (!silent) acpState.error = '';
+            try {
+                const payload = await acpProvider.fetchStatus({
+                    endpoint: resolveAcpEndpointUrl(),
+                    includeQuota,
+                    refresh
+                });
+                applyAcpStatusPayload(payload);
+                return payload;
+            } catch (error) {
+                acpState.status = 'error';
+                acpState.authenticated = false;
+                acpState.error = error?.message || '无法连接 Antigravity ACP 桥接服务';
+                if (!silent) showToast(acpState.error, 'error');
+                return null;
+            } finally {
+                acpState.loading = false;
+            }
+        };
+        const startAcpLogin = async () => {
+            if (acpState.authBusy) return;
+            acpState.authBusy = true;
+            acpState.error = '';
+            showToast('正在调用官方 Google Antigravity 授权流程，请在弹出的浏览器窗口中完成登录...', 'info');
+            try {
+                const result = await acpProvider.startLogin({
+                    endpoint: resolveAcpEndpointUrl(),
+                    methodId: acpState.selectedAuthMethod || 'oauth-personal'
+                });
+                if (result?.status) applyAcpStatusPayload(result.status);
+                if (result?.ok) {
+                    showToast('Google Antigravity 授权成功，正在刷新模型列表...', 'success');
+                    await fetchModels(false);
+                    checkApiStatus();
+                } else {
+                    const msg = result?.status?.error || '未完成 Google Antigravity 授权，请重试或运行 agy acp --login';
+                    acpState.error = msg;
+                    showToast(msg, 'warning');
+                }
+            } catch (error) {
+                acpState.error = error?.message || 'Google Antigravity 授权失败';
+                showToast(acpState.error, 'error');
+            } finally {
+                acpState.authBusy = false;
+            }
+        };
+        const logoutAcp = async () => {
+            if (acpState.authBusy) return;
+            confirmAction('确定要退出当前 Google Antigravity 账号吗？退出后需要重新完成官方登录才能继续使用 ACP 模型。', async () => {
+                acpState.authBusy = true;
+                try {
+                    await acpProvider.logout({ endpoint: resolveAcpEndpointUrl() });
+                    delete providerModelCache[acpProvider.ACP_PROVIDER_ID];
+                    acpState.authenticated = false;
+                    acpState.status = 'unauthenticated';
+                    acpState.tierName = '';
+                    acpState.quota = null;
+                    acpState.modelsCount = 0;
+                    acpState.activeSessions = 0;
+                    acpState.lastSessionId = '';
+                    acpState.lastSessionReused = false;
+                    acpState.error = '已退出登录，请重新授权';
+                    if (isAcpApiProvider.value) apiStatus.value = 'error';
+                    showToast('已退出 Google Antigravity 登录', 'success');
+                } catch (error) {
+                    showToast(error?.message || '退出登录失败', 'error');
+                } finally {
+                    acpState.authBusy = false;
+                }
+            });
+        };
+        const getCurrentAcpConversationKey = () => `${currentCharacter.value?.uuid || 'global'}::${activeStoryBranchId.value || 'main'}`;
+        const resetCurrentAcpSession = async (silent = false) => {
+            try {
+                await acpProvider.resetSession({
+                    endpoint: resolveAcpEndpointUrl(),
+                    conversationKey: getCurrentAcpConversationKey()
+                });
+                acpState.lastSessionId = '';
+                acpState.lastSessionReused = false;
+                if (!silent) showToast('已重置当前对话的 Antigravity ACP 会话，下一条消息将重新同步完整上下文', 'success');
+            } catch (error) {
+                if (!silent) showToast(error?.message || '重置 ACP 会话失败', 'error');
+            }
+        };
         const selectApiProvider = (provider) => {
             if (!provider) return;
             syncCurrentApiKeyToProvider();
@@ -1158,6 +1285,9 @@ let removedProviderConfigCleared = false;
             settings.apiUrl = String(current.apiUrl || '');
             settings.apiKey = settings.apiProviderKeys[current.id] || '';
             showApiProviderSelector.value = false;
+            if (current.kind === 'acp' || acpProvider.isAcpProviderId(current.id)) {
+                refreshAcpStatus({ includeQuota: true, refresh: false, silent: true });
+            }
         };
         normalizeApiProviderSettings();
 
@@ -1217,14 +1347,27 @@ let removedProviderConfigCleared = false;
             if (explicit) return explicit;
             return getApiProviderById(settings.apiProviderId) || selectedApiProvider.value || null;
         };
-        // 一次请求真正要用的地址与 Key（url/apiKey），供所有 LLM 调用点复用。
+        // 一次请求真正要用的地址与 Key（url/apiKey/kind），供所有 LLM 调用点复用。
         const resolveProviderRequestTarget = (model, providerId) => {
             const provider = resolveApiProviderForModel(model, providerId);
             if (provider) {
-                return { providerId: provider.id, url: String(provider.apiUrl || ''), apiKey: getApiProviderKey(provider) };
+                if (provider.kind === 'acp' || acpProvider.isAcpProviderId(provider.id)) {
+                    return {
+                        providerId: provider.id,
+                        kind: 'acp',
+                        url: resolveAcpEndpointUrl(),
+                        apiKey: ''
+                    };
+                }
+                return { providerId: provider.id, kind: 'openai', url: String(provider.apiUrl || ''), apiKey: getApiProviderKey(provider) };
             }
-            return { providerId: '', url: String(settings.apiUrl || ''), apiKey: String(settings.apiKey || '') };
+            return { providerId: '', kind: 'openai', url: String(settings.apiUrl || ''), apiKey: String(settings.apiKey || '') };
         };
+        const isProviderTargetReady = (target) => (
+            target?.kind === 'acp'
+                ? Boolean(String(target?.url || '').trim())
+                : Boolean(String(target?.url || '').trim() && String(target?.apiKey || '').trim())
+        );
 
         const syncSettingsToGenerator = () => {
             const iframe = document.querySelector('iframe[src*="character"]');
@@ -2042,6 +2185,34 @@ let removedProviderConfigCleared = false;
         const requestTrackedChatCompletion = (options, type) => {
             const { providerId, ...rest } = options || {};
             const target = resolveProviderRequestTarget(rest.model, providerId);
+            if (target.kind === 'acp') {
+                const isMainChat = type === 'chat' || type === 'tool_continuation';
+                const conversationKey = rest.conversationKey || (isMainChat
+                    ? getCurrentAcpConversationKey()
+                    : `aux::${type || 'generic'}`);
+                return acpProvider.requestChatCompletion({
+                    endpoint: target.url,
+                    model: rest.model,
+                    messages: rest.messages,
+                    reasoningEffort: String(rest.reasoningEffort || '').trim(),
+                    conversationKey,
+                    assistantName: isMainChat ? String(currentCharacter.value?.name || '') : '',
+                    resetSession: Boolean(rest.resetSession) || !isMainChat,
+                    stream: rest.stream,
+                    timeoutMs: rest.timeoutMs,
+                    signal: rest.signal,
+                    onBeforeRequest: rest.onBeforeRequest,
+                    onDelta: rest.onDelta,
+                    onSession: (info) => {
+                        if (!isMainChat) return;
+                        acpState.lastSessionId = String(info?.sessionId || '');
+                        acpState.lastSessionReused = Boolean(info?.reused);
+                    },
+                    onUsage: (usage, metrics) => recordApiUsage(usage, {
+                        type, model: rest.model, apiUrl: target.url, apiKey: '', ...metrics
+                    })
+                });
+            }
             // 「默认」这一档对 Gemini 补 medium：缺省时该网关不回传思考（见 core-utils 的
             // resolveRequestReasoningEffort）。用户显式选的档位原样透传。
             const reasoningEffort = resolveRequestReasoningEffort(rest.model, rest.reasoningEffort);
@@ -3267,8 +3438,23 @@ let removedProviderConfigCleared = false;
 
         const requestTtsAssistantText = async ({ system, prompt, temperature = 0.9 }) => {
             const target = resolveProviderRequestTarget(settings.model, settings.modelProviderId);
-            if (!String(target.url || '').trim() || !String(target.apiKey || '').trim()) {
-                throw new Error('请先在「API 连接与服务」里配置主模型（地址 + Key）');
+            if (!isProviderTargetReady(target)) {
+                throw new Error('请先在「API 连接与服务」里配置主模型（地址 + Key 或完成 Google Antigravity ACP 授权）');
+            }
+            if (target.kind === 'acp') {
+                const result = await acpProvider.requestChatCompletion({
+                    endpoint: target.url,
+                    model: settings.model,
+                    reasoningEffort: String(settings.reasoningEffort || '').trim(),
+                    conversationKey: 'aux::tts_assistant',
+                    resetSession: true,
+                    stream: false,
+                    messages: [
+                        { role: 'system', content: system },
+                        { role: 'user', content: prompt }
+                    ]
+                });
+                return String(result?.content || '').trim();
             }
             // 与 requestTrackedChatCompletion 同一口径：Gemini 缺省档补 medium。
             const reasoningEffort = resolveRequestReasoningEffort(settings.model, settings.reasoningEffort);
@@ -6951,28 +7137,67 @@ let removedProviderConfigCleared = false;
         // 拉取**所有**已配置地址的模型列表：模型选择弹窗要能选到任意地址的模型，
         // 记忆总结模型与 Tag 工具模型也一样。某一家失败只记名字，不清掉它上次的结果。
         const fetchModels = async (isManual = false) => {
-            const targets = allApiProviders.value.filter(provider => (
-                String(provider.apiUrl || '').trim() && String(getApiProviderKey(provider) || '').trim()
+            const httpTargets = allApiProviders.value.filter(provider => (
+                provider.kind !== 'acp'
+                && String(provider.apiUrl || '').trim()
+                && String(getApiProviderKey(provider) || '').trim()
             ));
+            const acpEntry = allApiProviders.value.find(provider => provider.kind === 'acp') || null;
+            const acpInUse = Boolean(
+                isAcpApiProvider.value
+                || settings.modelProviderId === acpProvider.ACP_PROVIDER_ID
+                || settings.chatModelSlots.some(slot => slot?.providerId === acpProvider.ACP_PROVIDER_ID)
+            );
+            const shouldTryAcp = Boolean(acpEntry && (isManual || acpInUse || acpState.authenticated));
+            const targets = shouldTryAcp ? [...httpTargets, acpEntry] : httpTargets;
+
             if (!targets.length) {
-                if (isManual) showToast('请先填写 API 地址与 Key', 'info');
+                if (isManual) showToast('请先填写 API 地址与 Key，或授权 Google Antigravity ACP', 'info');
                 return;
             }
-            if (isManual) showToast('正在获取全部地址的模型列表...', 'info');
+            if (isManual) showToast('正在获取全部已配置提供商的模型列表...', 'info');
             const results = await Promise.all(targets.map(async provider => {
+                if (provider.kind === 'acp') {
+                    try {
+                        const data = await acpProvider.fetchModels({
+                            endpoint: resolveAcpEndpointUrl(),
+                            refresh: isManual
+                        });
+                        acpState.authenticated = true;
+                        acpState.installed = true;
+                        acpState.status = 'ready';
+                        acpState.modelsCount = data.models.length;
+                        if (data.tier?.name) acpState.tierName = data.tier.name;
+                        if (data.runtime?.name) acpState.runtimeName = data.runtime.name;
+                        if (data.runtime?.version) acpState.runtimeVersion = data.runtime.version;
+                        acpState.error = '';
+                        return { provider, models: data.models, error: null, silentSkip: false };
+                    } catch (error) {
+                        // 如果用户并没有选用 ACP（只是顺带探测全部提供商），未安装/未登录时静默跳过，不干扰旧 Provider 用户。
+                        const silentSkip = !acpInUse && !acpState.authenticated;
+                        if (!silentSkip) {
+                            acpState.error = error?.message || '获取 ACP 模型列表失败';
+                            if (error?.acpStatus) acpState.status = error.acpStatus;
+                        }
+                        return { provider, models: null, error, silentSkip };
+                    }
+                }
                 try {
                     const data = await requestJson({
                         url: buildApiEndpoint(provider.apiUrl, 'models'),
                         apiKey: getApiProviderKey(provider)
                     });
-                    return { provider, models: Array.isArray(data?.data) ? data.data : [], error: null };
+                    return { provider, models: Array.isArray(data?.data) ? data.data : [], error: null, silentSkip: false };
                 } catch (error) {
-                    return { provider, models: null, error };
+                    return { provider, models: null, error, silentSkip: false };
                 }
             }));
             const failed = [];
             let total = 0;
-            results.forEach(({ provider, models, error }) => {
+            let activeCount = 0;
+            results.forEach(({ provider, models, error, silentSkip }) => {
+                if (silentSkip) return;
+                activeCount += 1;
                 if (models) {
                     providerModelCache[provider.id] = models;
                     total += models.length;
@@ -6986,7 +7211,7 @@ let removedProviderConfigCleared = false;
             if (failed.length) {
                 showToast(`已获取 ${total} 个模型；${failed.join('、')} 拉取失败`, 'warning');
             } else {
-                showToast(`已从 ${targets.length} 个地址获取 ${total} 个模型`, 'success');
+                showToast(`已从 ${activeCount} 个提供商获取 ${total} 个模型`, 'success');
             }
         };
 
@@ -7127,6 +7352,19 @@ let removedProviderConfigCleared = false;
         };
 
         const checkApiStatus = async () => {
+            if (isAcpApiProvider.value) {
+                await checkConnectionStatus(apiStatus, apiLatency, 'Antigravity ACP', async signal => {
+                    const payload = await acpProvider.fetchStatus({
+                        endpoint: resolveAcpEndpointUrl(),
+                        includeQuota: true,
+                        refresh: false,
+                        signal
+                    });
+                    applyAcpStatusPayload(payload);
+                    return payload;
+                }, payload => Boolean(payload?.ok && payload?.authenticated));
+                return;
+            }
             if (!settings.apiUrl || !settings.apiKey) {
                 apiStatus.value = 'error';
                 return;
@@ -7312,7 +7550,7 @@ let removedProviderConfigCleared = false;
         };
         const requestChatImageSelection = (input) => {
             const visionTarget = resolveProviderRequestTarget(settings.visionModel, settings.visionModelProviderId);
-            if (!String(visionTarget.apiKey || '').trim() || !settings.visionModel) {
+            if (!isProviderTargetReady(visionTarget) || !settings.visionModel) {
                 showToast('请先在设置中配置识图模型', 'warning');
                 return;
             }
@@ -7432,6 +7670,9 @@ let removedProviderConfigCleared = false;
                 }
                 classicMemories.value = [];
                 resetUiTemplateRuntimeState();
+                if (acpState.authenticated || settings.modelProviderId === acpProvider.ACP_PROVIDER_ID) {
+                    resetCurrentAcpSession(true);
+                }
                 saveData();
                 showToast('聊天记录、记忆和变量记录已清空', 'success');
             });
@@ -8036,7 +8277,7 @@ let removedProviderConfigCleared = false;
         const wrapAnalysis = (tag, text) => text
             ? `<${tag}>\n${text.replace(/<\s*\/?\s*(?:thinking|think|cot)\s*>/gi, '')}\n</${tag}>\n`
             : '';
-        const appendNextResponsePrompt = (messageList, { cotEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
+        const appendNextResponsePrompt = (messageList, { cotEnabled = false, useThinkingTag = false, writingStylePrompt = '', replyInTool = isTruncationEnabled.value } = {}) => {
             const target = [...messageList].reverse().find(message => (
                 message?.role === 'user'
                 && Array.isArray(message._sourceIndexes)
@@ -8055,7 +8296,7 @@ let removedProviderConfigCleared = false;
                 storyPanelsEnabled: isStoryPanelsEnabled.value,
                 uiTemplateEnabled: isUiTemplateAnalysisEnabled()
             });
-            const replyToolReminder = isTruncationEnabled.value
+            const replyToolReminder = replyInTool
                 ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '';
             target.content = `${String(target.content || '').trimEnd()}${replyToolReminder}\n\n${prompt}`;
         };
@@ -8066,10 +8307,13 @@ let removedProviderConfigCleared = false;
             const continueAssistantMessageId = options.continueAssistantMessageId || null;
             const continuationToolCallId = options.continuationToolCallId || null;
             const requestModel = settings.model;
-            const obfuscateInput = /gemini/i.test(String(requestModel || ''));
+            const chatRequestTarget = resolveProviderRequestTarget(requestModel, settings.modelProviderId);
+            const isAcpRequest = chatRequestTarget.kind === 'acp';
+            const useReplyInTool = !isAcpRequest && isTruncationEnabled.value;
+            const obfuscateInput = !isAcpRequest && /gemini/i.test(String(requestModel || ''));
             const latestUserMessage = [...chatHistory.value].reverse().find(message => message?.role === 'user');
             const latestUserIndex = chatHistory.value.indexOf(latestUserMessage);
-            const requestTools = activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE ? getEnabledActiveTools() : [];
+            const requestTools = (!isAcpRequest && activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE) ? getEnabledActiveTools() : [];
 
             if (!currentCharacter.value) {
                 showToast('请先选择一个角色', 'error');
@@ -8415,6 +8659,7 @@ let removedProviderConfigCleared = false;
             appendNextResponsePrompt(messages, {
                 cotEnabled: cotPresets.length > 0,
                 useThinkingTag: usesThinkingCotTag(requestModel),
+                replyInTool: useReplyInTool,
                 writingStylePrompt: writingStylePresets
                     .map(preset => preset.content
                         .replace(/^\s*<writing_style>\s*/i, '')
@@ -8591,9 +8836,9 @@ let removedProviderConfigCleared = false;
                     messages: apiMessages,
                     onBeforeRequest: prepareRequest,
                     logResponse: true,
-                    replyInTool: isTruncationEnabled.value,
-                    tools: buildActiveToolDefinitions(requestTools),
-                    requireTool: activeToolDepth === 0 && requestTools.length > 0 && getActiveToolAggressiveness() === 'force',
+                    replyInTool: useReplyInTool,
+                    tools: isAcpRequest ? [] : buildActiveToolDefinitions(requestTools),
+                    requireTool: !isAcpRequest && activeToolDepth === 0 && requestTools.length > 0 && getActiveToolAggressiveness() === 'force',
                     temperature: settings.temperature,
                     // 采样参数随当前预设集（导入的酒馆预设会带 top_p / 惩罚项 / max_tokens）。
                     // null 的字段在 api-utils 里被跳过，不下发。
@@ -8849,7 +9094,7 @@ let removedProviderConfigCleared = false;
         const requestClassicMemoryCompletion = async (requestMessages, signal) => {
             const model = String(memorySettings.classicModel || '').trim();
             const target = resolveProviderRequestTarget(model, memorySettings.classicModelProviderId);
-            if (!target.url || !target.apiKey) throw new Error('请先配置 API 地址和 Key');
+            if (!isProviderTargetReady(target)) throw new Error('请先配置 API 地址和 Key（或授权 Google Antigravity ACP）');
             if (!model) throw new Error('请先选择总结模型');
 
             const result = await requestTrackedChatCompletion({
@@ -9177,6 +9422,7 @@ let removedProviderConfigCleared = false;
 
         const requestMemoryEmbeddings = async (inputs, signal, model = getMemoryEmbeddingModel()) => {
             const target = getMemoryEmbeddingTarget();
+            if (target.kind === 'acp') throw new Error('Google Antigravity ACP 暂不提供独立向量模型，请为记忆向量选择支持 Embeddings 的 API 提供商');
             if (!target.url || !target.apiKey) throw new Error('请先配置 API 地址和 Key');
             if (!model) throw new Error('请先选择向量模型');
 
@@ -13209,7 +13455,7 @@ let removedProviderConfigCleared = false;
             updateModalRef, latestUpdateConfig,
             showConfirmModal, confirmMessage, modelMode, isGeminiModel, isTruncationEnabled, isPresetEnabled, chatModelSlots, selectChatModelSlot, reasoningEffortSlider, reasoningEffortLabel, showNoMemoryNeededModal, // Export for template
             isGenerating, isRemoteGenerating, remoteEstimatedTime, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, isRecognizingImages, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
-            user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
+            user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, refreshAcpStatus, startAcpLogin, logoutAcp, resetCurrentAcpSession, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             // 生图方式与 SD 专用
             isSdProvider, imageProviderOptions, sdCapabilities, refreshSdCapabilities, sdModelOptions, sdVaeOptions, sdSamplerOptions, sdSchedulerOptions,
             // Forge 专属：UI Preset（架构档位）+ Text Encoder 多选 + Shift/Distilled CFG

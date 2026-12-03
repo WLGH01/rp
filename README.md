@@ -14,6 +14,7 @@
 | TTS | `assets/js/tts-services.js`，上游没有 |
 | 角色卡 | 支持批量导入（`.json` / `.png`），整批只落盘一次 |
 | 预设 | 多预设集可切换，兼容导入酒馆（SillyTavern）预设 |
+| Antigravity ACP | 原生独立 Provider（`assets/js/acp-provider.js` + `sync-server/acp-runtime.js`），直接对接官方 `agy acp` Runtime，无需第三方 OpenAI 网关；详见 [docs/ANTIGRAVITY-ACP.md](./docs/ANTIGRAVITY-ACP.md) |
 | 夜间模式 | `assets/js/theme.js` + `theme.css`，三个页面用 `postMessage` 同步 |
 
 ## 2.0 系列上游更新（已同步）
@@ -84,6 +85,7 @@ node tools/test-chat-presets.mjs     # 预设集与酒馆预设导入
 node tools/test-tts-voice.mjs        # TTS 音色与朗读
 node tools/test-sync-state.mjs       # 跨设备同步状态机
 node tools/test-tag-lookup-proxy.mjs # Tag 查询代理（MCP 握手 / Danbooru 回落）
+node tools/test-acp-provider.mjs     # Google Antigravity ACP 原生 Provider 与旧 Provider 回归
 ```
 
 ## 协议与许可

@@ -1,0 +1,748 @@
+#!/usr/bin/env node
+// Google Antigravity ACP 原生 Provider 回归与集成测试（零外部依赖）。
+//
+// 覆盖范围：
+//   1. acp-message-adapter.js 纯函数（System Prompt / 世界书 / 角色卡 / 多模态图片 / 续聊与分叉检测 / Usage / 思考档位）
+//   2. sanitizeLogText 凭据脱敏
+//   3. AcpRuntimeBridge 直连 Mock ACP stdio Runtime（未登录 → 官方 authenticate → 模型列表 → 流式思考+正文 → 会话复用 → 历史分叉重建 → 拒绝工具权限请求 → session/cancel 停止生成 → 空闲超时 → logout）
+//   4. sync-server/server.js 原生 /v1/acp/* HTTP 桥接 + 前端 assets/js/acp-provider.js 端到端联调
+//   5. 旧 OpenAI 兼容 Provider 非回归与源码接线检查
+//
+// 用法：node tools/test-acp-provider.mjs
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+import {
+    buildAcpPromptBlocks,
+    computeNextConfirmedPrefix,
+    extractMessageParts,
+    normalizeAcpUsage,
+    planAcpTurn,
+    resolveAcpModelAndThought,
+    splitRphubMessages
+} from '../sync-server/acp-message-adapter.js';
+import { AcpRuntimeBridge, sanitizeLogText } from '../sync-server/acp-runtime.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+let passed = 0;
+let failed = 0;
+const check = (label, fn) => {
+    try {
+        fn();
+        passed += 1;
+        console.log(`  ✓ ${label}`);
+    } catch (error) {
+        failed += 1;
+        console.error(`  ✗ ${label}\n      ${error?.message || error}`);
+    }
+};
+const checkAsync = async (label, fn) => {
+    try {
+        await fn();
+        passed += 1;
+        console.log(`  ✓ ${label}`);
+    } catch (error) {
+        failed += 1;
+        console.error(`  ✗ ${label}\n      ${error?.message || error}`);
+    }
+};
+
+// =========================================================================
+// 1. 消息适配器与日志脱敏纯函数
+// =========================================================================
+console.log('\n[1] ACP 消息适配器与日志脱敏');
+
+check('提取多模态文本与 base64 图片块', () => {
+    const sampleB64 = Buffer.from('fake-png-bytes').toString('base64');
+    const parts = extractMessageParts([
+        { type: 'text', text: '看看这张角色立绘' },
+        { type: 'image_url', image_url: { url: `data:image/png;base64,${sampleB64}` } }
+    ]);
+    assert.equal(parts.text, '看看这张角色立绘');
+    assert.equal(parts.images.length, 1);
+    assert.equal(parts.images[0].mimeType, 'image/png');
+    assert.equal(parts.images[0].data, sampleB64);
+});
+
+check('拆分前置 System Prompt、角色卡、动态世界书与后置提示词', () => {
+    const parsed = splitRphubMessages([
+        { role: 'system', content: '预设系统提示词' },
+        { role: 'system', content: '角色卡：艾莉丝（炼金术师）' },
+        { role: 'user', name: '旅人', content: '你好，艾莉丝。' },
+        { role: 'assistant', name: '艾莉丝', content: '欢迎光临工坊！' },
+        { role: 'system', content: '【触发世界书】星辉药水需要涨潮时采集。' },
+        { role: 'user', name: '旅人', content: '有星辉药水吗？' },
+        { role: 'system', content: '【后置指令】保持中文沉浸式叙述。' }
+    ]);
+    assert.ok(parsed.systemPrompt.includes('RPHub Interactive Roleplay Context'));
+    assert.ok(parsed.systemPrompt.includes('预设系统提示词'));
+    assert.ok(parsed.systemPrompt.includes('角色卡：艾莉丝'));
+    assert.equal(parsed.dialogueEntries.length, 3);
+    assert.equal(parsed.dialogueEntries[2].precedingSystemNotes.length, 1);
+    assert.ok(parsed.dialogueEntries[2].precedingSystemNotes[0].includes('星辉药水'));
+    assert.equal(parsed.trailingSystemNotes.length, 1);
+    assert.ok(parsed.trailingSystemNotes[0].includes('后置指令'));
+});
+
+check('正常续聊命中前缀指纹，增量发送；编辑历史自动判定分叉重建', () => {
+    const turn1Messages = [
+        { role: 'system', content: '角色卡：艾莉丝' },
+        { role: 'user', name: '旅人', content: '第一句' }
+    ];
+    const plan1 = planAcpTurn({ messages: turn1Messages, previousSession: null });
+    assert.equal(plan1.mode, 'fresh');
+
+    const confirmed = computeNextConfirmedPrefix({
+        dialogueEntries: plan1.dialogueEntries,
+        assistantText: '艾莉丝的第一句回复',
+        assistantName: '艾莉丝'
+    });
+    const prevSession = {
+        sessionId: 'sess-001',
+        systemHash: plan1.systemHash,
+        ...confirmed
+    };
+
+    // 正常续聊：前缀完全匹配 -> reuse 且只发新增消息
+    const turn2Messages = [
+        ...turn1Messages,
+        { role: 'assistant', name: '艾莉丝', content: '艾莉丝的第一句回复' },
+        { role: 'user', name: '旅人', content: '第二句追问' }
+    ];
+    const plan2 = planAcpTurn({ messages: turn2Messages, previousSession: prevSession });
+    assert.equal(plan2.mode, 'reuse');
+    assert.equal(plan2.sessionId, 'sess-001');
+    assert.equal(plan2.promptBlocks[0].text, '第二句追问');
+
+    // 用户编辑了第一条历史消息 -> 前缀指纹不匹配 -> fresh 重建
+    const editedMessages = [
+        { role: 'system', content: '角色卡：艾莉丝' },
+        { role: 'user', name: '旅人', content: '第一句（已修改）' },
+        { role: 'assistant', name: '艾莉丝', content: '艾莉丝的第一句回复' },
+        { role: 'user', name: '旅人', content: '第二句追问' }
+    ];
+    const planEdited = planAcpTurn({ messages: editedMessages, previousSession: prevSession });
+    assert.equal(planEdited.mode, 'fresh');
+    assert.ok(planEdited.promptBlocks[0].text.includes('第一句（已修改）'));
+
+    // 显式 resetSession -> fresh
+    const planReset = planAcpTurn({ messages: turn2Messages, previousSession: prevSession, resetSession: true });
+    assert.equal(planReset.mode, 'fresh');
+});
+
+check('buildAcpPromptBlocks 在末尾为 assistant 时附带续写提示', () => {
+    const parsed = splitRphubMessages([
+        { role: 'user', content: '开场' },
+        { role: 'assistant', content: '上一段正文' }
+    ]);
+    const blocks = buildAcpPromptBlocks({ entries: parsed.dialogueEntries, incremental: false });
+    assert.ok(blocks[0].text.includes('Continue the roleplay seamlessly'));
+});
+
+check('normalizeAcpUsage 正确映射缓存与思考 token', () => {
+    const usage = normalizeAcpUsage({
+        inputTokens: 1200,
+        cachedReadTokens: 800,
+        outputTokens: 150,
+        thoughtTokens: 60,
+        totalTokens: 2150
+    });
+    assert.deepEqual(usage, {
+        prompt_tokens: 2000,
+        completion_tokens: 150,
+        total_tokens: 2150,
+        prompt_tokens_details: { cached_tokens: 800 },
+        completion_tokens_details: { reasoning_tokens: 60 }
+    });
+});
+
+check('resolveAcpModelAndThought 遵守 Runtime 实际能力与档位', () => {
+    const availableModels = [
+        { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+        { modelId: 'claude-sonnet-5-5-medium', name: 'Claude Sonnet 5.5 (Medium)' }
+    ];
+    const configOptions = [
+        { id: 'thought_level', category: 'thought_level', options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }, { value: 'xhigh' }] }
+    ];
+    assert.deepEqual(
+        resolveAcpModelAndThought({ model: 'gemini-4-neon-high', reasoningEffort: 'max', availableModels, configOptions }),
+        { targetModelId: 'gemini-4-neon-high', targetThoughtLevel: 'xhigh' }
+    );
+    assert.deepEqual(
+        resolveAcpModelAndThought({ model: 'claude-sonnet-5-5-medium', reasoningEffort: '', availableModels, configOptions }),
+        { targetModelId: 'claude-sonnet-5-5-medium', targetThoughtLevel: '' }
+    );
+    assert.deepEqual(
+        resolveAcpModelAndThought({ model: 'gemini-4-neon', reasoningEffort: 'low', availableModels, configOptions }),
+        { targetModelId: 'gemini-4-neon-high', targetThoughtLevel: 'low' }
+    );
+});
+
+check('sanitizeLogText 脱敏 Bearer / OAuth / Refresh Token / API Key', () => {
+    const dirty = 'Authorization: Bearer ya29.a0AfH6SMB_secret_token refresh_token=1//09abcdef123456789 key=sk-secret1234567890';
+    const clean = sanitizeLogText(dirty);
+    assert.ok(!clean.includes('ya29.'));
+    assert.ok(!clean.includes('1//09abcdef'));
+    assert.ok(!clean.includes('sk-secret1234567890'));
+    assert.ok(clean.includes('[REDACTED]'));
+});
+
+// =========================================================================
+// 2. 构建 Mock 官方 ACP stdio Runtime，测试 AcpRuntimeBridge 全流程
+// =========================================================================
+console.log('\n[2] Mock ACP stdio Runtime 与 AcpRuntimeBridge 端到端测试');
+
+const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'rphub-acp-test-'));
+const mockAcpScript = path.join(tmpRoot, 'mock-acp-server.mjs');
+const mockAcpSource = `
+import readline from 'node:readline';
+
+let authenticated = process.env.MOCK_ACP_PREAUTH === '1';
+let sessionSeq = 0;
+const sessions = new Map();
+const activeTimers = new Map();
+
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+const availableModels = [
+    { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+    { modelId: 'gemini-4-carbon-low', name: 'Gemini 4 Carbon (Low)' },
+    { modelId: 'claude-sonnet-5-5-medium', name: 'Claude Sonnet 5.5 (Medium)' }
+];
+const configOptions = [
+    { id: 'model', category: 'model', type: 'select', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }] },
+    { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }, { value: 'xhigh' }] }
+];
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') {
+        return send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+                protocolVersion: 1,
+                agentInfo: { name: 'Mock Antigravity ACP Server', version: '1.5.23-test' },
+                agentCapabilities: {
+                    promptCapabilities: { image: true, audio: false, embeddedContext: true },
+                    sessionCapabilities: { close: {} },
+                    auth: { logout: {} },
+                    _meta: { antigravity: { tier: true, systemPrompt: { append: true } } }
+                },
+                authMethods: [
+                    { id: 'oauth-personal', name: 'Log in with Google', description: 'Personal Google account' }
+                ]
+            }
+        });
+    }
+    if (msg.method === 'authenticate') {
+        authenticated = true;
+        return send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { _meta: { antigravity: { tier: { id: 'g1-pro-tier', name: 'Google AI Pro' } } } }
+        });
+    }
+    if (msg.method === 'logout') {
+        authenticated = false;
+        sessions.clear();
+        return send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    }
+    if (msg.method === 'session/new') {
+        if (!authenticated) {
+            return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Authentication required' } });
+        }
+        const sessionId = 'mock-sess-' + (++sessionSeq);
+        sessions.set(sessionId, {
+            modelId: 'gemini-4-neon-high',
+            thoughtLevel: 'high',
+            systemPrompt: msg.params?._meta?.antigravity?.systemPrompt?.append || '',
+            turns: 0
+        });
+        return send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+                sessionId,
+                models: { availableModels, currentModelId: 'gemini-4-neon-high' },
+                configOptions,
+                _meta: { antigravity: { tier: { id: 'g1-pro-tier', name: 'Google AI Pro' } } }
+            }
+        });
+    }
+    if (msg.method === 'session/set_model') {
+        const sess = sessions.get(msg.params?.sessionId);
+        if (!sess) return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Session not found' } });
+        sess.modelId = msg.params.modelId;
+        return send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    }
+    if (msg.method === 'session/set_config_option') {
+        const sess = sessions.get(msg.params?.sessionId);
+        if (!sess) return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Session not found' } });
+        if (msg.params.configId === 'thought_level') sess.thoughtLevel = msg.params.value;
+        return send({ jsonrpc: '2.0', id: msg.id, result: { configOptions } });
+    }
+    if (msg.method === 'session/close') {
+        sessions.delete(msg.params?.sessionId);
+        return send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    }
+    if (msg.method === 'session/cancel') {
+        const active = activeTimers.get(msg.params?.sessionId);
+        if (active) {
+            active.timers.forEach(clearTimeout);
+            activeTimers.delete(msg.params.sessionId);
+            send({
+                jsonrpc: '2.0',
+                id: active.rpcId,
+                result: { stopReason: 'cancelled', usage: { inputTokens: 100, outputTokens: 12, thoughtTokens: 5, cachedReadTokens: 0, totalTokens: 112 } }
+            });
+        }
+        return;
+    }
+    if (msg.method === 'session/prompt') {
+        const sessionId = msg.params?.sessionId;
+        const sess = sessions.get(sessionId);
+        if (!sess) return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Session not found' } });
+        sess.turns += 1;
+        const promptText = (msg.params?.prompt || []).filter(b => b.type === 'text').map(b => b.text).join('\\n');
+
+        // 测试：权限拦截（验证客户端一定拒绝 session/request_permission）
+        if (promptText.includes('[TRIGGER_PERMISSION]')) {
+            const permId = 'perm-' + Date.now();
+            sessions.get(sessionId).pendingPerm = { permId, promptRpcId: msg.id };
+            send({
+                jsonrpc: '2.0',
+                id: permId,
+                method: 'session/request_permission',
+                params: { sessionId, toolCall: { title: 'run_shell_command' }, options: [{ optionId: 'allow' }] }
+            });
+            return;
+        }
+
+        // 测试：慢流式（供取消/超时测试使用）
+        if (promptText.includes('[SLOW_STREAM]')) {
+            const timers = [];
+            timers.push(setTimeout(() => {
+                send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '正在构思...' } } } });
+            }, 30));
+            timers.push(setTimeout(() => {
+                send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '半截正文' } } } });
+            }, 60));
+            timers.push(setTimeout(() => {
+                activeTimers.delete(sessionId);
+                send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 200, outputTokens: 20, totalTokens: 220 } } });
+            }, 8000));
+            activeTimers.set(sessionId, { rpcId: msg.id, timers });
+            return;
+        }
+
+        // 测试：完全卡住不发包（触发空闲超时）
+        if (promptText.includes('[HANG_FOREVER]')) {
+            activeTimers.set(sessionId, { rpcId: msg.id, timers: [] });
+            return;
+        }
+
+        // 正常流式返回（先 thought 后 message）
+        const cached = sess.turns > 1 ? 750 : 0;
+        const reply = '【' + sess.modelId + '|t' + sess.turns + '】' + promptText.slice(0, 40);
+        setTimeout(() => {
+            send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '思考:' + sess.thoughtLevel } } } });
+            send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply.slice(0, 12) } } } });
+            send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply.slice(12) } } } });
+            send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'usage_update', used: 1000, size: 1048576 } } });
+            send({
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: {
+                    stopReason: 'end_turn',
+                    usage: { inputTokens: 250, cachedReadTokens: cached, outputTokens: 45, thoughtTokens: 15, totalTokens: 295 + cached }
+                }
+            });
+        }, 20);
+        return;
+    }
+
+    // 处理客户端对 session/request_permission 的回包
+    if (msg.id && String(msg.id).startsWith('perm-')) {
+        for (const [sid, sess] of sessions.entries()) {
+            if (sess.pendingPerm?.permId === msg.id) {
+                const outcome = msg.result?.outcome?.outcome || 'unknown';
+                const promptRpcId = sess.pendingPerm.promptRpcId;
+                delete sess.pendingPerm;
+                send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'PERM_OUTCOME:' + outcome } } } });
+                send({ jsonrpc: '2.0', id: promptRpcId, result: { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 } } });
+            }
+        }
+    }
+});
+`;
+await fs.writeFile(mockAcpScript, mockAcpSource, 'utf8');
+
+const bridge = new AcpRuntimeBridge({
+    binary: process.execPath,
+    args: [mockAcpScript],
+    dataDir: path.join(tmpRoot, 'bridge-data'),
+    enableUsageCli: false,
+    log: () => {}
+});
+
+let firstSessionId = '';
+try {
+    await checkAsync('未登录时 getStatus 准确识别 unauthenticated 并返回官方 authMethods', async () => {
+        const st = await bridge.getStatus({ includeQuota: false });
+        assert.equal(st.installed, true);
+        assert.equal(st.authenticated, false);
+        assert.equal(st.status, 'unauthenticated');
+        assert.equal(st.authMethods[0]?.id, 'oauth-personal');
+    });
+
+    await checkAsync('调用官方 authenticate 完成登录并读取 tier 与模型列表', async () => {
+        const auth = await bridge.authenticate({ methodId: 'oauth-personal' });
+        assert.equal(auth.ok, true);
+        assert.equal(auth.status.authenticated, true);
+        assert.equal(auth.status.tier?.name, 'Google AI Pro');
+        const modelsRes = await bridge.listModels();
+        assert.equal(modelsRes.models.length, 3);
+        assert.equal(modelsRes.models[0].id, 'gemini-4-neon-high');
+    });
+
+    const baseMessages = [
+        { role: 'system', content: '角色卡：艾莉丝' },
+        { role: 'user', content: '你好，给我讲个海边故事' }
+    ];
+    let turn1Content = '';
+
+    await checkAsync('首轮流式对话输出 thought + text + usage 并建立会话', async () => {
+        const events = [];
+        const res = await bridge.runChatTurn({
+            conversationKey: 'char-alice::main',
+            model: 'gemini-4-carbon-low',
+            reasoningEffort: 'medium',
+            messages: baseMessages,
+            assistantName: '艾莉丝',
+            onEvent: e => events.push(e)
+        });
+        assert.equal(res.sessionReused, false);
+        assert.equal(res.modelId, 'gemini-4-carbon-low');
+        assert.ok(res.reasoning.includes('思考:medium'));
+        assert.ok(res.content.includes('gemini-4-carbon-low|t1'));
+        assert.equal(res.usage.prompt_tokens, 250);
+        assert.ok(events.some(e => e.type === 'thought'));
+        assert.ok(events.some(e => e.type === 'text'));
+        firstSessionId = res.sessionId;
+        turn1Content = res.content;
+    });
+
+    await checkAsync('次轮正常续聊自动复用同一个 ACP sessionId 并命中缓存统计', async () => {
+        const res = await bridge.runChatTurn({
+            conversationKey: 'char-alice::main',
+            model: 'gemini-4-carbon-low',
+            messages: [
+                ...baseMessages,
+                { role: 'assistant', name: '艾莉丝', content: turn1Content },
+                { role: 'user', content: '然后发生了什么？' }
+            ],
+            assistantName: '艾莉丝'
+        });
+        assert.equal(res.sessionReused, true);
+        assert.equal(res.sessionId, firstSessionId);
+        assert.ok(res.content.includes('t2'));
+        assert.equal(res.usage.prompt_tokens_details.cached_tokens, 750);
+    });
+
+    await checkAsync('历史消息被编辑时自动分叉并重建干净的 ACP 会话', async () => {
+        const res = await bridge.runChatTurn({
+            conversationKey: 'char-alice::main',
+            model: 'claude-sonnet-5-5-medium',
+            messages: [
+                { role: 'system', content: '角色卡：艾莉丝' },
+                { role: 'user', content: '你好，改成讲森林故事' }
+            ],
+            assistantName: '艾莉丝'
+        });
+        assert.equal(res.sessionReused, false);
+        assert.notEqual(res.sessionId, firstSessionId);
+        assert.equal(res.modelId, 'claude-sonnet-5-5-medium');
+    });
+
+    await checkAsync('合规护栏：Runtime 发来 session/request_permission 时自动拒绝（cancelled）', async () => {
+        const res = await bridge.runChatTurn({
+            conversationKey: 'char-perm::main',
+            model: 'gemini-4-neon-high',
+            messages: [{ role: 'user', content: '[TRIGGER_PERMISSION]' }]
+        });
+        assert.equal(res.content, 'PERM_OUTCOME:cancelled');
+    });
+
+    await checkAsync('AbortSignal 停止生成立即发送 session/cancel 并返回 AbortError', async () => {
+        const controller = new AbortController();
+        let sawChunk = false;
+        let caught = null;
+        try {
+            await bridge.runChatTurn({
+                conversationKey: 'char-cancel::main',
+                model: 'gemini-4-neon-high',
+                messages: [{ role: 'user', content: '[SLOW_STREAM]' }],
+                signal: controller.signal,
+                onEvent: (e) => {
+                    if ((e.type === 'text' || e.type === 'thought') && !sawChunk) {
+                        sawChunk = true;
+                        controller.abort();
+                    }
+                }
+            });
+        } catch (error) {
+            caught = error;
+        }
+        assert.ok(sawChunk, '应先收到部分流式输出');
+        assert.equal(caught?.name, 'AbortError');
+    });
+
+    await checkAsync('空闲超时触发 TimeoutError 并中断生成', async () => {
+        let caught = null;
+        try {
+            await bridge.runChatTurn({
+                conversationKey: 'char-timeout::main',
+                model: 'gemini-4-neon-high',
+                messages: [{ role: 'user', content: '[HANG_FOREVER]' }],
+                timeoutMs: 5000
+            });
+        } catch (error) {
+            caught = error;
+        }
+        assert.equal(caught?.name, 'TimeoutError');
+    });
+
+    await checkAsync('logout 清理本地会话与模型缓存并回到未授权状态', async () => {
+        const res = await bridge.logout();
+        assert.equal(res.ok, true);
+        const st = await bridge.getStatus({ includeQuota: false, refreshModels: true });
+        assert.equal(st.authenticated, false);
+        assert.equal(st.status, 'unauthenticated');
+    });
+} finally {
+    await bridge.dispose();
+}
+
+// =========================================================================
+// 3. HTTP /v1/acp/* 桥接 + 前端 assets/js/acp-provider.js 端到端联调
+// =========================================================================
+console.log('\n[3] sync-server /v1/acp/* HTTP 桥接与前端 acp-provider.js 联调');
+
+const serverPort = 18800 + Math.floor(Math.random() * 600);
+const serverDataDir = path.join(tmpRoot, 'sync-server-data');
+const serverProc = spawn(process.execPath, [path.join(ROOT, 'sync-server/server.js')], {
+    env: {
+        ...process.env,
+        PORT: String(serverPort),
+        HOST: '127.0.0.1',
+        DATA_DIR: serverDataDir,
+        ACP_BINARY: process.execPath,
+        ACP_ARGS_JSON: JSON.stringify([mockAcpScript]),
+        MOCK_ACP_PREAUTH: '0'
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+});
+
+const waitServerReady = async () => {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+        try {
+            const res = await fetch(`http://127.0.0.1:${serverPort}/v1/health`);
+            if (res.ok) return;
+        } catch { }
+        await new Promise(r => setTimeout(r, 120));
+    }
+    throw new Error('sync-server 启动超时');
+};
+
+const frontendSandbox = {
+    window: {},
+    console,
+    fetch,
+    AbortController,
+    DOMException,
+    TextDecoder,
+    TextEncoder,
+    URL,
+    crypto,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval
+};
+frontendSandbox.window.RPHubBuiltinContent = { imageStyleArtists: {}, activeTools: [], uiOptions: {} };
+vm.createContext(frontendSandbox);
+vm.runInContext(await fs.readFile(path.join(ROOT, 'assets/js/built-in-content.js'), 'utf8'), frontendSandbox, { filename: 'built-in-content.js' });
+vm.runInContext(await fs.readFile(path.join(ROOT, 'assets/js/core-utils.js'), 'utf8'), frontendSandbox, { filename: 'core-utils.js' });
+vm.runInContext(await fs.readFile(path.join(ROOT, 'assets/js/api-utils.js'), 'utf8'), frontendSandbox, { filename: 'api-utils.js' });
+vm.runInContext(await fs.readFile(path.join(ROOT, 'assets/js/acp-provider.js'), 'utf8'), frontendSandbox, { filename: 'acp-provider.js' });
+
+const acpFrontend = frontendSandbox.window.RPHubAcpProvider;
+const acpEndpoint = `http://127.0.0.1:${serverPort}/v1/acp`;
+
+try {
+    await waitServerReady();
+
+    await checkAsync('前端 fetchStatus → startLogin → fetchModels 全链路贯通', async () => {
+        const s1 = await acpFrontend.fetchStatus({ endpoint: acpEndpoint, includeQuota: false });
+        assert.equal(s1.authenticated, false);
+        assert.equal(s1.status, 'unauthenticated');
+
+        const loginRes = await acpFrontend.startLogin({ endpoint: acpEndpoint, methodId: 'oauth-personal' });
+        assert.equal(loginRes.ok, true);
+
+        const modelsRes = await acpFrontend.fetchModels({ endpoint: acpEndpoint, refresh: true });
+        assert.equal(modelsRes.models.length, 3);
+        assert.equal(modelsRes.tier?.name, 'Google AI Pro');
+    });
+
+    await checkAsync('前端 requestChatCompletion 原生 SSE 流式输出（含思考、正文、用量回调）', async () => {
+        const deltas = [];
+        let reportedUsage = null;
+        const result = await acpFrontend.requestChatCompletion({
+            endpoint: acpEndpoint,
+            conversationKey: 'web-char::main',
+            model: 'gemini-4-neon-high',
+            reasoningEffort: 'high',
+            stream: true,
+            messages: [
+                { role: 'system', content: '角色卡：莉莉丝' },
+                { role: 'user', content: '测试流式正文输出' }
+            ],
+            onDelta: delta => deltas.push(delta),
+            onUsage: usage => { reportedUsage = usage; }
+        });
+        assert.equal(result.isStream, true);
+        assert.ok(result.content.includes('gemini-4-neon-high|t1'));
+        assert.ok(result.reasoning.includes('思考:high'));
+        assert.ok(deltas.some(d => d.content));
+        assert.ok(reportedUsage && reportedUsage.total_tokens > 0);
+    });
+
+    await checkAsync('前端 requestChatCompletion 非流式与会话重置正常', async () => {
+        const res = await acpFrontend.requestChatCompletion({
+            endpoint: acpEndpoint,
+            conversationKey: 'web-char-sync::main',
+            model: 'gemini-4-carbon-low',
+            stream: false,
+            messages: [{ role: 'user', content: '非流式回复测试' }]
+        });
+        assert.equal(res.isStream, false);
+        assert.ok(res.content.includes('gemini-4-carbon-low|t1'));
+
+        const reset = await acpFrontend.resetSession({ endpoint: acpEndpoint, conversationKey: 'web-char-sync::main' });
+        assert.equal(reset.ok, true);
+        assert.equal(reset.closed, 1);
+    });
+
+    await checkAsync('前端 AbortSignal 中止 SSE 流式请求', async () => {
+        const controller = new AbortController();
+        let gotPartial = false;
+        let caught = null;
+        try {
+            await acpFrontend.requestChatCompletion({
+                endpoint: acpEndpoint,
+                conversationKey: 'web-cancel::main',
+                model: 'gemini-4-neon-high',
+                stream: true,
+                signal: controller.signal,
+                messages: [{ role: 'user', content: '[SLOW_STREAM]' }],
+                onDelta: () => {
+                    if (!gotPartial) {
+                        gotPartial = true;
+                        controller.abort();
+                    }
+                }
+            });
+        } catch (error) {
+            caught = error;
+        }
+        assert.equal(caught?.name, 'AbortError');
+    });
+
+    await checkAsync('不暴露 OpenAI /v1/chat/completions 兼容转发接口（合规要求）', async () => {
+        const res = await fetch(`http://127.0.0.1:${serverPort}/v1/chat/completions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: 'gemini-4-neon-high', messages: [{ role: 'user', content: 'hi' }] })
+        });
+        assert.equal(res.status, 404);
+    });
+} finally {
+    serverProc.kill();
+}
+
+// =========================================================================
+// 4. 旧 Provider 非回归与源码接线断言
+// =========================================================================
+console.log('\n[4] 旧 OpenAI/DeepSeek/OpenRouter Provider 非回归与源码接线');
+
+check('RPHubConfig.apiProviderOptions 完整保留旧提供商并新增独立 antigravity-acp', () => {
+    const providers = frontendSandbox.window.RPHubConfig.apiProviderOptions;
+    const ids = providers.map(p => p.id);
+    assert.ok(ids.includes('antigravity-acp'));
+    assert.ok(ids.includes('deepseek'));
+    assert.ok(ids.includes('openrouter'));
+    assert.ok(ids.includes('siliconflow'));
+    const acp = providers.find(p => p.id === 'antigravity-acp');
+    assert.equal(acp.kind, 'acp');
+    assert.equal(acp.requiresApiKey, false);
+});
+
+await checkAsync('旧 RPHubApiClient.requestChatCompletion 对 OpenAI 兼容端点完全不受影响', async () => {
+    let seenAuth = '';
+    const mockOpenAi = http.createServer((req, res) => {
+        seenAuth = req.headers.authorization || '';
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            id: 'chatcmpl-test',
+            choices: [{ index: 0, message: { role: 'assistant', content: 'legacy-openai-ok' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+        }));
+    });
+    await new Promise(resolve => mockOpenAi.listen(0, '127.0.0.1', resolve));
+    const port = mockOpenAi.address().port;
+    try {
+        const out = await frontendSandbox.window.RPHubApiClient.requestChatCompletion({
+            url: frontendSandbox.window.RPHubApiUtils.buildApiEndpoint(`http://127.0.0.1:${port}/v1`, 'chat/completions'),
+            apiKey: 'sk-legacy-test',
+            model: 'deepseek-chat',
+            stream: false,
+            messages: [{ role: 'user', content: 'hello' }]
+        });
+        assert.equal(seenAuth, 'Bearer sk-legacy-test');
+        assert.equal(out.content, 'legacy-openai-ok');
+    } finally {
+        mockOpenAi.close();
+    }
+});
+
+await checkAsync('index.html / app.js / docker 配置接线完整', async () => {
+    const indexHtml = await fs.readFile(path.join(ROOT, 'index.html'), 'utf8');
+    const appJs = await fs.readFile(path.join(ROOT, 'assets/js/app.js'), 'utf8');
+    const nginxConf = await fs.readFile(path.join(ROOT, 'docker/default.conf'), 'utf8');
+    const dockerfile = await fs.readFile(path.join(ROOT, 'docker/Dockerfile'), 'utf8');
+
+    assert.ok(indexHtml.includes('assets/js/acp-provider.js'), 'index.html 必须注册 acp-provider.js');
+    assert.ok(indexHtml.includes('v-if="isAcpApiProvider"'), 'index.html 必须渲染独立 ACP 设置面板');
+    assert.ok(indexHtml.includes('startAcpLogin') && indexHtml.includes('logoutAcp'), 'index.html 必须暴露官方登录/退出控件');
+    assert.ok(appJs.includes('const acpProvider = window.RPHubAcpProvider;'), 'app.js 必须引入 RPHubAcpProvider');
+    assert.ok(appJs.includes("if (target.kind === 'acp')"), 'app.js 统一出口必须原生分流到 ACP Provider');
+    assert.ok(appJs.includes('isAcpApiProvider, acpState, refreshAcpStatus, startAcpLogin, logoutAcp, resetCurrentAcpSession'), 'app.js return 白名单必须暴露 ACP 状态与方法');
+    assert.ok(nginxConf.includes('location /api/v1/acp/') && nginxConf.includes('proxy_buffering off;'), 'nginx 必须为 ACP SSE 关闭缓冲');
+    assert.ok(dockerfile.includes('sync-server/acp-runtime.js') && dockerfile.includes('sync-server/acp-message-adapter.js'), 'Dockerfile 必须打包 ACP 桥接模块');
+});
+
+await fs.rm(tmpRoot, { recursive: true, force: true });
+
+console.log(`\n结果: ${failed ? '失败' : '通过'} — ${passed}/${passed + failed} 项断言`);
+process.exit(failed ? 1 : 0);
