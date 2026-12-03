@@ -1422,7 +1422,10 @@ ${content}
 
     const createExecutableHtmlIframe = (rawHtml, extraClass = '') => {
         const iframe = document.createElement('iframe');
-        iframe.className = `w-full bg-white block executable-html-frame ${extraClass}`.trim();
+        const prefersTransparent = /(?:html|body)[^{}]*\{[^}]*background(?:-color)?\s*:\s*transparent/i.test(String(rawHtml || ''));
+        const bgClass = prefersTransparent ? 'bg-transparent' : 'bg-white';
+        iframe.className = `w-full ${bgClass} block executable-html-frame ${extraClass}`.trim();
+        if (prefersTransparent) iframe.setAttribute('allowtransparency', 'true');
         iframe.style.height = 'auto';
         iframe.style.overflow = 'hidden';
         iframe.style.transition = 'height 0.2s ease-out';

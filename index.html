@@ -324,7 +324,7 @@
                                 <div class="group relative"
                                     :class="{'w-full': messageUsesWideLayout(msg) || msg.isEditing_Message, 'message-edit-group': msg.isEditing_Message}">
                                     <div @click="handleMessageContentClick($event, index)"
-                                        :class="['p-0 rounded-2xl shadow-sm text-sm md:text-base leading-relaxed overflow-hidden',
+                                        :class="['msg-bubble-glass p-0 rounded-2xl shadow-sm text-sm md:text-base leading-relaxed overflow-hidden',
                                         msg.shouldAnimate && !(msg.role === 'assistant' && msg.reasoning) ? 'animate-message-in' : '',
                                         messageUsesWideLayout(msg) || msg.isEditing_Message ? 'w-full' : '',
                                         msg.isSelf ? 'msg-bubble--self' : msg.role === 'system' ? 'msg-bubble--system' : '']">
@@ -363,7 +363,7 @@
                                             class="cursor-pointer hover:opacity-80 transition-opacity" title="点击收起">
                                             <div class="markdown-body"
                                                 :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
-                                                v-html="renderMarkdown(msg.content, msg.role)">
+                                                v-html="renderMarkdown(msg.content, msg.role, false, true, chatHistory.length - 1 - index)">
                                             </div>
                                         </div>
 
@@ -543,7 +543,7 @@
                                                     <div v-if="processMainContent(parseCot(msg.content).main, true).text"
                                                         class="markdown-body"
                                                         :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
-                                                        v-html="renderMarkdown(processMainContent(parseCot(msg.content).main, true).text, msg.role)">
+                                                        v-html="renderMarkdown(processMainContent(parseCot(msg.content).main, true).text, msg.role, false, true, chatHistory.length - 1 - index)">
                                                     </div>
                                                     <div v-if="processMainContent(parseCot(msg.content).main, true).showSpinner"
                                                         class="flex flex-col items-center justify-center p-8 w-full mt-2 gap-4 opacity-90">
@@ -556,7 +556,7 @@
                                                 <template v-else>
                                                     <div class="markdown-body"
                                                         :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
-                                                        v-html="renderMarkdown(processMainContent(parseCot(msg.content).main, false).text, msg.role)">
+                                                        v-html="renderMarkdown(processMainContent(parseCot(msg.content).main, false).text, msg.role, false, true, chatHistory.length - 1 - index)">
                                                     </div>
                                                 </template>
                                             </template>

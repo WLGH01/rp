@@ -2346,12 +2346,74 @@ let removedProviderConfigCleared = false;
                 ]))
             };
         };
+        const normalizePresetRegexList = (scripts = [], presetSetId = '') => {
+            if (!Array.isArray(scripts) || !scripts.length) return [];
+            const seen = new Set();
+            const out = [];
+            scripts.forEach((script) => {
+                if (!script || typeof script !== 'object') return;
+                const normalized = {
+                    ...cardUtils.normalizeImportedRegexScript(
+                        { ...script, scope: 'global' },
+                        { fallbackScope: 'global', systemNames: systemRegexNames }
+                    ),
+                    scope: 'global',
+                    category: 'preset',
+                    source: 'preset',
+                    ...(presetSetId ? { presetSetId } : {})
+                };
+                const key = `${String(normalized.name || '').trim()}::${String(normalized.regex || '').trim()}`;
+                if (!key || seen.has(key)) return;
+                seen.add(key);
+                out.push(normalized);
+            });
+            return out;
+        };
+        const syncActivePresetRegexFromLive = () => {
+            if (_applyingPresetSet) return;
+            const set = getActivePresetSet();
+            if (!set || set.builtin) return;
+            const livePresetScripts = (globalRegexScripts.value || [])
+                .filter(item => item && item.presetSetId === set.id)
+                .map(item => ({ ...item }));
+            if (!livePresetScripts.length && !(Array.isArray(set.regexScripts) && set.regexScripts.length)) return;
+            if (JSON.stringify(set.regexScripts || []) !== JSON.stringify(livePresetScripts)) {
+                set.regexScripts = livePresetScripts;
+            }
+        };
+        const applyPresetRegexScriptsToLive = (set) => {
+            if (!set || typeof globalRegexScripts === 'undefined' || typeof regexScripts === 'undefined') return 0;
+            const targetId = set.id;
+            const preservedGlobal = (globalRegexScripts.value || []).filter(item => !item?.presetSetId || item.presetSetId === targetId);
+            const hasOwnLive = preservedGlobal.some(item => item?.presetSetId === targetId);
+            const toAttach = hasOwnLive ? [] : normalizePresetRegexList(set.regexScripts || [], targetId);
+            const existingKeys = new Set(preservedGlobal.map(item => (
+                `${String(item?.name || '').trim()}::${String(item?.regex || '').trim()}`
+            )));
+            const fresh = toAttach.filter((item) => {
+                const key = `${String(item?.name || '').trim()}::${String(item?.regex || '').trim()}`;
+                if (existingKeys.has(key)) return false;
+                existingKeys.add(key);
+                return true;
+            });
+            const nextGlobal = [...preservedGlobal, ...fresh];
+            if (JSON.stringify(globalRegexScripts.value || []) !== JSON.stringify(nextGlobal)) {
+                globalRegexScripts.value = nextGlobal;
+            }
+            const characterScripts = (regexScripts.value || []).filter(item => item && item.scope !== 'global');
+            const nextCombined = [...JSON.parse(JSON.stringify(nextGlobal)), ...characterScripts];
+            if (JSON.stringify(regexScripts.value || []) !== JSON.stringify(nextCombined)) {
+                regexScripts.value = nextCombined;
+            }
+            return fresh.length || preservedGlobal.filter(item => item?.presetSetId === targetId).length;
+        };
         const applyPresetSetToLive = (set) => {
             _applyingPresetSet = true;
             activePresetSetId.value = set.id;
             settings.activePresetSetId = set.id;
             presets.value = (set.prompts || []).map(preset => normalizePreset({ ...preset }));
             applyPresetSamplingParams(set);
+            applyPresetRegexScriptsToLive(set);
             nextTick(() => { _applyingPresetSet = false; });
         };
         // presets.value → 当前预设集。内置预设也要回写：它的**内容**由代码重建，
@@ -3778,6 +3840,9 @@ let removedProviderConfigCleared = false;
             const globalScripts = normalized.filter(script => script.scope === 'global');
             if (JSON.stringify(globalRegexScripts.value) !== JSON.stringify(globalScripts)) {
                 globalRegexScripts.value = globalScripts;
+            }
+            if (!_applyingPresetSet) {
+                syncActivePresetRegexFromLive();
             }
             if (currentCharacterIndex.value !== -1 && characters.value[currentCharacterIndex.value]) {
                 const char = characters.value[currentCharacterIndex.value];
@@ -7846,6 +7911,30 @@ let removedProviderConfigCleared = false;
             re.lastIndex = 0;
             return matched ? text.replace(re, replacement) : text;
         };
+        const buildRegexReplacer = (replacement, trimStrings) => {
+            const rawRep = String(replacement ?? '');
+            const trims = Array.isArray(trimStrings) ? trimStrings.filter(s => typeof s === 'string' && s.length > 0) : [];
+            const hasMatchMacro = rawRep.includes('{{match}}');
+            if (!trims.length && !hasMatchMacro) return rawRep;
+            return (...args) => {
+                const fullMatch = args[0];
+                const groups = args.slice(1, -2);
+                const trimValue = (val) => {
+                    let out = String(val ?? '');
+                    for (const t of trims) out = out.split(t).join('');
+                    return out;
+                };
+                const trimmedFull = trimValue(fullMatch);
+                const template = hasMatchMacro ? rawRep.split('{{match}}').join(trimmedFull) : rawRep;
+                return template.replace(/\$([&$1-9]\d?)/g, (tok, ref) => {
+                    if (ref === '$') return '$';
+                    if (ref === '&') return trimmedFull;
+                    const idx = Number(ref) - 1;
+                    if (idx >= 0 && idx < groups.length) return trimValue(groups[idx] ?? '');
+                    return tok;
+                });
+            };
+        };
         const processRegex = (text, options = {}) => {
             if (!text) return '';
             // options: { isDisplay, isPrompt, role, depth }
@@ -7866,11 +7955,25 @@ let removedProviderConfigCleared = false;
                 // 语音链内部的相对顺序也必须是「朗读 → 语气词」：
                 // 语气词若先跑，台词块里的 [[sfx:..]] 会被提前替换，而朗读正则又是按整块重写的，
                 // 结果就是表演提示进了属性却被当作台词正文渲染（或干脆丢失）。
-                // 其余正则保持稳定排序，不受影响。
                 const voiceRank = (name) => (name === voiceRegexName ? 0 : name === voiceSfxRegexName ? 1 : null);
                 const aVoiceRank = voiceRank(nameOf(a));
                 const bVoiceRank = voiceRank(nameOf(b));
                 if (aVoiceRank !== null && bVoiceRank !== null && aVoiceRank !== bVoiceRank) return aVoiceRank - bVoiceRank;
+                // 角色卡整页 HTML 外壳美化排在普通预设正则之后，避免先套上 <html> 保护罩导致预设正则失效。
+                const isFullHtmlWrapper = (item) => {
+                    const rep = String(item?.replacement ?? item?.replaceString ?? '');
+                    return /<!doctype\s+html|<html\b/i.test(rep);
+                };
+                const stageOf = (item) => {
+                    const isPreset = item?.category === 'preset' || item?.source === 'preset' || !!item?.presetSetId;
+                    const wrapsDoc = isFullHtmlWrapper(item);
+                    if (isPreset && !wrapsDoc) return 0; // 预设文本清洗 / 局部美化优先
+                    if (!isPreset && !wrapsDoc) return 1; // 角色卡 / 全局局部正则
+                    if (isPreset && wrapsDoc) return 2; // 预设完整 HTML 卡片（思维链 / 选项等）
+                    return 3; // 角色卡整页 HTML 外壳
+                };
+                const stageDiff = stageOf(a) - stageOf(b);
+                if (stageDiff !== 0) return stageDiff;
                 return 0;
             });
 
@@ -7884,20 +7987,25 @@ let removedProviderConfigCleared = false;
                 if (role === 'user' && !placement.includes(1)) return;
                 if (role === 'assistant' && !placement.includes(2)) return;
 
-                // Mode Check
-                const userOnly = script.markdownOnly || (!script.markdownOnly && !script.promptOnly);
-                if (isDisplay && script.promptOnly) return; // 显示模式下，跳过仅AI可见的正则
-                if (isPrompt && userOnly) return; // 发送给AI前，跳过仅用户可见的正则；两项都没勾也按仅用户可见处理
+                // Mode Check（兼容酒馆语义：markdownOnly && promptOnly 同时勾选表示显示和提示词都生效；两项都没勾按仅显示处理）
+                const mdOnly = !!script.markdownOnly;
+                const prOnly = !!script.promptOnly;
+                const applyDisplay = mdOnly || !prOnly;
+                const applyPrompt = prOnly;
+                if (isDisplay && !applyDisplay) return;
+                if (isPrompt && !applyPrompt) return;
 
                 // Depth Check
-                if (script.minDepth !== null && script.minDepth !== undefined && depth < script.minDepth) return;
-                if (script.maxDepth !== null && script.maxDepth !== undefined && depth > script.maxDepth) return;
+                const minDepth = script.minDepth === null || script.minDepth === undefined || script.minDepth === '' ? null : Number(script.minDepth);
+                const maxDepth = script.maxDepth === null || script.maxDepth === undefined || script.maxDepth === '' ? null : Number(script.maxDepth);
+                if (Number.isFinite(minDepth) && depth < minDepth) return;
+                if (Number.isFinite(maxDepth) && depth > maxDepth) return;
 
                 try {
                     // 兼容外部正则字段：findRegex/regex, replaceString/replacement
                     let regexPattern = script.regex || script.findRegex;
                     let flags = script.flags || script.regexFlags || 'g';
-                    const replacement = script.hasOwnProperty('replacement')
+                    const replacement = Object.prototype.hasOwnProperty.call(script, 'replacement')
                         ? script.replacement
                         : (script.replaceString || '');
 
@@ -7931,10 +8039,10 @@ let removedProviderConfigCleared = false;
                     // `source#trampling`）或 `&`，裸拼进 data-image-request 会被浏览器当成
                     // fragment / query 分隔符截断——不只丢参数，卡片 URL 的 tag 还会与正文
                     // 匹配出的 tag 对不上，缓存与 liveImage 双双失配，图永远不显示。
-                    // 其余正则保持原样的字符串替换，行为不变。
+                    // 其余正则在需要处理 {{match}} / trimStrings 时走回调，否则保持原样字符串替换。
                     const replaceWith = isImageGenScript
                         ? (match, tag) => imageUtils.encodeImageTagInReplacement(replacement, tag)
-                        : replacement;
+                        : buildRegexReplacer(replacement, script.trimStrings);
 
                     // 普通正则保护 HTML/代码；明确匹配标签或代码围栏的规则仍直接执行。
                     if (isVoiceScript) {
@@ -7984,11 +8092,11 @@ let removedProviderConfigCleared = false;
             clearMessageRenderCaches();
         }, { deep: true });
 
-        const messageUsesHtmlFrame = (msg) => {
+        const messageUsesHtmlFrame = (msg, depth = 0) => {
             if (!msg || !msg.content) return false;
-            if (msg.isTriggered) return msg.showRaw && contentUsesHtmlFrame(msg.content, msg.role);
+            if (msg.isTriggered) return msg.showRaw && contentUsesHtmlFrame(msg.content, msg.role, false, depth);
             const parsed = parseCot(msg.content);
-            return contentUsesHtmlFrame(parsed.main || msg.content, msg.role);
+            return contentUsesHtmlFrame(parsed.main || msg.content, msg.role, false, depth);
         };
 
         const messageHasUiTemplateBlocks = (msg) => {
@@ -8005,13 +8113,13 @@ let removedProviderConfigCleared = false;
             && activeUiTemplates.value.length > 0
         );
 
-        const messageUsesWideLayout = (msg) => {
+        const messageUsesWideLayout = (msg, depth = 0) => {
             if (!msg) return false;
             return !!(
                 msg.reasoning
                 || parseCot(msg.content || '').cot
                 || (Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0)
-                || messageUsesHtmlFrame(msg)
+                || messageUsesHtmlFrame(msg, depth)
                 || messageHasUiTemplateBlocks(msg)
                 || messageHasPendingUiTemplate(msg)
             );
@@ -13813,9 +13921,10 @@ let removedProviderConfigCleared = false;
             if (id === activePresetSetId.value) return;
             const target = presetSets.value.find(item => item.id === id);
             if (!target) return;
-            // 切走之前先把当前这套的改动（条目 + 采样参数）留在它自己身上。
+            // 切走之前先把当前这套的改动（条目 + 采样参数 + 预设正则）留在它自己身上。
             syncActivePresetSetFromLive();
             writeSamplingParamsToActivePresetSet();
+            syncActivePresetRegexFromLive();
             applyPresetSetToLive(target);
             const switchedModel = applyBoundModelFromPresetSet(target);
             saveData();
@@ -13840,13 +13949,17 @@ let removedProviderConfigCleared = false;
                 : `${getActivePresetSet()?.name || '预设'} 副本`;
             const name = window.prompt('请输入新预设的名称：', CHAT_PRESETS.uniquePresetSetName(presetSets.value, baseName));
             if (!name || !name.trim()) return;
+            syncActivePresetRegexFromLive();
+            const currentSet = getActivePresetSet();
+            const newSetId = `set-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
             const set = CHAT_PRESETS.normalizePresetSet({
-                id: `set-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+                id: newSetId,
                 name: CHAT_PRESETS.uniquePresetSetName(presetSets.value, name),
                 builtin: false,
                 source: 'rp-hub',
                 importedAt: Date.now(),
                 prompts: presets.value.map(preset => normalizePreset({ ...preset })),
+                regexScripts: normalizePresetRegexList(currentSet?.regexScripts || [], newSetId),
                 params: {
                     temperature: settings.temperature,
                     reasoningEffort: settings.reasoningEffort || '',
@@ -13899,11 +14012,13 @@ let removedProviderConfigCleared = false;
         };
 
         const exportPresetSet = () => {
+            syncActivePresetRegexFromLive();
             const set = getActivePresetSet();
             if (!set) return;
             const payload = CHAT_PRESETS.toPresetSetExportEntry({
                 ...set,
                 prompts: presets.value,
+                regexScripts: set.regexScripts || [],
                 params: {
                     temperature: settings.temperature,
                     reasoningEffort: settings.reasoningEffort || '',
@@ -14809,8 +14924,10 @@ let removedProviderConfigCleared = false;
                     showToast('导入失败: 预设里没有可用条目', 'warning');
                     return;
                 }
+                const setId = `set-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+                const presetRegexScripts = normalizePresetRegexList(parsed.regexScripts || [], setId);
                 const set = CHAT_PRESETS.normalizePresetSet({
-                    id: `set-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+                    id: setId,
                     name: CHAT_PRESETS.uniquePresetSetName(presetSets.value, parsed.name),
                     builtin: false,
                     source: parsed.kind === 'set' ? 'sillytavern' : 'rp-hub',
@@ -14819,43 +14936,15 @@ let removedProviderConfigCleared = false;
                     params: parsed.params,
                     boundModels: Array.isArray(parsed.boundModels) ? parsed.boundModels : [],
                     boundModel: parsed.boundModel || '',
-                    boundModelProviderId: parsed.boundModelProviderId || ''
+                    boundModelProviderId: parsed.boundModelProviderId || '',
+                    regexScripts: presetRegexScripts
                 }, presetSets.value.length);
+                syncActivePresetSetFromLive();
+                writeSamplingParamsToActivePresetSet();
+                syncActivePresetRegexFromLive();
                 if (!addPresetSet(set)) return;
                 applyPresetSetToLive(set);
-                // 酒馆预设常自带正则脚本（思维链隐藏、状态栏处理等），一并导成当前角色或全局正则并去重落盘。
-                let regexCount = 0;
-                if (parsed.regexScripts?.length) {
-                    const fallbackScope = currentCharacter.value ? 'character' : 'global';
-                    const normalized = parsed.regexScripts.map(script => ({
-                        ...cardUtils.normalizeImportedRegexScript(
-                            { ...script, scope: script.scope || fallbackScope },
-                            { fallbackScope, systemNames: systemRegexNames }
-                        ),
-                        category: 'preset'
-                    }));
-                    const existingKeys = new Set(regexScripts.value.map(item => (
-                        `${String(item?.name || '').trim()}::${String(item?.regex || '').trim()}`
-                    )));
-                    const freshScripts = normalized.filter((item) => {
-                        const key = `${String(item?.name || '').trim()}::${String(item?.regex || '').trim()}`;
-                        if (existingKeys.has(key)) return false;
-                        existingKeys.add(key);
-                        return true;
-                    });
-                    if (freshScripts.length) {
-                        regexScripts.value = [...regexScripts.value, ...freshScripts];
-                        if (fallbackScope === 'global') {
-                            globalRegexScripts.value = [
-                                ...globalRegexScripts.value,
-                                ...freshScripts.filter(item => item.scope === 'global')
-                            ];
-                        } else if (typeof syncRegexToCurrentCharacter === 'function') {
-                            syncRegexToCurrentCharacter();
-                        }
-                    }
-                    regexCount = freshScripts.length;
-                }
+                const regexCount = presetRegexScripts.length;
                 saveData();
                 const stats = parsed.stats || {};
                 const parts = [`${parsed.prompts.length} 条提示词（${stats.enabled || 0} 条启用）`];

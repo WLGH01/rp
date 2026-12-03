@@ -22,17 +22,113 @@
             frameDetectionCache.clear();
         };
 
-        const applyDisplayRegex = (text, role, skipRegex) => {
+        const applyDisplayRegex = (text, role, skipRegex, depth = 0) => {
             const replaced = replaceUserPlaceholder(text);
-            return skipRegex ? replaced : processRegex(replaced, { isDisplay: true, role });
+            return skipRegex ? replaced : processRegex(replaced, { isDisplay: true, role, depth });
         };
 
-        const contentUsesHtmlFrame = (text, role = 'assistant', skipRegex = false) => {
+        // 提取代码围栏之外的完整 HTML 文档块（<!doctype html>...</html> 或 <html>...</html>）。
+        // 每个独立文档块各自进独立 iframe，避免一条消息里同时有思维链美化 + 正文 + 选项/角色卡美化时互相吞并。
+        const extractHtmlDocumentBlocks = (source) => {
+            const text = String(source || '');
+            const frames = [];
+            const segments = text.split(/(```[\s\S]*?(?:```|$))/g);
+            const fullHtmlPattern = /(?:<!doctype\s+html[^>]*>\s*(?:<html\b[^>]*>)?|<html\b[^>]*>)[\s\S]*?(?:<\/html\s*>|$)/gi;
+            const rebuilt = segments.map((seg, idx) => {
+                if (idx % 2 === 1) return seg; // 代码围栏内部不在此拆，交由 replaceHtmlCodeBlocks 处理
+                return seg.replace(fullHtmlPattern, (match) => {
+                    const frameIdx = frames.length;
+                    frames.push(match);
+                    return `\n\n<div data-rphub-html-frame="${frameIdx}"></div>\n\n`;
+                });
+            }).join('');
+            return { text: rebuilt, frames };
+        };
+
+        // 对直接注入主页面的内联 <style> 做作用域防护，防止预设/卡片里的 body / html / :root / * 规则
+        // 污染主页面背景、对话框气泡透明度或全局字体。
+        const scopeInlineStyleCss = (css) => {
+            const raw = String(css || '');
+            if (!raw.trim()) return raw;
+            const scopeSelectorList = (selectorText) => selectorText.split(',').map((part) => {
+                const s = part.trim();
+                if (!s) return s;
+                if (/^(?:from|to|\d+%)$/i.test(s)) return s;
+                if (/^(?:html|body|:root)(?=$|[\s>+~.:[#])/i.test(s)) {
+                    return s.replace(/^(?:html|body|:root)\b/i, '.markdown-body');
+                }
+                if (/^\*(?=$|[\s>+~.:[#])/.test(s)) {
+                    return `.markdown-body ${s}`;
+                }
+                return s;
+            }).join(', ');
+
+            let out = '';
+            let i = 0;
+            const len = raw.length;
+            while (i < len) {
+                // 跳过注释
+                if (raw[i] === '/' && raw[i + 1] === '*') {
+                    const end = raw.indexOf('*/', i + 2);
+                    if (end === -1) { out += raw.slice(i); break; }
+                    out += raw.slice(i, end + 2);
+                    i = end + 2;
+                    continue;
+                }
+                // 跳过 @keyframes / @font-face 等非选择器规则块
+                if (raw[i] === '@') {
+                    const atMatch = raw.slice(i).match(/^@([a-z-]+)[^{;]*([;{])/i);
+                    if (atMatch) {
+                        const atName = atMatch[1].toLowerCase();
+                        const headerEnd = i + atMatch[0].length;
+                        if (atMatch[2] === ';') {
+                            out += raw.slice(i, headerEnd);
+                            i = headerEnd;
+                            continue;
+                        }
+                        // 找到匹配的闭合 }
+                        let depth = 1;
+                        let j = headerEnd;
+                        while (j < len && depth > 0) {
+                            if (raw[j] === '{') depth += 1;
+                            else if (raw[j] === '}') depth -= 1;
+                            j += 1;
+                        }
+                        const inner = raw.slice(headerEnd, j - 1);
+                        if (atName === 'media' || atName === 'supports' || atName === 'layer') {
+                            out += raw.slice(i, headerEnd) + scopeInlineStyleCss(inner) + '}';
+                        } else {
+                            out += raw.slice(i, j);
+                        }
+                        i = j;
+                        continue;
+                    }
+                }
+                const brace = raw.indexOf('{', i);
+                if (brace === -1) { out += raw.slice(i); break; }
+                const selectorPart = raw.slice(i, brace);
+                let depth = 1;
+                let j = brace + 1;
+                while (j < len && depth > 0) {
+                    if (raw[j] === '{') depth += 1;
+                    else if (raw[j] === '}') depth -= 1;
+                    j += 1;
+                }
+                const blockBody = raw.slice(brace, j);
+                const leadingWs = selectorPart.match(/^\s*/)?.[0] || '';
+                const trimmedSel = selectorPart.trim();
+                out += leadingWs + (trimmedSel ? scopeSelectorList(trimmedSel) : '') + blockBody;
+                i = j;
+            }
+            return out;
+        };
+
+        const contentUsesHtmlFrame = (text, role = 'assistant', skipRegex = false, depth = 0) => {
             if (!text) return false;
-            const cacheKey = `${role}_${skipRegex}_${text}`;
+            const cacheKey = `${role}_${skipRegex}_${depth}_${text}`;
             if (frameDetectionCache.has(cacheKey)) return frameDetectionCache.get(cacheKey);
 
-            const trimmed = applyDisplayRegex(text, role, skipRegex).trim();
+            const trimmed = applyDisplayRegex(text, role, skipRegex, depth).trim();
             let usesFrame = false;
             const codeFencePattern = /```([^\n`]*)\n?([\s\S]*?)```/g;
             let codeMatch;
@@ -45,8 +141,9 @@
                     break;
                 }
             }
-            if (!usesFrame && !trimmed.includes('```')) {
-                usesFrame = /(<!doctype html>|<html\b[^>]*>|^\s*<(style|script)\b)/i.test(trimmed);
+            if (!usesFrame) {
+                const withoutFences = trimmed.replace(/```[\s\S]*?(?:```|$)/g, '');
+                usesFrame = /(<!doctype html>|<html\b[^>]*>|^\s*<(style|script)\b|<script\b[^>]*>[\s\S]*?<\/script>)/i.test(withoutFences);
             }
             return cacheValue(frameDetectionCache, cacheKey, usesFrame);
         };
@@ -54,7 +151,7 @@
         const cleanConfig = {
             ADD_TAGS: ['details', 'summary', 'iframe', 'svg', 'path', 'g', 'circle', 'rect', 'defs', 'linearGradient', 'stop', 'style', 'div', 'span', 'script', 'button', 'input'],
             // data-tts-* 是语音框的点击数据，被 DOMPurify 剥掉的话点朗读就拿不到台词与音色。
-            ADD_ATTR: ['style', 'open', 'srcdoc', 'sandbox', 'frameborder', 'allow', 'allowfullscreen', 'class', 'id', 'viewBox', 'fill', 'stroke', 'stroke-width', 'd', 'stroke-linecap', 'stroke-linejoin', 'x1', 'y1', 'x2', 'y2', 'offset', 'stop-color', 'stop-opacity', 'width', 'height', 'onclick', 'type', 'value', 'checked', 'data-slash', 'data-tts-name', 'data-tts-emotion', 'data-tts-text', 'role', 'tabindex', 'title'],
+            ADD_ATTR: ['style', 'open', 'srcdoc', 'sandbox', 'frameborder', 'allow', 'allowfullscreen', 'allowtransparency', 'class', 'id', 'viewBox', 'fill', 'stroke', 'stroke-width', 'd', 'stroke-linecap', 'stroke-linejoin', 'x1', 'y1', 'x2', 'y2', 'offset', 'stop-color', 'stop-opacity', 'width', 'height', 'onclick', 'type', 'value', 'checked', 'data-slash', 'data-tts-name', 'data-tts-emotion', 'data-tts-text', 'data-rphub-html-frame', 'data-rphub-inline-style', 'data-rphub-inline-script', 'role', 'tabindex', 'title'],
             FORBID_ATTR: ['onmouseover', 'onload'],
             FORCE_BODY: true
         };
@@ -95,9 +192,30 @@
 
         const replaceScriptedPanels = (documentNode) => {
             let modified = false;
-            documentNode.querySelectorAll('div[style*="position"], div[style*="background"], div[class*="panel"]').forEach(panel => {
-                if (!panel.querySelector('script') || !panel.parentNode) return;
-                panel.parentNode.replaceChild(createIframe(panel.outerHTML), panel);
+            const visited = new Set();
+            documentNode.querySelectorAll('script').forEach(script => {
+                if (!script.parentNode) return;
+                // 找到挂在 body 下的最外层容器（如 div/details/section/article），整块升级为可执行 iframe。
+                let target = script;
+                while (target.parentNode && target.parentNode !== documentNode.body) {
+                    target = target.parentNode;
+                }
+                if (!target || target === documentNode.body || visited.has(target) || !target.parentNode) return;
+                visited.add(target);
+                // 如果紧邻其前面有同属该面板的独立 <style>，一并打包进 iframe 避免丢失样式。
+                let htmlPayload = target.outerHTML;
+                const prev = target.previousElementSibling;
+                if (prev && prev.tagName === 'STYLE' && !visited.has(prev)) {
+                    visited.add(prev);
+                    htmlPayload = prev.outerHTML + htmlPayload;
+                    prev.remove();
+                }
+                const container = documentNode.createElement('div');
+                container.className = 'html-card-container';
+                container.style.margin = '0';
+                container.style.paddingBottom = '0';
+                container.appendChild(createIframe(htmlPayload));
+                target.parentNode.replaceChild(container, target);
                 modified = true;
             });
             return modified;
@@ -202,67 +320,91 @@
         const protectCitations = text => text.replace(/\[M(\d{1,6})\]/g, '\uE000M$1\uE001');
         const restoreCitations = text => text.replace(/\uE000M(\d{1,6})\uE001/g, '[M$1]');
 
-        const renderMarkdown = (text, role = 'assistant', skipRegex = false, allowHtml = true) => {
+        const renderMarkdown = (text, role = 'assistant', skipRegex = false, allowHtml = true, depth = 0) => {
             if (!text) return '';
             // 记忆的轮次会随删改楼层变化，带引用的回复按当前对照表缓存，轮次变了角标跟着更新。
             const citationVersion = role === 'assistant' && text.includes('[M') ? getMemoryCitationVersion() : '';
-            const cacheKey = `${role}_${skipRegex}_${allowHtml}_${citationVersion}_${text}`;
+            const cacheKey = `${role}_${skipRegex}_${allowHtml}_${depth}_${citationVersion}_${text}`;
             if (renderedCache.has(cacheKey)) return renderedCache.get(cacheKey);
 
             let processed = role === 'assistant'
-                ? restoreCitations(applyDisplayRegex(protectCitations(text), role, skipRegex))
-                : applyDisplayRegex(text, role, skipRegex);
+                ? restoreCitations(applyDisplayRegex(protectCitations(text), role, skipRegex, depth))
+                : applyDisplayRegex(text, role, skipRegex, depth);
             if (!allowHtml) {
                 const html = DOMPurify.sanitize(marked.parse(processed, { renderer: markdownOnlyRenderer }));
                 return cacheValue(renderedCache, cacheKey, decorateHtml(html, role));
             }
-            const trimmed = processed.trim();
-            const htmlMatch = trimmed.match(/(<!doctype html>|<html\b[^>]*>)/i);
 
-            if (htmlMatch && !trimmed.includes('```')) {
-                const startIndex = htmlMatch.index;
-                const closeTag = '</html>';
-                const closeIndex = trimmed.toLowerCase().lastIndexOf(closeTag);
-                const hasCloseTag = closeIndex !== -1 && closeIndex > startIndex;
-                const endIndex = hasCloseTag ? closeIndex + closeTag.length : trimmed.length;
-                const htmlContent = trimmed.substring(startIndex, endIndex);
-                const preText = trimmed.substring(0, startIndex);
-                const postText = hasCloseTag ? trimmed.substring(endIndex) : '';
+            // 1. 先按独立完整 HTML 文档块拆分，各自封装为独立 iframe，互不吞并，也不受代码块存在影响。
+            const { text: withoutFullHtml, frames: extractedFrames } = extractHtmlDocumentBlocks(processed);
+            const buildFrameContainerHtml = (htmlContent) => {
                 const container = document.createElement('div');
                 container.className = 'html-card-container';
                 container.style.margin = '0';
                 container.style.paddingBottom = '0';
                 container.style.marginBottom = '-1px';
                 container.appendChild(createIframe(htmlContent));
-                const result = [
-                    preText.trim() ? decorateHtml(sanitizeMarkdown(preText), role) : '',
-                    container.outerHTML,
-                    postText.trim() ? decorateHtml(sanitizeMarkdown(postText), role) : ''
-                ].join('');
-                return cacheValue(renderedCache, cacheKey, result);
+                return container.outerHTML;
+            };
+
+            // 若整条消息仅由单个完整 HTML 文档组成，直接走快速通道。
+            if (extractedFrames.length === 1 && /^\s*<div data-rphub-html-frame="0"><\/div>\s*$/.test(withoutFullHtml)) {
+                return cacheValue(renderedCache, cacheKey, buildFrameContainerHtml(extractedFrames[0]));
             }
 
-            if (/^\s*<(div|table|section|article|aside|header|footer|style|script)/i.test(trimmed)
-                && !trimmed.includes('```')) {
-                return cacheValue(renderedCache, cacheKey, decorateHtml(DOMPurify.sanitize(processed, cleanConfig), role));
+            // 2. 保护代码围栏外的内联 <style> 与 <script>，防止 marked.parse 破坏 CSS/JS（如空行变 <p>、* 变 <em>）。
+            const inlineStyles = [];
+            const inlineScripts = [];
+            const protectInlineAssets = (source) => source.split(/(```[\s\S]*?(?:```|$))/g).map((seg, idx) => {
+                if (idx % 2 === 1) return seg;
+                return seg
+                    .replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (m, css) => {
+                        const i = inlineStyles.length;
+                        inlineStyles.push(css);
+                        return `<span data-rphub-inline-style="${i}"></span>`;
+                    })
+                    .replace(/<script\b[^>]*>([\s\S]*?)<\/script>/gi, (m) => {
+                        const i = inlineScripts.length;
+                        inlineScripts.push(m);
+                        return `<span data-rphub-inline-script="${i}"></span>`;
+                    });
+            }).join('');
+
+            const protectedText = protectInlineAssets(withoutFullHtml);
+            const trimmedProtected = protectedText.trim();
+            // 仅当整段消息本身是纯块级 HTML 片段（不含明显 Markdown 正文且不含提取出的 iframe 占位符）时跳过 marked。
+            const isPureHtmlBlock = !extractedFrames.length
+                && !trimmedProtected.includes('```')
+                && /^\s*<(div|table|section|article|aside|header|footer|details)\b/i.test(trimmedProtected)
+                && /<\/(div|table|section|article|aside|header|footer|details)>\s*$/i.test(trimmedProtected);
+
+            let html = isPureHtmlBlock
+                ? DOMPurify.sanitize(protectedText, cleanConfig)
+                : sanitizeMarkdown(protectedText);
+
+            // 3. 还原被保护的内联 <style>（经过作用域隔离，防污染主页面）与 <script>，以及提取出的完整 HTML iframe。
+            if (inlineStyles.length) {
+                html = html.replace(/<span data-rphub-inline-style="(\d+)"><\/span>/g, (_, idx) => {
+                    const scoped = scopeInlineStyleCss(inlineStyles[Number(idx)] || '');
+                    return `<style>${scoped}</style>`;
+                });
+            }
+            if (inlineScripts.length) {
+                html = html.replace(/<span data-rphub-inline-script="(\d+)"><\/span>/g, (_, idx) => (
+                    inlineScripts[Number(idx)] || ''
+                ));
+            }
+            if (extractedFrames.length) {
+                html = html.replace(/(?:<p>\s*)?<div data-rphub-html-frame="(\d+)"><\/div>(?:\s*<\/p>)?/g, (_, idx) => (
+                    buildFrameContainerHtml(extractedFrames[Number(idx)] || '')
+                ));
             }
 
-            const lowerTrimmed = trimmed.toLowerCase();
-            if (lowerTrimmed.includes('<html') || lowerTrimmed.includes('<!doctype')) {
-                processed = processed
-                    .replace(/<!DOCTYPE html>/gi, '')
-                    .replace(/<\/?html[^>]*>/gi, '')
-                    .replace(/<\/?head[^>]*>/gi, '')
-                    .replace(/<\/?body[^>]*>/gi, '');
-            }
-
-            const html = sanitizeMarkdown(processed);
             // 快速路径：绝大多数纯文本/对话消息不含代码块、转义 HTML、脚本面板或记忆角标，直接跳过 DOMParser。
             const needsDomPostProcess = sharedDomParser && (
                 html.includes('<pre')
                 || html.includes('<script')
                 || html.includes('&lt;')
-                || html.includes('panel')
                 || (role === 'assistant' && html.includes('[M'))
             );
             if (!needsDomPostProcess) {

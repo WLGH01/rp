@@ -759,7 +759,6 @@ window.RPHubUtils = {
         if (!Array.isArray(normalized.placement)) normalized.placement = [1, 2];
         if (normalized.markdownOnly === undefined) normalized.markdownOnly = false;
         if (normalized.promptOnly === undefined) normalized.promptOnly = false;
-        if (normalized.markdownOnly && normalized.promptOnly) normalized.promptOnly = false;
         if (normalized.runOnEdit === undefined) normalized.runOnEdit = false;
         if (normalized.minDepth === undefined) normalized.minDepth = null;
         if (normalized.maxDepth === undefined) normalized.maxDepth = null;
@@ -1524,7 +1523,10 @@ window.RPHubUtils = {
             importedAt: Number(source.importedAt) || 0,
             boundModels,
             boundModel: boundModels[0]?.model || '',
-            boundModelProviderId: boundModels[0]?.providerId || ''
+            boundModelProviderId: boundModels[0]?.providerId || '',
+            regexScripts: Array.isArray(source.regexScripts)
+                ? source.regexScripts.filter(s => s && typeof s === 'object').map(s => ({ ...s }))
+                : []
         };
     };
 
@@ -1665,7 +1667,8 @@ window.RPHubUtils = {
         const rawRegexSources = [
             ...(Array.isArray(source.extensions?.regex_scripts) ? source.extensions.regex_scripts : []),
             ...(Array.isArray(source.extensions?.SPreset?.RegexBinding?.regexes) ? source.extensions.SPreset.RegexBinding.regexes : []),
-            ...(Array.isArray(source.regex_scripts) ? source.regex_scripts : [])
+            ...(Array.isArray(source.regex_scripts) ? source.regex_scripts : []),
+            ...(Array.isArray(source.regexScripts) ? source.regexScripts : [])
         ];
         const seenRegexKeys = new Set();
         const regexScripts = rawRegexSources.filter((script) => {
@@ -1766,6 +1769,7 @@ window.RPHubUtils = {
             ...(normalized.boundModels.length ? { boundModels: normalized.boundModels.map(item => ({ ...item })) } : {}),
             ...(normalized.boundModel ? { boundModel: normalized.boundModel } : {}),
             ...(normalized.boundModelProviderId ? { boundModelProviderId: normalized.boundModelProviderId } : {}),
+            ...(normalized.regexScripts.length ? { regexScripts: normalized.regexScripts.map(script => ({ ...script })) } : {}),
             prompts: normalized.prompts.map(entry => ({ ...entry }))
         };
     };
