@@ -1184,9 +1184,11 @@
         return readUiTemplatePath(source, expression);
     };
 
+    const FORBIDDEN_UI_PATH_PARTS = new Set(['__proto__', 'constructor', 'prototype']);
+
     const setUiTemplateValue = (source, path, value) => {
         const expression = String(path || '').trim();
-        if (!expression) return source;
+        if (!expression || FORBIDDEN_UI_PATH_PARTS.has(expression)) return source;
         if (expression === '$root' || expression === 'this' || expression === '.') return cloneUiValue(value);
         const root = isUiTemplateObject(source) ? source : {};
         if (Object.prototype.hasOwnProperty.call(root, expression) || !/[.[\]]/.test(expression)) {
@@ -1194,7 +1196,7 @@
             return root;
         }
         const parts = splitUiTemplatePath(expression);
-        if (!parts.length) return root;
+        if (!parts.length || parts.some(part => FORBIDDEN_UI_PATH_PARTS.has(part))) return root;
         let target = root;
         parts.forEach((part, index) => {
             if (index === parts.length - 1) {

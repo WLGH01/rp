@@ -240,13 +240,18 @@ export const hydrateClientDirectSecrets = (publicSettings = {}, secrets = {}) =>
 export const applyClearSecrets = (secrets, clearList = []) => {
     const next = {
         top: { ...(secrets?.top || {}) },
-        apiProviderKeys: { ...(secrets?.apiProviderKeys || {}) }
+        apiProviderKeys: { ...(secrets?.apiProviderKeys || {}) },
+        ...(secrets?.imageEndpointKeys ? { imageEndpointKeys: { ...secrets.imageEndpointKeys } } : {})
     };
     for (const item of Array.isArray(clearList) ? clearList : []) {
         const key = String(item || '').trim();
         if (!key) continue;
         if (key.startsWith('apiProviderKeys.')) {
             delete next.apiProviderKeys[key.slice('apiProviderKeys.'.length)];
+        } else if (key.startsWith('imageEndpointKeys.')) {
+            if (next.imageEndpointKeys) {
+                delete next.imageEndpointKeys[key.slice('imageEndpointKeys.'.length)];
+            }
         } else {
             delete next.top[key];
         }

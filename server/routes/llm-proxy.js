@@ -59,12 +59,23 @@ export const createLlmProxyHandler = ({ config, dataRepo }) => {
 
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), 25_000);
+            const t0 = performance.now();
             try {
                 const upstream = await fetch(targetUrl, {
                     method: 'GET',
                     headers: { Accept: 'application/json', Authorization: `Bearer ${apiKey}` },
                     signal: controller.signal
                 });
+                const upstreamLatencyMs = Math.round(performance.now() - t0);
+                // 连通性/延迟探测模式：拿到响应头即终止读取，避免下载数百 KB 模型列表拉高延迟
+                if (body?.pingOnly) {
+                    try { await upstream.body?.cancel(); } catch { }
+                    return sendJson(req, res, config, upstream.ok ? 200 : upstream.status, {
+                        ok: upstream.ok,
+                        status: upstream.status,
+                        upstreamLatencyMs
+                    });
+                }
                 const text = await upstream.text();
                 res.writeHead(upstream.status, {
                     'Content-Type': upstream.headers.get('content-type') || 'application/json; charset=utf-8',
@@ -89,15 +100,23 @@ export const createLlmProxyHandler = ({ config, dataRepo }) => {
             const upstreamPayload = body?.payload && typeof body.payload === 'object' ? body.payload : {};
             const isStream = Boolean(upstreamPayload.stream);
             const controller = new AbortController();
+            const timeoutMs = Math.max(15_000, Math.min(600_000, Number(body?.timeoutMs) || DEFAULT_TIMEOUT_MS));
+            let timedOut = false;
             const onClientClose = () => {
                 if (!res.writableEnded) controller.abort();
             };
             res.on('close', onClientClose);
 
-            let timer = setTimeout(() => controller.abort(), Math.max(15_000, Number(body?.timeoutMs) || DEFAULT_TIMEOUT_MS));
+            let timer = setTimeout(() => {
+                timedOut = true;
+                controller.abort();
+            }, timeoutMs);
             const touch = () => {
                 clearTimeout(timer);
-                timer = setTimeout(() => controller.abort(), Math.max(15_000, Number(body?.timeoutMs) || DEFAULT_TIMEOUT_MS));
+                timer = setTimeout(() => {
+                    timedOut = true;
+                    controller.abort();
+                }, timeoutMs);
             };
 
             try {
@@ -138,6 +157,9 @@ export const createLlmProxyHandler = ({ config, dataRepo }) => {
                 if (!res.writableEnded) res.end();
                 return true;
             } catch (error) {
+                if (timedOut && !res.headersSent) {
+                    return sendJson(req, res, config, 504, { ok: false, error: '上游接口响应超时，请稍后重试' });
+                }
                 if (controller.signal.aborted) {
                     if (!res.writableEnded) res.end();
                     return true;

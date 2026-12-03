@@ -111,12 +111,13 @@ export const createRphubServer = (overrides = {}) => {
 
     const server = http.createServer((req, res) => {
         handle(req, res).catch((error) => {
-            const status = Number(error?.statusCode) || 500;
+            const isBadUri = error instanceof URIError;
+            const status = isBadUri ? 400 : (Number(error?.statusCode) || 500);
             if (status >= 500) log('[server error]', error?.message || error);
             if (!res.headersSent) {
                 sendJson(req, res, config, status, {
                     ok: false,
-                    error: error?.message || '服务内部错误',
+                    error: isBadUri ? '请求路径编码不合法' : (error?.message || '服务内部错误'),
                     ...(error?.currentRevision !== undefined ? { currentRevision: error.currentRevision } : {})
                 });
             } else if (!res.writableEnded) {
@@ -141,7 +142,10 @@ export const createRphubServer = (overrides = {}) => {
 const isMain = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url;
 if (isMain) {
     const app = createRphubServer();
+    let shuttingDown = false;
     const shutdown = () => {
+        if (shuttingDown) return;
+        shuttingDown = true;
         app.close().finally(() => process.exit(0));
     };
     process.on('SIGTERM', shutdown);

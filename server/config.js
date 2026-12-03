@@ -68,10 +68,14 @@ export const loadConfig = (overrides = {}) => {
 
 export const getClientIp = (req, config) => {
     if (config.trustProxy) {
-        const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0]?.trim();
-        if (forwarded) return forwarded.slice(0, 64);
+        // 优先使用反代覆写的 X-Real-IP，防止客户端伪造 X-Forwarded-For 左侧地址绕过限流
         const realIp = String(req.headers['x-real-ip'] || '').trim();
         if (realIp) return realIp.slice(0, 64);
+        const parts = String(req.headers['x-forwarded-for'] || '')
+            .split(',')
+            .map(s => s.trim())
+            .filter(Boolean);
+        if (parts.length) return parts[parts.length - 1].slice(0, 64);
     }
     return String(req.socket?.remoteAddress || '').slice(0, 64);
 };

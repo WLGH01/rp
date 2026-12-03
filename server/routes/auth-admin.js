@@ -79,14 +79,16 @@ export const createAuthAdminHandler = ({ config, usersRepo, eventBus, acpPool })
                 username: body?.username,
                 displayName: body?.displayName,
                 passwordHash,
-                role: isFirstAdmin ? 'admin' : 'user',
-                acpEnabled: isFirstAdmin,
-                inviteCode
+                role: 'user',
+                acpEnabled: false,
+                inviteCode,
+                enforceRegistrationPolicy: true
             });
+            const becameBootstrapAdmin = user.role === 'admin';
             usersRepo.writeAuditLog({
                 actorUserId: user.id,
                 targetUserId: user.id,
-                action: isFirstAdmin ? 'bootstrap_admin' : 'register',
+                action: becameBootstrapAdmin ? 'bootstrap_admin' : 'register',
                 detail: { username: user.username, viaInvite: Boolean(inviteCode) },
                 ipAddress: getClientIp(req, config)
             });
@@ -143,6 +145,9 @@ export const createAuthAdminHandler = ({ config, usersRepo, eventBus, acpPool })
         }
 
         if (req.method === 'POST' && url.pathname === '/v1/auth/password') {
+            if (!checkAuthRateLimit(`pwd:${auth.user.id}:${getClientIp(req, config)}`, 10)) {
+                return sendJson(req, res, config, 429, { ok: false, error: '尝试过于频繁，请 15 分钟后再试' });
+            }
             const body = await readJsonBody(req, AUTH_BODY_LIMIT);
             const verified = await verifyPassword(body?.currentPassword, auth.user.password_hash);
             if (!verified) {

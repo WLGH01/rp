@@ -60,7 +60,7 @@ export const createUsersRepo = (db, config) => {
         return clean;
     };
 
-    const createUser = ({ username, displayName = '', passwordHash, role = 'user', acpEnabled = false, storageQuotaMb, inviteCode = '' }) => {
+    const createUser = ({ username, displayName = '', passwordHash, role = 'user', acpEnabled = false, storageQuotaMb, inviteCode = '', enforceRegistrationPolicy = false }) => {
         const cleanName = validateUsername(username);
         const cleanDisplay = String(displayName || '').trim().slice(0, 48) || cleanName;
         const now = Date.now();
@@ -68,8 +68,15 @@ export const createUsersRepo = (db, config) => {
         return runTransaction(db, () => {
             const total = countUsers();
             const isFirstAdmin = total === 0;
-            const finalRole = isFirstAdmin ? 'admin' : (role === 'admin' ? 'admin' : 'user');
-            const finalAcp = isFirstAdmin ? 1 : (acpEnabled ? 1 : 0);
+            // 公开注册必须在事务内再次校验注册策略，防止并发首账号竞态绕过关闭注册或创建多个管理员
+            if (enforceRegistrationPolicy && !isFirstAdmin) {
+                const open = Boolean(getSystemOption('allow_registration', config.allowRegistration));
+                if (!open && !inviteCode) {
+                    throw Object.assign(new Error('站点已关闭公开注册，请联系管理员创建账号或提供邀请码'), { statusCode: 403 });
+                }
+            }
+            const finalRole = isFirstAdmin ? 'admin' : (enforceRegistrationPolicy ? 'user' : (role === 'admin' ? 'admin' : 'user'));
+            const finalAcp = isFirstAdmin ? 1 : (enforceRegistrationPolicy ? 0 : (acpEnabled ? 1 : 0));
             const quota = Math.max(16, Number(storageQuotaMb) || config.defaultStorageQuotaMb);
 
             if (findUserByUsername(cleanName)) {

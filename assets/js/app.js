@@ -1260,22 +1260,38 @@ let removedProviderConfigCleared = false;
                 serverClient?.invalidateCharacterSession?.(evt.scopeId);
             }
             if (evt.entity === 'chat' && !isGenerating.value && currentCharacter.value?.uuid) {
-                const activeScope = getStoryBranchScopeId(currentCharacter.value.uuid);
+                const targetCharUuid = currentCharacter.value.uuid;
+                const activeScope = getStoryBranchScopeId(targetCharUuid);
                 if (evt.scopeId === activeScope) {
                     try {
-                        chatHistory.value = await loadStoredChatHistory(currentCharacter.value, currentCharacterIndex.value, activeScope);
-                        await scrollChatToBottom();
+                        const refreshedHistory = await loadStoredChatHistory(currentCharacter.value, currentCharacterIndex.value, activeScope);
+                        // 防止异步拉取期间用户已切换角色或分支导致覆盖新会话
+                        if (currentCharacter.value?.uuid === targetCharUuid && getStoryBranchScopeId(targetCharUuid) === activeScope && !isGenerating.value) {
+                            chatHistory.value = refreshedHistory;
+                            await scrollChatToBottom();
+                        }
                     } catch { }
                 }
             } else if (evt.entity === 'classic_memories' && !isGenerating.value && !isClassicBatchExtracting.value && currentCharacter.value?.uuid) {
-                const activeScope = getStoryBranchScopeId(currentCharacter.value.uuid);
+                const targetCharUuid = currentCharacter.value.uuid;
+                const activeScope = getStoryBranchScopeId(targetCharUuid);
                 if (evt.scopeId === activeScope) {
                     try {
                         await loadCharacterMemories(activeScope, ' (remote sync)');
                     } catch { }
                 }
             } else if (evt.entity === 'settings') {
-                serverClient.ensureBundleLoaded(true).then(syncSecretStatusFromServer).catch(() => {});
+                serverClient.ensureBundleLoaded(true).then((bundle) => {
+                    syncSecretStatusFromServer();
+                    if (bundle?.settings && typeof bundle.settings === 'object') {
+                        const safeKeys = ['model', 'modelProviderId', 'apiProviderId', 'imageProvider', 'imageModel', 'ttsEnabled', 'ttsProvider', 'immersiveMode', 'fontSize'];
+                        safeKeys.forEach((k) => {
+                            if (bundle.settings[k] !== undefined && settings[k] !== bundle.settings[k]) {
+                                settings[k] = bundle.settings[k];
+                            }
+                        });
+                    }
+                }).catch(() => {});
             }
         };
         const submitServerAuth = async () => {
@@ -1782,7 +1798,8 @@ let removedProviderConfigCleared = false;
                     ready: isProviderTargetReady(target)
                 };
             });
-            const slots = ensureChatModelSlots()
+            // 只读读取 computed chatModelSlots，绝不在 syncSettingsToGenerator 中写入 settings.chatModelSlots（否则触发 watch 死循环导致打开工坊卡死）
+            const slots = chatModelSlots.value
                 .filter(slot => String(slot?.model || '').trim())
                 .map((slot, index) => ({
                     mode: slot.mode,
@@ -1824,7 +1841,10 @@ let removedProviderConfigCleared = false;
                         settings: syncedSettings,
                         catalog: buildEmbeddedModelCatalog()
                     };
-                    iframe.contentWindow.postMessage(syncData, '*');
+                    const targetOrigin = (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null')
+                        ? window.location.origin
+                        : '*';
+                    iframe.contentWindow.postMessage(syncData, targetOrigin);
                 } catch (e) {
                     console.error('Settings sync failed:', e);
                 }
@@ -2057,10 +2077,19 @@ let removedProviderConfigCleared = false;
         const configuredChatModelSlotCount = computed(() => chatModelSlots.value.filter(slot => slot.model).length);
         const ensureChatModelSlots = () => {
             const source = Array.isArray(settings.chatModelSlots) ? settings.chatModelSlots : [];
-            settings.chatModelSlots = CHAT_MODEL_SLOT_MODES.map((mode, index) => {
+            const normalized = CHAT_MODEL_SLOT_MODES.map((mode, index) => {
                 const slot = (source[index] && typeof source[index] === 'object') ? source[index] : {};
                 return { model: String(slot.model || ''), providerId: String(slot.providerId || '') };
             });
+            const unchanged = Array.isArray(settings.chatModelSlots)
+                && settings.chatModelSlots.length === normalized.length
+                && normalized.every((item, idx) => (
+                    settings.chatModelSlots[idx]?.model === item.model
+                    && settings.chatModelSlots[idx]?.providerId === item.providerId
+                ));
+            if (!unchanged) {
+                settings.chatModelSlots = normalized;
+            }
             return settings.chatModelSlots;
         };
         // 前三个槽位与老字段（qualityModel / balancedModel / fastModel）互为镜像：
@@ -2250,7 +2279,26 @@ let removedProviderConfigCleared = false;
             };
         }));
         const activePresetSetName = computed(() => getActivePresetSet()?.name || CHAT_PRESETS.DEFAULT_PRESET_SET_NAME);
+        const showAllBoundModels = ref(false);
         const activePresetBoundModels = computed(() => getPresetSetBoundModels(getActivePresetSet()));
+        const selectPresetBoundModels = (nextList) => {
+            const set = getActivePresetSet();
+            if (!set) return;
+            const seen = new Set();
+            const normalized = [];
+            for (const item of Array.isArray(nextList) ? nextList : []) {
+                const m = String(item?.model || '').trim();
+                if (!m) continue;
+                const pid = String(item?.providerId || '').trim();
+                const key = `${pid}::${m}`;
+                if (seen.has(key) || normalized.length >= 100) continue;
+                seen.add(key);
+                normalized.push({ model: m, providerId: pid });
+            }
+            set.boundModels = normalized;
+            syncLegacyBoundModelMirror(set);
+            saveData();
+        };
         const activePresetBoundModel = computed(() => String(activePresetBoundModels.value[0]?.model || ''));
         const activePresetBoundModelProviderId = computed(() => String(activePresetBoundModels.value[0]?.providerId || ''));
         const formatBoundModelChip = (entry) => {
@@ -6525,6 +6573,9 @@ let removedProviderConfigCleared = false;
                 // 只改**发给出图后端**的提示词，不改消息里那一行 tag ——
                 // 历史图缓存仍以 AI 原本写的 tag 为 key，因此开关它不会让历史图失效。
                 const rawTag = request.searchParams.get('tag') || '';
+                if (getAuxTagLookupTool()) {
+                    publish({ status: 'queued', message: '正在检索并规范化生图 Tag...' });
+                }
                 const backendTag = await resolveBackendImageTag(rawTag, { message: sourceMessage });
                 // NovelAI 官方 API：Bearer 提交，一次拿到 ZIP，没有任务队列。
                 // 但官方账号侧并发是 1，所以这里必须过一遍本地队列（同账号一张一张跑）。
@@ -8580,8 +8631,8 @@ let removedProviderConfigCleared = false;
                         syncLegacyBoundModelMirror(set);
                         saveData();
                         showToast(`已从预设「${set.name}」移除绑定模型 ${m}`, 'info');
-                    } else if (list.length >= 20) {
-                        showToast('单套预设最多绑定 20 个模型', 'warning');
+                    } else if (list.length >= 100) {
+                        showToast('单套预设最多绑定 100 个模型', 'warning');
                     } else {
                         list.push({ model: m, providerId: pid });
                         set.boundModels = list;
@@ -8672,7 +8723,7 @@ let removedProviderConfigCleared = false;
                     const payload = await acpProvider.fetchStatus({
                         endpoint: conn.endpoint,
                         bridgeToken: conn.bridgeToken,
-                        includeQuota: true,
+                        includeQuota: false,
                         refresh: false,
                         signal
                     });
@@ -8688,7 +8739,7 @@ let removedProviderConfigCleared = false;
             }
             await checkConnectionStatus(apiStatus, apiLatency, 'API', signal => (
                 useProxy
-                    ? serverClient.fetchProxyModels({ apiUrl: settings.apiUrl, providerId: settings.apiProviderId, apiKey: settings.apiKey })
+                    ? serverClient.fetchProxyModels({ apiUrl: settings.apiUrl, providerId: settings.apiProviderId, apiKey: settings.apiKey, pingOnly: true, signal })
                     : requestJson({ url: buildApiEndpoint(settings.apiUrl, 'models'), apiKey: settings.apiKey, signal })
             ), () => true);
         };
@@ -9811,11 +9862,10 @@ let removedProviderConfigCleared = false;
             if (activeToolPrompt) systemPromptParts.push(activeToolPrompt);
             else if (activeToolDepth > 0) systemPromptParts.push('本轮工具调用已结束，请依据已有结果完成回复，不再调用工具；无法确认的信息明确说明。');
 
+            // 动态 UI 模板当前变量状态每轮都会变化，改为追加到末尾用户消息中，
+            // 避免污染 messages[0] 导致整个对话前缀 KV-Cache 失效。
             const uiTemplateContextPrompt = buildUiTemplateContextSystemPrompt();
-            if (uiTemplateContextPrompt) systemPromptParts.push(uiTemplateContextPrompt);
-
             const mainModelUiTemplatePrompt = buildMainModelUiTemplateUpdatePrompt();
-            if (mainModelUiTemplatePrompt) systemPromptParts.push(mainModelUiTemplatePrompt);
 
             if (cotPresets.length > 0) {
                 const cotContent = cotPresets.map(p => p.content).join('\n\n---\n\n');
@@ -10057,6 +10107,33 @@ let removedProviderConfigCleared = false;
                 safeTargetLimit
             });
             if (activeToolDepth === 0) messages = appendActiveToolReminderToLatestUserMessage(messages);
+            // 将动态 UI 模板状态附着到最后一条 user 消息尾部，保持前序 system/history 前缀稳定以提高 KV-Cache 命中率
+            if (uiTemplateContextPrompt || mainModelUiTemplatePrompt) {
+                const tailUiBlocks = [uiTemplateContextPrompt, mainModelUiTemplatePrompt].filter(Boolean).join('\n\n');
+                let lastUserIdx = -1;
+                for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
+                    if (messages[idx]?.role === 'user') {
+                        lastUserIdx = idx;
+                        break;
+                    }
+                }
+                if (lastUserIdx >= 0) {
+                    const prevContent = messages[lastUserIdx].content;
+                    if (typeof prevContent === 'string') {
+                        messages[lastUserIdx] = {
+                            ...messages[lastUserIdx],
+                            content: prevContent ? `${prevContent}\n\n${tailUiBlocks}` : tailUiBlocks
+                        };
+                    } else if (Array.isArray(prevContent)) {
+                        messages[lastUserIdx] = {
+                            ...messages[lastUserIdx],
+                            content: [...prevContent, { type: 'text', text: `\n\n${tailUiBlocks}` }]
+                        };
+                    }
+                } else {
+                    messages.push({ role: 'user', content: tailUiBlocks });
+                }
+            }
             messages = postprocessContextMessages(messages).map((message, index, array) => ({
                 ...message,
                 content: processRegex(message.content || '', {
@@ -11580,6 +11657,7 @@ let removedProviderConfigCleared = false;
                 const record = {
                     id: `aux-tag-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
                     type: ACTIVE_TOOL_TAG_TYPE,
+                    toolType: ACTIVE_TOOL_TAG_TYPE,
                     mode: 'aux',
                     callName: tool.callName || 'tool_tag',
                     baseCallName: normalizeActiveToolBaseCallName(tool.callName || 'tool_tag'),
@@ -11841,9 +11919,13 @@ let removedProviderConfigCleared = false;
         };
 
         const isMessageThinkingOrRunning = (message) => {
+            // 只要该消息有正在运行的工具调用（含主模型工具交接阶段与另配模型生图 Tag 规范化），保持时间线展开
+            if (Array.isArray(message?.toolCalls) && message.toolCalls.some(tc => tc && TOOL_CALL_RUNNING_STATUSES.includes(getToolCallEffectiveStatus(tc)))) {
+                return true;
+            }
             const isLast = chatHistory.value && chatHistory.value[chatHistory.value.length - 1] === message;
             if (!isLast) return false;
-            if (isThinking.value) return true;
+            if (isThinking.value || activeToolQueueRunning.value || activeToolHandoffPending.value) return true;
             if ((isGenerating.value || isRemoteGenerating.value) && getCurrentThinkingToolCall(message)) return true;
             const cotInfo = parseCot(message.content || '');
             if ((isGenerating.value || isRemoteGenerating.value) && cotInfo.cot && !cotInfo.isFinished) {
@@ -14760,8 +14842,10 @@ let removedProviderConfigCleared = false;
 
             fetchModels();
 
-            // Initial Status Check
-            checkAllStatuses();
+            // 错峰发起连通性检测，避免启动瞬间与全量拉取模型列表争抢连接池导致测得延迟虚高
+            setTimeout(() => {
+                checkAllStatuses();
+            }, 800);
 
             // --- Mobile Keyboard Adaptation (VisualViewport) ---
             if (window.visualViewport) {
@@ -15191,6 +15275,7 @@ let removedProviderConfigCleared = false;
             createPreset, editPreset, savePreset, deletePreset,
             // 预设集（多预设）：切换 / 另存为 / 重命名 / 删除 / 导出
             presetSets, activePresetSetId, activePresetSetName, presetSetOptions, isBuiltinPresetSetActive,
+            showAllBoundModels, selectPresetBoundModels,
             activePresetBoundModels, activePresetBoundModel, activePresetBoundModelProviderId, formatBoundModelChip, removeActivePresetBoundModel, clearActivePresetBoundModel,
             activePresetSamplingSummary, selectPresetSet, savePresetSetAs, renamePresetSet,
             deletePresetSet, exportPresetSet, isBuiltinPresetEntry,

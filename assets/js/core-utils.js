@@ -184,6 +184,7 @@ const normalizeApiUsage = (usage) => {
     const cacheReadTokens = readUsageNumber(
         promptDetails.cached_tokens,
         promptDetails.cache_read_tokens,
+        source.prompt_cache_hit_tokens,
         source.cache_read_input_tokens,
         source.cache_read_tokens,
         source.cachedContentTokenCount,
@@ -1476,7 +1477,7 @@ window.RPHubUtils = {
 
     const clonePresetParams = (params) => ({ ...normalizePresetParams(params) });
 
-    const PRESET_BOUND_MODELS_LIMIT = 20;
+    const PRESET_BOUND_MODELS_LIMIT = 100;
     const normalizePresetBoundModels = (list, legacyModel = '', legacyProviderId = '') => {
         const raw = Array.isArray(list) ? list : [];
         const seen = new Set();

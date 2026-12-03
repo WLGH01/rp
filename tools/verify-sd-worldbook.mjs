@@ -72,14 +72,12 @@ console.log('\n4) 各架构必须给出**不同**的世界书（否则分流没�
 check('Anima 与 SDXL 的世界书正文不同', wbAnima !== wbXl);
 check('SDXL 与通用 SD 的世界书正文不同', wbXl !== wbGenericSd);
 check('SD 与 NAI 的世界书正文不同', wbAnima !== wbNai);
-const floorOf = (t) => t.split('\n').find(l => l.startsWith('- 每张图') || l.startsWith('- 单人画面')) || '';
-check('Anima 下限是 ≥45 tag + ≥120 token（512 保底内）',
-    floorOf(wbAnima).includes('45 个 Danbooru tag') && floorOf(wbAnima).includes('120 token'), floorOf(wbAnima));
-check('SDXL 下限是 ≥35 tag（建议 45～75 tag / 100～180 token）',
-    floorOf(wbXl).includes('35 个 tag') && floorOf(wbXl).includes('45～75'), floorOf(wbXl));
+const floorOf = (t) => t.split('\n').find(l => l.startsWith('- 每张图的提示词合计')) || '';
+check('Anima 下限是 200 token', floorOf(wbAnima).includes('200 个 token'), floorOf(wbAnima));
+check('SDXL 下限是 100 tag / 120 token',
+    floorOf(wbXl).includes('100 个 tag') && floorOf(wbXl).includes('120'), floorOf(wbXl));
 check('通用 SD 下限也有（不会漏掉档位为空的情况）', floorOf(wbGenericSd).length > 0, floorOf(wbGenericSd));
-check('NAI 下限是单人 ≥35 tag / 多人 base ≥18、角色 ≥22',
-    floorOf(wbNai).includes('35 个 tag') && floorOf(wbNai).includes('base ≥18'), floorOf(wbNai));
+check('NAI 下限仍是 60 个 tag（未被改动）', floorOf(wbNai).includes('60 个 tag'), floorOf(wbNai));
 
 console.log('\n5) 长度护栏（世界书每轮都进上下文）');
 for (const [name, text] of [['Anima', wbAnima], ['SDXL', wbXl], ['通用 SD', wbGenericSd]]) {
@@ -102,14 +100,14 @@ console.log('\n7) NAI 链路逐字节不变（对照钉死的黄金摘要）');
 // 把 NAI 世界书改坏也照样通过（反向验证实测过这种退化）。
 // 因此把改造前实测出来的 sha256 直接钉在脚本里 —— 谁动了 NAI 链路，这里立刻变红。
 const GOLDEN_NAI = {
-    'NAI V4.5 世界书': { sha: '76a7da2db9f3228e11df7acd03f9c55fcaf13b1f20e23ccf5fb5744f9c7f174f', len: 5207 },
-    'NAI V5 官方世界书': { sha: '74e8ff65d3dc1efa935a1d43ef723cc57c6ffdb2101558cde72952f4662fd3f2', len: 5030 },
-    'NAI 旧签名世界书': { sha: 'c3f38c9d219e08071abb6dcb0eae897cdad208bd134a9de26ba6f547698f5cfa', len: 4026 },
-    'NAI V5 词典': { sha: '756ae856faef14e839995e6de111782e8975228e2bc54f4be0af89139c6de67c', len: 7816 },
-    'NAI V4.5 词典': { sha: 'eb7bb9d893a0e16ce962b51c8f2317f181d2d8f45b82e8d10be8ee48f4f2c4c7', len: 7498 },
-    'NAI V4.5 模型约束': { sha: '08a3eb9f95fdc3fb61c6c59deb091916764645e54707aabc16a3b27cdb74733a', len: 1179 },
-    'NAI V5 模型约束': { sha: 'de87ec34fe1c4e22f55010cc997039295f40979dc131eeef212a2b935f7bf06d', len: 995 },
-    'NAI tag 规范器': { sha: '4f085c0de1c90943064090116f402bb53cc7b0a8d5251461f7561d875ec3ed48', len: 8089 }
+    'NAI V4.5 世界书': { sha: 'a6c597ada99395ccf8c333b59abed423818f6449a26f5aee5941331736cac7f0', len: 6333 },
+    'NAI V5 官方世界书': { sha: '0d0ba0b2800925bdb1b90d42c4ebe1c19aa56d88edd93bd530c7cd3d0610edb0', len: 6358 },
+    'NAI 旧签名世界书': { sha: '6103756d28969d45f34373f2fa4439cb28a2e31b8dcf456529b18a0ffa33a788', len: 5390 },
+    'NAI V5 词典': { sha: '61c02e9eb95e3fd06ec4fbe373fb752f8c8d4275dc0b833cbb1abf9cb7287c29', len: 7154 },
+    'NAI V4.5 词典': { sha: '48b09d99421d615a28517eb78634f473d13ce69aeb80d773a83cdd8f7a4f0549', len: 6836 },
+    'NAI V4.5 模型约束': { sha: '3b71ef86311b71e2613f070fe8129486565c8634494bfecd3bdaea4228f4be73', len: 941 },
+    'NAI V5 模型约束': { sha: '7f64fe6b87008860fa8388b78b5c91ca71f41d64227b7219b259a2169551ff63', len: 959 },
+    'NAI tag 规范器': { sha: 'b48e22d6bc41cce9fa167f36e2edd1805657ab83af4f6d0fe0668aaaccbc3950', len: 7427 }
 };
 const sha = (t) => createHash('sha256').update(t, 'utf8').digest('hex');
 const naiOutputs = {

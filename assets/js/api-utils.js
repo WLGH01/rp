@@ -91,7 +91,9 @@
         else options.signal?.addEventListener('abort', abort, { once: true });
         touch();
         try {
-            const headers = { 'Content-Type': 'application/json' };
+            const headers = options.body === undefined
+                ? { Accept: 'application/json' }
+                : { 'Content-Type': 'application/json' };
             if (!options.useServerProxy && options.apiKey) {
                 headers.Authorization = `Bearer ${options.apiKey}`;
             }
@@ -255,7 +257,25 @@
                 });
             }
             receivedPayload = true;
-            result.usage = getApiUsagePayload(data) || result.usage;
+            const incomingUsage = getApiUsagePayload(data);
+            if (incomingUsage) {
+                // 合并流式分片中的 usage 字段，避免尾包覆盖首包的 prompt_tokens_details / cache_read_input_tokens
+                result.usage = result.usage
+                    ? {
+                        ...result.usage,
+                        ...incomingUsage,
+                        ...(result.usage.prompt_tokens_details || incomingUsage.prompt_tokens_details
+                            ? { prompt_tokens_details: { ...(result.usage.prompt_tokens_details || {}), ...(incomingUsage.prompt_tokens_details || {}) } }
+                            : {}),
+                        ...(result.usage.input_tokens_details || incomingUsage.input_tokens_details
+                            ? { input_tokens_details: { ...(result.usage.input_tokens_details || {}), ...(incomingUsage.input_tokens_details || {}) } }
+                            : {}),
+                        ...(result.usage.completion_tokens_details || incomingUsage.completion_tokens_details
+                            ? { completion_tokens_details: { ...(result.usage.completion_tokens_details || {}), ...(incomingUsage.completion_tokens_details || {}) } }
+                            : {})
+                    }
+                    : incomingUsage;
+            }
             const choice = data.choices?.[0] || {};
             const message = choice.delta || choice.message || {};
             let content = readTextContent(message.content ?? choice.text);

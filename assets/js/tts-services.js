@@ -1272,7 +1272,8 @@
             releaseUrl();
             currentUrl = URL.createObjectURL(blob);
             audio.src = currentUrl;
-            audio.volume = clamp(Number(options.volume) ?? 1, 0, 1);
+            const rawVol = Number(options.volume);
+            audio.volume = clamp(Number.isFinite(rawVol) ? rawVol : 1, 0, 1);
             audio.playbackRate = clamp(Number(options.rate) || 1, 0.5, 2);
             audio.play().catch(() => finish());
 

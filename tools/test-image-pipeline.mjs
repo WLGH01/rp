@@ -568,18 +568,15 @@ assertTrue('VAE 下拉暴露给模板', appSource.includes('sdVaeOptions,'));
 assertTrue('UI Preset 下拉暴露给模板', appSource.includes('sdUiPresetOptions,'));
 assertTrue('Text Encoder 选项暴露给模板', appSource.includes('sdTextEncoderOptions,'));
 
-const syncSource = readFileSync(join(root, 'assets/js/sync-client.js'), 'utf8');
-assertTrue('快照里剔除以 base64 存的生图（413 防线）', syncSource.includes('compactImageCache'));
-assertTrue('生图短地址随快照同步（换设备直接看图）', syncSource.includes('IMAGE_CACHE_KEY'));
-assertTrue('拉取时合并而非抹掉本机生图缓存', /localImages[\s\S]{0,500}IMAGE_CACHE_KEY/.test(syncSource));
-assertTrue('上传前做体积预检', syncSource.includes('MAX_PUSH_BYTES'));
+const serverClientSource = readFileSync(join(root, 'assets/js/server-client.js'), 'utf8');
+assertTrue('服务端客户端支持按需生图缓存读写与归档', serverClientSource.includes('/v1/image-cache/entry') && serverClientSource.includes('/v1/files/images'));
 
 section('9b) 归档链路的接线与部署配置');
 assertTrue('归档成功后把缓存条目换成短地址', appSource.includes('promoteCachedImageToServer'));
 assertTrue('缓存加载器接受只有 resolvedUrl 的归档条目（漏了会白重生一次）', appSource.includes('isRenderableImageJob(v)'));
 assertTrue('老 base64 条目按需补传归档', appSource.includes('upgradeLegacyCachedImage'));
 assertTrue('静态路径失败时退回同步接口', appSource.includes('resolveArchivedImageFallbackUrl'));
-assertTrue('sync-client 回传归档地址', syncSource.includes('imageAddressesOf'));
+assertTrue('server-client 回传归档地址', serverClientSource.includes('apiUrl: result?.apiUrl || result?.url'));
 const nginxConf = readFileSync(join(root, 'docker/default.conf'), 'utf8');
 assertTrue('nginx 用 ^~ 提供 /images/（否则被静态后缀正则抢先）',
     /\^\~\s*\/images\//.test(nginxConf) && nginxConf.includes('alias /data/images/'));

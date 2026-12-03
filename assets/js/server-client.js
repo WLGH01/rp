@@ -95,9 +95,12 @@
         return promise;
     };
 
-    const apiRequest = async (pathname, { method = 'GET', body, headers = {}, timeoutMs = 45_000 } = {}) => {
+    const apiRequest = async (pathname, { method = 'GET', body, headers = {}, timeoutMs = 45_000, signal } = {}) => {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const onExternalAbort = () => controller.abort();
+        if (signal?.aborted) controller.abort();
+        else signal?.addEventListener('abort', onExternalAbort, { once: true });
         try {
             const res = await fetch(`${API_BASE}${pathname}`, {
                 method,
@@ -123,6 +126,7 @@
             return data || {};
         } finally {
             clearTimeout(timer);
+            signal?.removeEventListener('abort', onExternalAbort);
         }
     };
 
@@ -320,7 +324,11 @@
                     if (name === 'user') return Object.keys(b.userPersona || {}).length ? b.userPersona : undefined;
                     if (name === 'user_profiles') return Array.isArray(b.userProfiles) && b.userProfiles.length ? b.userProfiles : undefined;
                     if (name === 'active_profile_id') return b.activeProfileId || undefined;
-                    if (name === 'last_active_char') return b.lastActiveCharUuid !== '' ? Number(b.lastActiveCharUuid) : undefined;
+                    if (name === 'last_active_char') {
+                        if (b.lastActiveCharUuid === '' || b.lastActiveCharUuid === undefined || b.lastActiveCharUuid === null) return undefined;
+                        const asNum = Number(b.lastActiveCharUuid);
+                        return Number.isFinite(asNum) ? asNum : b.lastActiveCharUuid;
+                    }
                 }
                 if (name === 'characters') {
                     const res = await apiRequest('/v1/characters?mode=summary');
@@ -362,6 +370,12 @@
                 }
             },
             deleteStoredValue: async (name) => {
+                if (name === 'last_active_char') {
+                    return queueSettingsField('lastActiveCharUuid', '');
+                }
+                if (name === 'active_profile_id') {
+                    return queueSettingsField('activeProfileId', '');
+                }
                 if (COLLECTION_KEYS.has(name)) {
                     return apiRequest(`/v1/collections/${encodeURIComponent(name)}`, { method: 'PUT', body: { data: null } });
                 }
@@ -405,7 +419,13 @@
         eventSource.addEventListener('sync', (evt) => {
             try {
                 const payload = JSON.parse(evt.data);
-                if (payload?.entity === 'settings') invalidateBundleCache();
+                if (payload?.entity === 'settings') {
+                    invalidateBundleCache();
+                } else if (payload?.entity === 'chat' || payload?.entity === 'classic_memories' || payload?.entity === 'branches') {
+                    invalidateCharacterSession(payload?.scopeId || '');
+                } else if (payload?.entity === 'characters') {
+                    invalidateCharacterSession('');
+                }
                 onSyncEvent?.(payload);
             } catch { }
         });
@@ -420,10 +440,11 @@
     };
 
     // --- 加密密钥服务端代理（浏览器无需接触明文 API Key）---
-    const fetchProxyModels = ({ apiUrl, providerId, apiKey }) => apiRequest('/v1/proxy/models', {
+    const fetchProxyModels = ({ apiUrl, providerId, apiKey, pingOnly = false, signal } = {}) => apiRequest('/v1/proxy/models', {
         method: 'POST',
-        body: { apiUrl, providerId, apiKey },
-        timeoutMs: 30_000
+        body: { apiUrl, providerId, apiKey, ...(pingOnly ? { pingOnly: true } : {}) },
+        timeoutMs: pingOnly ? 12_000 : 30_000,
+        signal
     });
 
     window.RPHubServer = Object.freeze({

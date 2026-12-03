@@ -851,13 +851,16 @@
             providerTags: { type: Array, default: () => [] },
             activeProvider: { type: String, default: 'all' },
             // 槽位编辑器：draft 直接就是 [{ model, providerId }, ...]。
-            slotModels: { type: Array, default: () => [] }
+            slotModels: { type: Array, default: () => [] },
+            // 预设批量绑定模型：[{ model, providerId }, ...]。
+            boundModels: { type: Array, default: () => [] }
         },
-        emits: ['close', 'select', 'select-slots', 'update:search-query', 'update:active-tag', 'update:active-provider'],
+        emits: ['close', 'select', 'select-slots', 'select-bound-models', 'update:search-query', 'update:active-tag', 'update:active-provider'],
         data() {
             return {
                 activeSlot: 0,
-                draftSlotModels: []
+                draftSlotModels: [],
+                draftBoundModels: []
             };
         },
         methods: {
@@ -873,6 +876,10 @@
                 const draft = this.draftSlotModels[this.activeSlot] || {};
                 return draft.model === model.id && (draft.providerId || '') === (model.providerId || '');
             },
+            isBoundModel(model) {
+                const pid = String(model?.providerId || '');
+                return this.draftBoundModels.some(item => item.model === model.id && String(item.providerId || '') === pid);
+            },
             isCurrentModel(model) {
                 if (this.currentModel !== model.id) return false;
                 // 没记地址时（老存档）只要模型名对上就算选中。
@@ -880,6 +887,19 @@
                 return this.currentProviderId === model.providerId;
             },
             chooseModel(model) {
+                if (this.target === 'presetBoundModel') {
+                    const pid = String(model.providerId || '');
+                    const list = this.draftBoundModels.map(item => ({ ...item }));
+                    const idx = list.findIndex(item => item.model === model.id && String(item.providerId || '') === pid);
+                    if (idx >= 0) {
+                        list.splice(idx, 1);
+                    } else if (list.length < 100) {
+                        list.push({ model: model.id, providerId: pid });
+                    }
+                    this.draftBoundModels = list;
+                    this.$emit('select-bound-models', list.map(item => ({ ...item })));
+                    return;
+                }
                 if (this.target !== 'quickModels') {
                     this.$emit('select', model.id, model.providerId || '');
                     return;
@@ -892,6 +912,30 @@
                 this.draftSlotModels = [...this.draftSlotModels];
                 this.$emit('select-slots', this.draftSlotModels.map(item => ({ ...item })));
             },
+            selectAllFilteredBoundModels() {
+                const seen = new Set(this.draftBoundModels.map(item => `${item.providerId || ''}::${item.model}`));
+                const next = this.draftBoundModels.map(item => ({ ...item }));
+                for (const m of this.models) {
+                    if (next.length >= 100) break;
+                    const pid = String(m.providerId || '');
+                    const key = `${pid}::${m.id}`;
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    next.push({ model: m.id, providerId: pid });
+                }
+                this.draftBoundModels = next;
+                this.$emit('select-bound-models', next.map(item => ({ ...item })));
+            },
+            deselectAllFilteredBoundModels() {
+                const filteredKeys = new Set(this.models.map(m => `${m.providerId || ''}::${m.id}`));
+                const next = this.draftBoundModels.filter(item => !filteredKeys.has(`${item.providerId || ''}::${item.model}`));
+                this.draftBoundModels = next;
+                this.$emit('select-bound-models', next.map(item => ({ ...item })));
+            },
+            clearAllDraftBoundModels() {
+                this.draftBoundModels = [];
+                this.$emit('select-bound-models', []);
+            },
             slotLabel(slot) {
                 if (!slot?.model) return '未选择';
                 return slot.providerName ? `${slot.model} · ${slot.providerName}` : slot.model;
@@ -899,7 +943,15 @@
         },
         watch: {
             show(visible) {
-                if (!visible || this.target !== 'quickModels') return;
+                if (!visible) return;
+                if (this.target === 'presetBoundModel') {
+                    const source = Array.isArray(this.boundModels) ? this.boundModels : [];
+                    this.draftBoundModels = source
+                        .filter(item => item && item.model)
+                        .map(item => ({ model: String(item.model), providerId: String(item.providerId || '') }));
+                    return;
+                }
+                if (this.target !== 'quickModels') return;
                 this.activeSlot = 0;
                 // 槽位数由父组件决定（现在是 5 个），不再写死 3 个。
                 const source = Array.isArray(this.slotModels) ? this.slotModels : [];
@@ -926,7 +978,8 @@
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 3v2m6-2v2M9 19v2m6-2v2M3 9h2m-2 6h2m14-6h2m-2 6h2M7 5h10a2 2 0 012 2v10a2 2 0 01-2 2H7a2 2 0 01-2-2V7a2 2 0 012-2zM9 9h6v6H9z"></path>
                                     </svg>
                                 </div>
-                                <h3 id="model-selector-title" class="text-base font-bold text-gray-900 sm:text-lg">{{ target === 'quickModels' ? '聊天模型' : '选择模型' }}</h3>
+                                <h3 id="model-selector-title" class="text-base font-bold text-gray-900 sm:text-lg">{{ target === 'quickModels' ? '聊天模型' : (target === 'presetBoundModel' ? '批量绑定预设模型' : '选择模型') }}</h3>
+                                <span v-if="target === 'presetBoundModel'" class="rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-xs font-bold text-indigo-700">已选 {{ draftBoundModels.length }} 个</span>
                             </div>
                             <button type="button" @click="$emit('close')" aria-label="关闭模型选择" class="modal-close-button flex h-10 w-10 shrink-0 items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500">
                                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -985,6 +1038,26 @@
                                 </button>
                             </div>
                         </div>
+                        <div v-if="target === 'presetBoundModel'" class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-indigo-50/50 border-b border-indigo-100 text-xs">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <button type="button" @click="selectAllFilteredBoundModels" :disabled="models.length === 0"
+                                    class="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-40 transition-colors">
+                                    全选当前筛选 ({{ models.length }})
+                                </button>
+                                <button type="button" @click="deselectAllFilteredBoundModels" :disabled="models.length === 0 || draftBoundModels.length === 0"
+                                    class="rounded-lg border border-gray-200 bg-white px-2.5 py-1 font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-40 transition-colors">
+                                    取消当前筛选
+                                </button>
+                                <button type="button" @click="clearAllDraftBoundModels" :disabled="draftBoundModels.length === 0"
+                                    class="rounded-lg border border-gray-200 bg-white px-2.5 py-1 font-semibold text-gray-500 hover:text-red-600 hover:border-red-200 disabled:opacity-40 transition-colors">
+                                    清空全部
+                                </button>
+                            </div>
+                            <button type="button" @click="$emit('close')"
+                                class="rounded-lg bg-indigo-600 px-3 py-1 font-bold text-white hover:bg-indigo-700 transition-colors shadow-sm">
+                                完成 ({{ draftBoundModels.length }})
+                            </button>
+                        </div>
                         <div class="flex-1 overflow-y-auto p-2 min-h-[300px]">
                             <div v-if="models.length === 0" class="flex flex-col items-center justify-center py-12 text-gray-400">
                                 <svg class="w-12 h-12 mb-3 opacity-20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -999,7 +1072,7 @@
                                         <span class="text-gray-700 font-mono font-medium group-hover:text-primary-600 transition-colors truncate">{{ model.id }}</span>
                                         <span class="text-[11px] text-gray-400 truncate">{{ providerNameOf(model) }}</span>
                                     </span>
-                                    <span v-if="target === 'quickModels' ? isSlotModel(model) : isCurrentModel(model)" class="text-primary-600 bg-primary-50 p-1 rounded-full shadow-sm shrink-0">
+                                    <span v-if="target === 'quickModels' ? isSlotModel(model) : (target === 'presetBoundModel' ? isBoundModel(model) : isCurrentModel(model))" class="text-primary-600 bg-primary-50 p-1 rounded-full shadow-sm shrink-0">
                                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
                                         </svg>
@@ -2139,6 +2212,18 @@
             message: { type: String, default: '' }
         },
         emits: ['confirm', 'cancel'],
+        computed: {
+            safeMessage() {
+                const raw = String(this.message || '');
+                if (typeof DOMPurify !== 'undefined' && typeof DOMPurify.sanitize === 'function') {
+                    return DOMPurify.sanitize(raw, {
+                        ALLOWED_TAGS: ['b', 'strong', 'br', 'code', 'span', 'em'],
+                        ALLOWED_ATTR: ['class']
+                    });
+                }
+                return raw.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            }
+        },
         template: `
             <modal-shell :show="show" overlay-class="z-[160] p-4"
                 panel-class="bg-white rounded-xl border border-gray-200 w-full max-w-sm flex flex-col shadow-2xl transform transition-all scale-100">
@@ -2149,7 +2234,7 @@
                             </svg>
                         </div>
                         <h3 class="text-lg font-medium text-gray-900 mb-2">确认操作</h3>
-                        <p class="text-sm text-gray-500 whitespace-pre-wrap" v-html="message"></p>
+                        <p class="text-sm text-gray-500 whitespace-pre-wrap" v-html="safeMessage"></p>
                     </div>
                     <div class="bg-gray-50 px-4 py-3 sm:px-6 sm:flex sm:flex-row-reverse rounded-b-xl">
                         <button @click="$emit('confirm')" type="button" class="w-full inline-flex justify-center rounded-lg border border-transparent shadow-sm px-4 py-2 bg-red-600 text-base font-medium text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 sm:ml-3 sm:w-auto sm:text-sm transition-colors">确认</button>

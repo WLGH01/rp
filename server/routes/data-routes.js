@@ -264,9 +264,15 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
                 'Content-Type': file.mime || 'application/octet-stream',
                 'Content-Length': stat.size,
                 'Cache-Control': 'private, max-age=604800, immutable',
+                'X-Content-Type-Options': 'nosniff',
+                'Content-Security-Policy': "default-src 'none'; sandbox",
                 ...buildCorsHeaders(req, config)
             });
-            fs.createReadStream(file.absPath).pipe(res);
+            const stream = fs.createReadStream(file.absPath);
+            stream.on('error', () => {
+                if (!res.writableEnded) res.destroy();
+            });
+            stream.pipe(res);
             return true;
         }
 

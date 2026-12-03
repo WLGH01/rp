@@ -116,10 +116,27 @@ export const createDataRepo = (db, config) => {
         const relPath = path.relative(config.dataDir, absPath).replaceAll('\\', '/');
         const id = crypto.randomUUID();
         const now = Date.now();
-        db.prepare(`
-            INSERT INTO media_files (id, user_id, kind, sha256, rel_path, mime, bytes, meta_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(id, uid, kind, sha256, relPath, mime, buf.length, JSON.stringify(meta || {}), now);
+        try {
+            db.prepare(`
+                INSERT INTO media_files (id, user_id, kind, sha256, rel_path, mime, bytes, meta_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(id, uid, kind, sha256, relPath, mime, buf.length, JSON.stringify(meta || {}), now);
+        } catch (err) {
+            // 并发上传同一图片命中 UNIQUE(user_id, kind, sha256) 时，回查已有记录优雅去重
+            const dup = db.prepare('SELECT * FROM media_files WHERE user_id = ? AND kind = ? AND sha256 = ?')
+                .get(uid, kind, sha256);
+            if (dup) {
+                return {
+                    id: dup.id,
+                    url: `/api/v1/files/${dup.id}`,
+                    sha256: dup.sha256,
+                    mime: dup.mime,
+                    bytes: Number(dup.bytes),
+                    deduplicated: true
+                };
+            }
+            throw err;
+        }
 
         return {
             id,
@@ -376,11 +393,14 @@ export const createDataRepo = (db, config) => {
                 }
             });
 
-            // 删除已从列表中移除的角色卡
+            // 删除已从列表中移除的角色卡及其关联分支/聊天/记忆，防止留下孤儿数据
             const existingRows = db.prepare('SELECT id, uuid FROM characters WHERE user_id = ?').all(uid);
             for (const row of existingRows) {
                 if (!incomingUuids.has(row.uuid)) {
                     db.prepare('DELETE FROM characters WHERE id = ? AND user_id = ?').run(row.id, uid);
+                    db.prepare('DELETE FROM story_branches WHERE user_id = ? AND character_uuid = ?').run(uid, row.uuid);
+                    db.prepare('DELETE FROM chat_messages WHERE user_id = ? AND character_uuid = ?').run(uid, row.uuid);
+                    db.prepare('DELETE FROM memories WHERE user_id = ? AND character_uuid = ?').run(uid, row.uuid);
                 }
             }
             return { count: incomingUuids.size, updatedAt: now };
@@ -851,7 +871,11 @@ export const createDataRepo = (db, config) => {
 
     const saveTokenUsageHistory = (userId, records = []) => {
         const uid = String(userId);
-        const list = Array.isArray(records) ? records.slice(-1000) : [];
+        // 统一按时间戳降序保留最新 1000 条（兼容前端 unshift 倒序数组与正序数组）
+        const list = (Array.isArray(records) ? records : [])
+            .filter(rec => rec && typeof rec === 'object')
+            .sort((a, b) => (Number(b.timestamp || 0) || 0) - (Number(a.timestamp || 0) || 0))
+            .slice(0, 1000);
         const now = Date.now();
         return runTransaction(db, () => {
             db.prepare('DELETE FROM token_usage_logs WHERE user_id = ?').run(uid);
@@ -860,16 +884,15 @@ export const createDataRepo = (db, config) => {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `);
             list.forEach(rec => {
-                if (!rec || typeof rec !== 'object') return;
                 stmt.run(
                     crypto.randomUUID(),
                     uid,
                     String(rec.type || 'chat'),
                     String(rec.model || ''),
                     String(rec.providerId || ''),
-                    Number(rec.promptTokens || rec.prompt_tokens || 0) || 0,
-                    Number(rec.completionTokens || rec.completion_tokens || 0) || 0,
-                    Number(rec.cachedTokens || rec.cached_tokens || 0) || 0,
+                    Number(rec.inputTokens ?? rec.promptTokens ?? rec.prompt_tokens ?? 0) || 0,
+                    Number(rec.outputTokens ?? rec.completionTokens ?? rec.completion_tokens ?? 0) || 0,
+                    Number(rec.cacheReadTokens ?? rec.cachedTokens ?? rec.cached_tokens ?? 0) || 0,
                     Number(rec.durationMs || 0) || 0,
                     JSON.stringify(rec),
                     Number(rec.timestamp || now) || now
