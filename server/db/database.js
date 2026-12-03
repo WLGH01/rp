@@ -8,6 +8,9 @@ PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 8000;
+PRAGMA cache_size = -8000;
+PRAGMA temp_store = FILE;
+PRAGMA mmap_size = 0;
 
 CREATE TABLE IF NOT EXISTS system_config (
     key         TEXT PRIMARY KEY,

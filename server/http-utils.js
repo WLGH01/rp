@@ -17,7 +17,9 @@ export const parseCookies = (cookieHeader = '') => {
 
 export const buildSessionCookie = (req, config, token, maxAgeSeconds) => {
     const secure = isSecureRequest(req, config) ? '; Secure' : '';
-    const maxAge = Number.isFinite(maxAgeSeconds) ? `; Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}` : '';
+    const maxAge = (maxAgeSeconds !== null && maxAgeSeconds !== undefined && Number.isFinite(maxAgeSeconds))
+        ? `; Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`
+        : '';
     return `${config.cookieName}=${encodeURIComponent(token || '')}; Path=/; HttpOnly; SameSite=Lax${maxAge}${secure}`;
 };
 

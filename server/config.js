@@ -43,7 +43,7 @@ export const loadConfig = (overrides = {}) => {
     const allowRegistration = parseBool(overrides.allowRegistration ?? process.env.ALLOW_REGISTRATION, false);
     const sessionTtlDays = Math.max(1, Math.min(365, Number(overrides.sessionTtlDays ?? process.env.SESSION_TTL_DAYS) || 30));
     const defaultStorageQuotaMb = Math.max(16, Number(overrides.defaultStorageQuotaMb ?? process.env.DEFAULT_STORAGE_QUOTA_MB) || 1024);
-    const acpIdleTimeoutMs = Math.max(60_000, Number(overrides.acpIdleTimeoutMs ?? process.env.ACP_IDLE_TIMEOUT_MS) || 15 * 60 * 1000);
+    const acpIdleTimeoutMs = Math.max(60_000, Number(overrides.acpIdleTimeoutMs ?? process.env.ACP_IDLE_TIMEOUT_MS) || 10 * 60 * 1000);
     const acpProbeCooldownMs = Math.max(5_000, Number(overrides.acpProbeCooldownMs ?? process.env.ACP_PROBE_COOLDOWN_MS) || 60 * 1000);
 
     return Object.freeze({

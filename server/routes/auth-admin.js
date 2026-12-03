@@ -25,9 +25,10 @@ export const createAuthAdminHandler = ({ config, usersRepo, eventBus, acpPool })
         return entry.count <= maxAttempts;
     };
 
-    const issueSessionResponse = (req, res, user, deviceLabel = '') => {
+    const issueSessionResponse = (req, res, user, deviceLabel = '', { rememberMe = true } = {}) => {
         const sessionId = crypto.randomUUID();
-        const ttlSec = Math.floor(config.sessionTtlMs / 1000);
+        const ttlMs = rememberMe ? config.sessionTtlMs : Math.min(config.sessionTtlMs, 24 * 60 * 60 * 1000);
+        const ttlSec = Math.floor(ttlMs / 1000);
         const token = signJwt({ sub: user.id, sid: sessionId, role: user.role }, config.secretKey, ttlSec);
         usersRepo.createSession({
             id: sessionId,
@@ -35,16 +36,17 @@ export const createAuthAdminHandler = ({ config, usersRepo, eventBus, acpPool })
             tokenHash: sha256Hex(token),
             deviceLabel: deviceLabel || String(req.headers['user-agent'] || '').slice(0, 100),
             ipAddress: getClientIp(req, config),
-            expiresAt: Date.now() + config.sessionTtlMs
+            expiresAt: Date.now() + ttlMs
         });
         usersRepo.touchLastLogin(user.id);
         return sendJson(req, res, config, 200, {
             ok: true,
             user,
             token,
-            sessionId
+            sessionId,
+            rememberMe: Boolean(rememberMe)
         }, {
-            'Set-Cookie': buildSessionCookie(req, config, token, ttlSec)
+            'Set-Cookie': buildSessionCookie(req, config, token, rememberMe ? ttlSec : null)
         });
     };
 
@@ -88,7 +90,7 @@ export const createAuthAdminHandler = ({ config, usersRepo, eventBus, acpPool })
                 detail: { username: user.username, viaInvite: Boolean(inviteCode) },
                 ipAddress: getClientIp(req, config)
             });
-            return issueSessionResponse(req, res, user, body?.deviceLabel);
+            return issueSessionResponse(req, res, user, body?.deviceLabel, { rememberMe: body?.rememberMe !== false });
         }
 
         if (req.method === 'POST' && url.pathname === '/v1/auth/login') {
@@ -114,7 +116,7 @@ export const createAuthAdminHandler = ({ config, usersRepo, eventBus, acpPool })
                 action: 'login',
                 ipAddress: getClientIp(req, config)
             });
-            return issueSessionResponse(req, res, user, body?.deviceLabel);
+            return issueSessionResponse(req, res, user, body?.deviceLabel, { rememberMe: body?.rememberMe !== false });
         }
 
         return false;

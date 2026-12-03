@@ -117,6 +117,12 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
         }
 
         // --- 3. 作用域数据（chat / classic_memories / branches）---
+        const charSessionMatch = /^\/v1\/character-session\/([^/]+)$/.exec(p);
+        if (charSessionMatch && req.method === 'GET') {
+            const charUuid = decodeURIComponent(charSessionMatch[1]);
+            const session = dataRepo.getCharacterSession(uid, charUuid);
+            return sendJson(req, res, config, 200, { ok: true, ...session });
+        }
         if (req.method === 'GET' && p === '/v1/scoped-keys') {
             return sendJson(req, res, config, 200, { ok: true, keys: dataRepo.listScopedKeys(uid) });
         }

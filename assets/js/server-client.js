@@ -35,9 +35,65 @@
     ]);
 
     let cachedBundle = null;
+    let bundlePromise = null;
     let cachedSecretStatus = { top: {}, apiProviderKeys: {} };
     let settingsRevision = 1;
     let eventSource = null;
+
+    // 最近访问的角色会话内存 LRU 缓存（上限 5 个，切卡秒开且严格控内存）
+    const MAX_CHAR_SESSION_CACHE = 5;
+    const charSessionCache = new Map();
+    const charSessionInFlight = new Map();
+
+    const getCachedCharSession = (charUuid) => {
+        const key = String(charUuid || '').trim();
+        if (!key || !charSessionCache.has(key)) return null;
+        const val = charSessionCache.get(key);
+        // 刷新 LRU 顺序
+        charSessionCache.delete(key);
+        charSessionCache.set(key, val);
+        return val;
+    };
+
+    const setCachedCharSession = (charUuid, session) => {
+        const key = String(charUuid || '').trim();
+        if (!key) return;
+        if (charSessionCache.has(key)) charSessionCache.delete(key);
+        charSessionCache.set(key, session);
+        while (charSessionCache.size > MAX_CHAR_SESSION_CACHE) {
+            const oldestKey = charSessionCache.keys().next().value;
+            charSessionCache.delete(oldestKey);
+        }
+    };
+
+    const invalidateCharacterSession = (charUuid = '') => {
+        const key = String(charUuid || '').trim().split('::branch::')[0];
+        if (!key) {
+            charSessionCache.clear();
+            return;
+        }
+        charSessionCache.delete(key);
+    };
+
+    const fetchCharacterSession = async (charUuid, { force = false } = {}) => {
+        const key = String(charUuid || '').trim();
+        if (!key) return null;
+        if (!force) {
+            const cached = getCachedCharSession(key);
+            if (cached) return cached;
+        }
+        if (charSessionInFlight.has(key)) return charSessionInFlight.get(key);
+        const promise = apiRequest(`/v1/character-session/${encodeURIComponent(key)}`, { timeoutMs: 30_000 })
+            .then((res) => {
+                setCachedCharSession(key, res);
+                return res;
+            })
+            .finally(() => {
+                charSessionInFlight.delete(key);
+            });
+        charSessionInFlight.set(key, promise);
+        return promise;
+    };
 
     const apiRequest = async (pathname, { method = 'GET', body, headers = {}, timeoutMs = 45_000 } = {}) => {
         const controller = new AbortController();
@@ -124,14 +180,25 @@
 
     const ensureBundleLoaded = async (force = false) => {
         if (cachedBundle && !force) return cachedBundle;
-        const bundle = await apiRequest('/v1/settings');
-        cachedBundle = bundle;
-        cachedSecretStatus = bundle.secretStatus || { top: {}, apiProviderKeys: {} };
-        settingsRevision = Number(bundle.revision) || 1;
-        return cachedBundle;
+        if (bundlePromise && !force) return bundlePromise;
+        bundlePromise = apiRequest('/v1/settings')
+            .then((bundle) => {
+                cachedBundle = bundle;
+                cachedSecretStatus = bundle.secretStatus || { top: {}, apiProviderKeys: {} };
+                settingsRevision = Number(bundle.revision) || 1;
+                return cachedBundle;
+            })
+            .finally(() => {
+                bundlePromise = null;
+            });
+        return bundlePromise;
     };
 
-    const invalidateBundleCache = () => { cachedBundle = null; };
+    const invalidateBundleCache = () => {
+        cachedBundle = null;
+        bundlePromise = null;
+        charSessionCache.clear();
+    };
 
     // --- 服务端细粒度存储适配器（注入 window.RPHubStorage，彻底替代 IndexedDB 主存储与整包同步）---
     const createServerStorageAdapter = () => {
@@ -228,12 +295,14 @@
                 return res.data ?? undefined;
             },
             setScopedStoredValue: async (name, id, value) => {
+                invalidateCharacterSession(id);
                 return apiRequest(`/v1/scoped/${encodeURIComponent(name)}/${encodeURIComponent(id)}`, {
                     method: 'PUT',
                     body: { data: value }
                 });
             },
             deleteScopedStoredValue: async (name, id) => {
+                invalidateCharacterSession(id);
                 return apiRequest(`/v1/scoped/${encodeURIComponent(name)}/${encodeURIComponent(id)}`, {
                     method: 'DELETE'
                 });
@@ -302,6 +371,8 @@
         isProviderKeyConfiguredOnServer,
         ensureBundleLoaded,
         invalidateBundleCache,
+        fetchCharacterSession,
+        invalidateCharacterSession,
         createServerStorageAdapter,
         connectEvents,
         disconnectEvents,

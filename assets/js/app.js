@@ -1161,10 +1161,14 @@ let removedProviderConfigCleared = false;
         });
         const isCustomApiProvider = computed(() => isCustomApiProviderId(selectedApiProvider.value.id));
         // --- C/S 服务端多租户认证、管理与实时同步状态 ---
+        const savedLoginUsername = (() => {
+            try { return localStorage.getItem('rphub_saved_username') || ''; } catch { return ''; }
+        })();
         const serverAuth = reactive({
             enabled: false,
             checked: false,
             showAuthGate: false,
+            showPassword: false,
             mode: 'login', // 'login' | 'register'
             needsFirstAdmin: false,
             allowRegistration: false,
@@ -1174,7 +1178,7 @@ let removedProviderConfigCleared = false;
             sseStatus: 'disconnected', // 'connected' | 'reconnecting' | 'disconnected'
             busy: false,
             error: '',
-            form: { username: '', displayName: '', password: '', confirmPassword: '', inviteCode: '' },
+            form: { username: savedLoginUsername, displayName: '', password: '', confirmPassword: '', inviteCode: '', rememberMe: true },
             passwordForm: { currentPassword: '', newPassword: '', confirmPassword: '' },
             secretStatus: { top: {}, apiProviderKeys: {} },
             legacyStatus: { hasLegacyServerState: false, sizeBytes: 0, busy: false, result: '' }
@@ -1252,9 +1256,13 @@ let removedProviderConfigCleared = false;
         const handleRemoteSyncEvent = async (evt) => {
             if (!evt || !_initComplete) return;
             if (evt.entity === 'full_reload') {
+                serverClient?.invalidateCharacterSession?.();
                 showToast('另一台设备已导入数据，正在刷新页面...', 'info');
                 setTimeout(() => window.location.reload(), 600);
                 return;
+            }
+            if ((evt.entity === 'chat' || evt.entity === 'classic_memories' || evt.entity === 'branches') && evt.scopeId) {
+                serverClient?.invalidateCharacterSession?.(evt.scopeId);
             }
             if (evt.entity === 'chat' && !isGenerating.value && currentCharacter.value?.uuid) {
                 const activeScope = getStoryBranchScopeId(currentCharacter.value.uuid);
@@ -1270,7 +1278,7 @@ let removedProviderConfigCleared = false;
         };
         const submitServerAuth = async () => {
             if (serverAuth.busy) return;
-            const { username, displayName, password, confirmPassword, inviteCode } = serverAuth.form;
+            const { username, displayName, password, confirmPassword, inviteCode, rememberMe } = serverAuth.form;
             if (!String(username || '').trim() || !String(password || '')) {
                 serverAuth.error = '请填写用户名和密码';
                 return;
@@ -1284,11 +1292,16 @@ let removedProviderConfigCleared = false;
             serverAuth.error = '';
             try {
                 const res = isRegister
-                    ? await serverClient.register({ username, displayName, password, inviteCode })
-                    : await serverClient.login({ username, password });
+                    ? await serverClient.register({ username, displayName, password, inviteCode, rememberMe: Boolean(rememberMe) })
+                    : await serverClient.login({ username, password, rememberMe: Boolean(rememberMe) });
+                try {
+                    if (rememberMe) localStorage.setItem('rphub_saved_username', String(username).trim());
+                    else localStorage.removeItem('rphub_saved_username');
+                } catch { }
                 serverAuth.user = res.user;
                 serverAuth.needsFirstAdmin = false;
                 serverAuth.showAuthGate = false;
+                serverAuth.showPassword = false;
                 serverAuth.form.password = '';
                 serverAuth.form.confirmPassword = '';
                 serverAuth.form.inviteCode = '';
@@ -2970,8 +2983,35 @@ let removedProviderConfigCleared = false;
             try {
                 await initDB();
 
-                // Load from DB
-                const savedChars = await getStoredValue('characters');
+                // 并行拉取核心配置与资产（服务端模式下 bundle 请求自动去重，将 12+ 次串行请求压缩为 1 轮并发）
+                const [
+                    savedChars,
+                    savedSettings,
+                    savedGlobalRegex,
+                    savedGlobalWI,
+                    savedGlobalUiTemplates,
+                    savedActiveTools,
+                    savedWISettings,
+                    savedUser,
+                    savedProfiles,
+                    savedActiveId,
+                    lastCharIndex,
+                    savedMemorySettings
+                ] = await Promise.all([
+                    getStoredValue('characters'),
+                    getStoredValue('settings'),
+                    getStoredValue('global_regex'),
+                    getStoredValue('global_worldinfo'),
+                    getStoredValue('global_ui_templates'),
+                    getStoredValue('active_tools'),
+                    getStoredValue('worldinfo_settings'),
+                    getStoredValue('user'),
+                    getStoredValue('user_profiles'),
+                    getStoredValue('active_profile_id'),
+                    getStoredValue('last_active_char'),
+                    getStoredValue('memory_settings')
+                ]);
+
                 if (savedChars) {
                     // Migration: Ensure all characters have a UUID and createdAt
                     let migrated = false;
@@ -3003,7 +3043,6 @@ let removedProviderConfigCleared = false;
                     }
                 }
 
-                const savedSettings = await getStoredValue('settings');
                 if (savedSettings) {
                     Object.keys(savedSettings).forEach(key => {
                         if (Object.prototype.hasOwnProperty.call(settings, key)) {
@@ -3080,17 +3119,12 @@ let removedProviderConfigCleared = false;
                 // 范围收在 100 ~ 200000（下界保证还能用，上界避免手滑输入把快照顶爆）。
                 settings.imageCacheMaxEntries = Math.max(100, Math.min(200000,
                     Math.round(Number(settings.imageCacheMaxEntries) || 20000)));
-                // 加载已完成生图缓存，避免切换生图节点后对话中的历史图片全部重刷
-                try {
-                    const savedImageCache = await getStoredValue('generated_images_cache');
+                // 后台异步加载历史生图缓存，不阻塞登录与首屏渲染
+                getStoredValue('generated_images_cache').then((savedImageCache) => {
                     if (savedImageCache && typeof savedImageCache === 'object') {
                         let pruned = false;
                         Object.entries(savedImageCache).forEach(([k, v]) => {
-                            // 归档后的 SD 条目只有 resolvedUrl（base64 已被服务端地址替换），
-                            // 因此这里判「有没有地址」，不能判「有没有 imageUrl」。
                             if (!imageUtils.isRenderableImageJob(v)) return;
-                            // 早期版本把同一份 base64 存了 imageUrl + resolvedUrl 两遍，
-                            // 这里顺手清掉重复字段，避免本机缓存白白翻倍。
                             const entry = { ...v };
                             if (entry.resolvedUrl && entry.resolvedUrl === entry.imageUrl) {
                                 delete entry.resolvedUrl;
@@ -3101,9 +3135,9 @@ let removedProviderConfigCleared = false;
                         imageCacheEntryCount.value = completedImageJobsByTag.size;
                         if (pruned) persistCompletedImageJob();
                     }
-                } catch (e) {
+                }).catch((e) => {
                     console.warn('加载已存生图缓存失败:', e);
-                }
+                });
                 if (!imageSizeOptions.some(option => option.value === settings.imageSize)) {
                     const legacySize = String(settings.imageSize || '');
                     settings.imageSize = legacySize.includes('横') ? '横图' : legacySize.includes('方') ? '方图' : '竖图';
@@ -3223,14 +3257,14 @@ let removedProviderConfigCleared = false;
                     }
                 }
 
-                const savedGlobalRegex = await getStoredValue('global_regex');
-                if (savedGlobalRegex) globalRegexScripts.value = savedGlobalRegex.map(script => normalizeRegexScript(script, 'global'));
-
-                const savedRegex = await getStoredValue('regex');
                 if (savedGlobalRegex) {
+                    globalRegexScripts.value = savedGlobalRegex.map(script => normalizeRegexScript(script, 'global'));
                     regexScripts.value = JSON.parse(JSON.stringify(globalRegexScripts.value)).map(script => normalizeRegexScript(script, 'global'));
-                } else if (savedRegex) {
-                    regexScripts.value = savedRegex.map(script => normalizeRegexScript(script, 'character'));
+                } else {
+                    const savedRegex = await getStoredValue('regex');
+                    if (savedRegex) {
+                        regexScripts.value = savedRegex.map(script => normalizeRegexScript(script, 'character'));
+                    }
                 }
 
                 // 老存档的系统正则可能内嵌了项目作者网关（含旧 token）。启动时清掉，
@@ -3250,35 +3284,28 @@ let removedProviderConfigCleared = false;
                     await setStoredValue('global_regex', globalRegexScripts.value);
                 }
 
-                const savedGlobalWI = await getStoredValue('global_worldinfo');
-                if (savedGlobalWI) globalWorldInfo.value = savedGlobalWI.map(entry => normalizeWorldInfoEntry({ ...entry, scope: 'global' }));
-
-                const savedWI = await getStoredValue('worldinfo');
                 if (savedGlobalWI) {
+                    globalWorldInfo.value = savedGlobalWI.map(entry => normalizeWorldInfoEntry({ ...entry, scope: 'global' }));
                     worldInfo.value = JSON.parse(JSON.stringify(globalWorldInfo.value)).map(entry => normalizeWorldInfoEntry({ ...entry, scope: 'global' }));
-                } else if (savedWI) {
-                    worldInfo.value = savedWI.map(normalizeWorldInfoEntry);
+                } else {
+                    const savedWI = await getStoredValue('worldinfo');
+                    if (savedWI) {
+                        worldInfo.value = savedWI.map(normalizeWorldInfoEntry);
+                    }
                 }
 
-                const savedGlobalUiTemplates = await getStoredValue('global_ui_templates');
                 if (savedGlobalUiTemplates) globalUiTemplates.value = savedGlobalUiTemplates.map(template => normalizeUiTemplate({ ...template, scope: 'global' }));
 
-                const savedActiveTools = await getStoredValue('active_tools');
                 normalizeActiveTools(savedActiveTools || activeTools.value);
 
-                const savedWISettings = await getStoredValue('worldinfo_settings');
                 if (savedWISettings) {
                     ['scanDepth', 'maxDepth'].forEach(key => {
                         if (savedWISettings[key] !== undefined) worldInfoSettings[key] = savedWISettings[key];
                     });
                 }
 
-                const savedUser = await getStoredValue('user');
                 if (savedUser) Object.assign(user, savedUser);
                 if (!user.uuid) user.uuid = generateUUID(); // Ensure UUID
-
-                const savedProfiles = await getStoredValue('user_profiles');
-                const savedActiveId = await getStoredValue('active_profile_id');
 
                 if (savedProfiles && savedProfiles.length > 0) {
                     userProfiles.value = savedProfiles.map(profile => ({ ...profile, preferences: String(profile?.preferences || '') }));
@@ -3298,26 +3325,26 @@ let removedProviderConfigCleared = false;
                 }
 
                 // Load Last Active Character Index
-                const lastCharIndex = await getStoredValue('last_active_char');
                 if (lastCharIndex !== undefined) {
                     lastActiveCharacterId.value = lastCharIndex;
                 }
 
                 // Load Memory Settings
-                const savedMemorySettings = await getStoredValue('memory_settings');
                 if (savedMemorySettings) Object.assign(memorySettings, savedMemorySettings);
                 normalizeMemorySettings();
 
-                const savedTokenUsageHistory = await getStoredValue('token_usage_history');
-                if (Array.isArray(savedTokenUsageHistory)) {
-                    tokenUsageHistory.value = savedTokenUsageHistory
-                        .filter(record => record && typeof record === 'object')
-                        .map(record => ({
-                            ...record,
-                            cacheWriteTokens: Number.isFinite(record.cacheWriteTokens) ? record.cacheWriteTokens : 0
-                        }))
-                        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-                }
+                // 后台异步加载 Token 用量统计，不阻塞首屏进入
+                getStoredValue('token_usage_history').then((savedTokenUsageHistory) => {
+                    if (Array.isArray(savedTokenUsageHistory)) {
+                        tokenUsageHistory.value = savedTokenUsageHistory
+                            .filter(record => record && typeof record === 'object')
+                            .map(record => ({
+                                ...record,
+                                cacheWriteTokens: Number.isFinite(record.cacheWriteTokens) ? record.cacheWriteTokens : 0
+                            }))
+                            .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+                    }
+                }).catch(() => {});
 
             } catch (e) {
                 console.error('Failed to load saved data', e);
@@ -3345,13 +3372,13 @@ let removedProviderConfigCleared = false;
         }, { deep: true });
 
         watch(regexScripts, (newVal) => {
+            if (_isApplyingCharacterScopedData) return;
             const normalized = JSON.parse(JSON.stringify(newVal)).map(script => normalizeRegexScript(script));
             const globalScripts = normalized.filter(script => script.scope === 'global');
             if (JSON.stringify(globalRegexScripts.value) !== JSON.stringify(globalScripts)) {
                 globalRegexScripts.value = globalScripts;
             }
             if (currentCharacterIndex.value !== -1 && characters.value[currentCharacterIndex.value]) {
-                if (_isApplyingCharacterScopedData) return;
                 const char = characters.value[currentCharacterIndex.value];
                 const characterScripts = normalized.filter(script => script.scope !== 'global');
                 if (JSON.stringify(char.regexScripts) !== JSON.stringify(characterScripts)) {
@@ -3361,6 +3388,7 @@ let removedProviderConfigCleared = false;
         }, { deep: true });
 
         watch(recentGenerationTimes, (newVal) => {
+            if (_isApplyingCharacterScopedData) return;
             if (currentCharacterIndex.value !== -1 && characters.value[currentCharacterIndex.value]) {
                 const char = characters.value[currentCharacterIndex.value];
                 if (JSON.stringify(char.recentGenerationTimes) !== JSON.stringify(newVal)) {
@@ -6431,7 +6459,7 @@ let removedProviderConfigCleared = false;
             if (_initComplete && !suspendCharacterAutoSave) debouncedCharacterSave();
         });
         watch([settings, presets, regexScripts, globalRegexScripts, worldInfo, globalWorldInfo, globalUiTemplates, activeTools, user, recentGenerationTimes], () => {
-            if (!_initComplete) return;
+            if (!_initComplete || _isApplyingCharacterScopedData) return;
             debouncedSave();
         }, { deep: true });
 
@@ -11994,7 +12022,7 @@ let removedProviderConfigCleared = false;
                 String(branch?.id) === STORY_BRANCH_MAIN_ID && branch?.name !== '主线'
             ));
             if (char?.uuid && (!saved || mainNameWasChanged)) {
-                await saveStoryBranchesForCharacter(char, { activeBranchId, branches });
+                saveStoryBranchesForCharacter(char, { activeBranchId, branches }).catch(() => {});
             }
             return { activeBranchId, branches };
         };
@@ -12414,7 +12442,10 @@ let removedProviderConfigCleared = false;
             abortUiTemplateUpdate();
             const previousCharacterIndex = currentCharacterIndex.value;
             abortClassicBatchExtraction();
-            if (previousCharacterIndex !== -1 && !await saveCurrentStoryBranchState(switchEpoch)) return;
+            if (previousCharacterIndex !== -1) {
+                // 不阻塞新角色卡读取，后台异步落盘上一个角色的分支摘要
+                saveCurrentStoryBranchState(switchEpoch).catch(() => {});
+            }
             if (!isLatestSwitch()) return;
 
             let branchState;
@@ -12426,14 +12457,39 @@ let removedProviderConfigCleared = false;
                     await saveCharactersNow();
                     if (!isLatestSwitch()) return;
                 }
-                branchState = await readStoryBranchesForCharacter(char);
-                if (!isLatestSwitch()) return;
-                const storyScopeId = getStoryBranchScopeId(char.uuid, branchState.activeBranchId);
-                [loadedChatHistory, loadedMemories] = await Promise.all([
-                    loadStoredChatHistory(char, index, storyScopeId),
-                    readCharacterMemories(storyScopeId)
-                ]);
-                if (!isLatestSwitch()) return;
+                if (serverAuth.enabled && serverClient?.fetchCharacterSession) {
+                    // C/S 服务端模式：单次合并请求（或命中 LRU 缓存秒开）拿齐分支 + 聊天记录 + 记忆
+                    const session = await serverClient.fetchCharacterSession(char.uuid);
+                    if (!isLatestSwitch()) return;
+                    const savedBranches = session?.branches || null;
+                    const branches = normalizeStoryBranches(char, savedBranches);
+                    const requestedActiveId = String(session?.activeBranchId || savedBranches?.activeBranchId || STORY_BRANCH_MAIN_ID);
+                    const activeBranchId = branches.some(branch => branch.id === requestedActiveId)
+                        ? requestedActiveId
+                        : STORY_BRANCH_MAIN_ID;
+                    if (!savedBranches) {
+                        saveStoryBranchesForCharacter(char, { activeBranchId, branches }).catch(() => {});
+                    }
+                    branchState = { activeBranchId, branches };
+                    const rawChat = Array.isArray(session?.chat) ? session.chat : [];
+                    loadedChatHistory = rawChat.length > 0
+                        ? prepareLoadedChatHistoryForDisplay(rawChat)
+                        : createInitialChatHistory(char);
+                    const rawMemories = Array.isArray(session?.memories) ? session.memories : [];
+                    loadedMemories = {
+                        summaryMemories: numberClassicMemories(prepareClassicMemoriesForRuntime(rawMemories)),
+                        summaryLoaded: true
+                    };
+                } else {
+                    branchState = await readStoryBranchesForCharacter(char);
+                    if (!isLatestSwitch()) return;
+                    const storyScopeId = getStoryBranchScopeId(char.uuid, branchState.activeBranchId);
+                    [loadedChatHistory, loadedMemories] = await Promise.all([
+                        loadStoredChatHistory(char, index, storyScopeId),
+                        readCharacterMemories(storyScopeId)
+                    ]);
+                    if (!isLatestSwitch()) return;
+                }
             } catch (error) {
                 if (!isLatestSwitch()) return;
                 console.error('Error loading chat history:', error);
@@ -12489,8 +12545,7 @@ let removedProviderConfigCleared = false;
                 if (isNewImport) showAutoImageGenModal.value = true;
             }
 
-            _characterSwitchSavePromise = setStoredValue('last_active_char', index);
-            await _characterSwitchSavePromise;
+            _characterSwitchSavePromise = setStoredValue('last_active_char', index).catch(() => {});
             return isLatestSwitch();
             } finally {
                 if (isLatestSwitch()) switchingCharacterIndex.value = -1;
@@ -13652,13 +13707,20 @@ let removedProviderConfigCleared = false;
             });
         };
 
-        const activateServerSessionAndLoad = async () => {
+        const activateServerSessionAndLoad = async (initialMe = null) => {
             enableServerStorage(serverClient.createServerStorageAdapter());
             serverClient.invalidateBundleCache();
-            await refreshServerAccountInfo();
+            if (initialMe?.user) {
+                serverAuth.user = initialMe.user;
+                serverAuth.currentSessionId = initialMe.currentSessionId || '';
+                serverAuth.sessions = Array.isArray(initialMe.sessions) ? initialMe.sessions : [];
+                serverAuth.allowRegistration = Boolean(initialMe.system?.allowRegistration);
+            }
             serverClient.connectEvents(handleRemoteSyncEvent, (status) => {
                 serverAuth.sseStatus = status;
             });
+            // 账号详情/管理员面板在后台异步刷新，不再阻塞主界面与角色卡加载
+            refreshServerAccountInfo().catch(() => {});
             await bootstrapAppData();
         };
 
@@ -13669,19 +13731,22 @@ let removedProviderConfigCleared = false;
             const modeInfo = await serverClient?.detectServerMode?.().catch(() => ({ available: false, multitenant: false }));
             if (modeInfo?.multitenant) {
                 serverAuth.enabled = true;
-                try {
-                    const boot = await serverClient.bootstrap();
-                    serverAuth.needsFirstAdmin = Boolean(boot.needsFirstAdmin);
-                    serverAuth.allowRegistration = Boolean(boot.allowRegistration);
+                // 并行拉取 bootstrap 与当前登录态，减少 1 轮串行 RTT
+                const [bootRes, meRes] = await Promise.allSettled([
+                    serverClient.bootstrap(),
+                    serverClient.fetchMe()
+                ]);
+                if (bootRes.status === 'fulfilled' && bootRes.value) {
+                    serverAuth.needsFirstAdmin = Boolean(bootRes.value.needsFirstAdmin);
+                    serverAuth.allowRegistration = Boolean(bootRes.value.allowRegistration);
                     if (serverAuth.needsFirstAdmin) serverAuth.mode = 'register';
-                } catch { }
-                try {
-                    const me = await serverClient.fetchMe();
-                    serverAuth.user = me.user;
+                }
+                if (meRes.status === 'fulfilled' && meRes.value?.user) {
+                    serverAuth.user = meRes.value.user;
                     serverAuth.showAuthGate = false;
                     serverAuth.checked = true;
-                    await activateServerSessionAndLoad();
-                } catch {
+                    await activateServerSessionAndLoad(meRes.value);
+                } else {
                     serverAuth.user = null;
                     serverAuth.showAuthGate = true;
                     serverAuth.checked = true;

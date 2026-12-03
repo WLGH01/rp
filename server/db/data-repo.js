@@ -517,12 +517,33 @@ export const createDataRepo = (db, config) => {
     };
 
     // --- 5. 生图缓存 ---
-    const getImageCache = (userId) => {
-        const rows = db.prepare('SELECT tag_key, entry_json FROM image_cache_entries WHERE user_id = ? ORDER BY last_used_at DESC LIMIT 25000')
-            .all(String(userId));
+    const getImageCache = (userId, limit = 3000) => {
+        const cap = Math.max(100, Math.min(25000, Number(limit) || 3000));
+        const rows = db.prepare('SELECT tag_key, entry_json FROM image_cache_entries WHERE user_id = ? ORDER BY last_used_at DESC LIMIT ?')
+            .all(String(userId), cap);
         const out = {};
         for (const row of rows) out[row.tag_key] = safeJsonParse(row.entry_json, null);
         return out;
+    };
+
+    // 合并读取单个角色的分支、当前分支聊天记录与记忆（将切卡网络往返从 3~4 次压缩为 1 次）
+    const getCharacterSession = (userId, characterUuid) => {
+        const uid = String(userId);
+        const cid = String(characterUuid || '').trim();
+        if (!cid) return { branches: null, activeBranchId: 'main', scopeId: '', chat: [], memories: [] };
+        const branchesState = getBranchesState(uid, cid);
+        const rawData = branchesState?.data && typeof branchesState.data === 'object' ? branchesState.data : null;
+        const activeBranchId = String(rawData?.activeBranchId || 'main').trim() || 'main';
+        const scopeId = activeBranchId === 'main' ? cid : `${cid}::branch::${activeBranchId}`;
+        const chat = getChatMessages(uid, scopeId);
+        const memories = getMemories(uid, scopeId);
+        return {
+            branches: rawData,
+            activeBranchId,
+            scopeId,
+            chat,
+            memories
+        };
     };
 
     const saveImageCache = (userId, entriesObj = {}) => {
@@ -677,6 +698,7 @@ export const createDataRepo = (db, config) => {
         getCollection,
         saveCollection,
         getImageCache,
+        getCharacterSession,
         saveImageCache,
         getTokenUsageHistory,
         saveTokenUsageHistory,
