@@ -366,33 +366,69 @@ try {
         assert.equal(stale.data.currentRevision, rev + 1);
     });
 
-    await checkAsync('旧版 state.json 一键无损迁移（角色卡/聊天/加密密钥自动导入）', async () => {
-        const legacySnapshot = {
-            revision: 7,
-            updatedAt: Date.now(),
-            payload: {
-                main: {
-                    rp_hub_settings: { apiProviderId: 'openrouter', apiProviderKeys: { openrouter: 'sk-or-legacy-7788' }, temperature: 1.1 },
-                    rp_hub_characters: [{ uuid: 'legacy-char-1', name: '旧版角色卡', avatar: `data:image/png;base64,${tinyPngB64}` }],
-                    rp_hub_chat_legacy_char_1: [{ id: 'lm1', role: 'user', content: '旧版历史聊天' }]
+    await checkAsync('切换未配置密钥的提供商（openrouter/siliconflow）不会自动污染/复用其他提供商的 API Key', async () => {
+        const switchRes = await api('/v1/settings', {
+            method: 'PUT',
+            token: adminToken,
+            body: {
+                settings: {
+                    apiProviderId: 'openrouter',
+                    apiKey: '',
+                    apiProviderKeys: { openrouter: '', siliconflow: '' }
                 }
             }
-        };
-        await fs.writeFile(path.join(tmpRoot, 'state.json'), JSON.stringify(legacySnapshot), 'utf8');
+        });
+        assert.equal(switchRes.status, 200);
+        assert.equal(switchRes.data.secretStatus?.apiProviderKeys?.openrouter?.configured ?? false, false);
+        assert.equal(switchRes.data.secretStatus?.apiProviderKeys?.siliconflow?.configured ?? false, false);
 
-        const st = await api('/v1/migration/legacy-status', { token: adminToken });
-        assert.equal(st.data.hasLegacyServerState, true);
+        const proxyModels = await api('/v1/proxy/models', {
+            method: 'POST',
+            token: adminToken,
+            body: { apiUrl: 'https://openrouter.ai/api/v1', providerId: 'openrouter' }
+        });
+        assert.equal(proxyModels.status, 400);
+    });
 
-        const mig = await api('/v1/migration/import-server-state', { method: 'POST', token: adminToken });
-        assert.equal(mig.status, 200);
-        assert.equal(mig.data.stats.characters, 1);
-        assert.equal(mig.data.stats.chats, 1);
+    await checkAsync('聊天消息增量差异写入与服务端分页查询（limit/beforeSeq）', async () => {
+        const msgs = [
+            { id: 'p1', role: 'user', content: '第1条' },
+            { id: 'p2', role: 'assistant', content: '第2条' },
+            { id: 'p3', role: 'user', content: '第3条' },
+            { id: 'p4', role: 'assistant', content: '第4条' },
+            { id: 'p5', role: 'user', content: '第5条' }
+        ];
+        const save1 = await api('/v1/scoped/chat/page-char-1', { method: 'PUT', token: adminToken, body: { data: msgs } });
+        assert.equal(save1.status, 200);
+        assert.equal(save1.data.count, 5);
 
-        const afterSettings = await api('/v1/settings', { token: adminToken });
-        assert.equal(afterSettings.data.secretStatus.apiProviderKeys.openrouter.masked, 'sk-••••7788');
-        const afterChars = await api('/v1/characters', { token: adminToken });
-        assert.equal(afterChars.data.characters[0].name, '旧版角色卡');
-        assert.ok(afterChars.data.characters[0].avatar.startsWith('/api/v1/files/'));
+        // 仅修改最后一条并新增第 6 条（验证增量 upsert）
+        const msgs2 = [...msgs.slice(0, 4), { id: 'p5', role: 'user', content: '第5条-已编辑' }, { id: 'p6', role: 'assistant', content: '第6条' }];
+        const save2 = await api('/v1/scoped/chat/page-char-1', { method: 'PUT', token: adminToken, body: { data: msgs2 } });
+        assert.equal(save2.status, 200);
+        assert.equal(save2.data.count, 6);
+
+        // 分页拉取最新 2 条
+        const page1 = await api('/v1/scoped/chat/page-char-1?limit=2', { token: adminToken });
+        assert.equal(page1.status, 200);
+        assert.equal(page1.data.total, 6);
+        assert.equal(page1.data.hasMore, true);
+        assert.equal(page1.data.oldestSeq, 4);
+        assert.deepEqual(page1.data.data.map(m => m.content), ['第5条-已编辑', '第6条']);
+
+        // 向上翻页拉取 beforeSeq=4 的 2 条
+        const page2 = await api('/v1/scoped/chat/page-char-1?limit=2&beforeSeq=4', { token: adminToken });
+        assert.equal(page2.status, 200);
+        assert.equal(page2.data.hasMore, true);
+        assert.equal(page2.data.oldestSeq, 2);
+        assert.deepEqual(page2.data.data.map(m => m.content), ['第3条', '第4条']);
+
+        // 截断删除后 3 条，验证尾部 DELETE
+        const save3 = await api('/v1/scoped/chat/page-char-1', { method: 'PUT', token: adminToken, body: { data: msgs.slice(0, 3) } });
+        assert.equal(save3.status, 200);
+        assert.equal(save3.data.count, 3);
+        const full = await api('/v1/scoped/chat/page-char-1', { token: adminToken });
+        assert.equal(full.data.data.length, 3);
     });
 
     await checkAsync('CORS_ORIGINS 白名单严格放行授权源、拒绝未知源', async () => {

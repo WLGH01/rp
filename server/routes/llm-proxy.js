@@ -38,7 +38,9 @@ export const createLlmProxyHandler = ({ config, dataRepo }) => {
         if (cleanExplicit && !cleanExplicit.includes('••••')) return cleanExplicit;
         const secrets = dataRepo.getDecryptedSecrets(userId);
         const pid = String(providerId || '').trim();
-        if (pid && secrets?.apiProviderKeys?.[pid]) return String(secrets.apiProviderKeys[pid]).trim();
+        if (pid) {
+            return secrets?.apiProviderKeys?.[pid] ? String(secrets.apiProviderKeys[pid]).trim() : '';
+        }
         if (secrets?.top?.apiKey) return String(secrets.top.apiKey).trim();
         return '';
     };

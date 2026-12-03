@@ -3074,3 +3074,13 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
     font-size: 0.72rem;
     line-height: 1.4;
 }
+
+/* --- Performance containment for long chat lists & management grids --- */
+.scroll-reveal-container {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 180px;
+}
+
+.sortable-list-item {
+    contain: layout style;
+}

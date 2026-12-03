@@ -1180,8 +1180,7 @@ let removedProviderConfigCleared = false;
             error: '',
             form: { username: savedLoginUsername, displayName: '', password: '', confirmPassword: '', inviteCode: '', rememberMe: true },
             passwordForm: { currentPassword: '', newPassword: '', confirmPassword: '' },
-            secretStatus: { top: {}, apiProviderKeys: {} },
-            legacyStatus: { hasLegacyServerState: false, sizeBytes: 0, busy: false, result: '' }
+            secretStatus: { top: {}, apiProviderKeys: {} }
         });
         const adminState = reactive({
             loading: false,
@@ -1211,6 +1210,7 @@ let removedProviderConfigCleared = false;
                 syncSecretStatusFromServer();
                 settings.apiKey = '';
                 if (settings.apiProviderKeys) settings.apiProviderKeys[pid] = '';
+                delete providerModelCache[pid];
                 showToast('已清除该提供商的服务端加密密钥', 'success');
             } catch (error) {
                 showToast(error?.message || '清除密钥失败', 'error');
@@ -1239,11 +1239,6 @@ let removedProviderConfigCleared = false;
                 serverAuth.currentSessionId = me.currentSessionId || '';
                 serverAuth.sessions = Array.isArray(me.sessions) ? me.sessions : [];
                 serverAuth.allowRegistration = Boolean(me.system?.allowRegistration);
-                const legacy = await serverClient.getLegacyMigrationStatus().catch(() => null);
-                if (legacy?.ok) {
-                    serverAuth.legacyStatus.hasLegacyServerState = Boolean(legacy.hasLegacyServerState);
-                    serverAuth.legacyStatus.sizeBytes = Number(legacy.sizeBytes) || 0;
-                }
                 if (me.user?.role === 'admin') await refreshAdminPanel();
             } catch (error) {
                 if (error?.status === 401) {
@@ -1416,38 +1411,6 @@ let removedProviderConfigCleared = false;
             } catch (error) {
                 showToast(error?.message || '删除邀请码失败', 'error');
             }
-        };
-        const importLegacyServerData = async () => {
-            confirmAction('将把服务端数据目录中的旧版 state.json 导入并绑定到当前账号（头像自动剥离、API 密钥自动加密），是否继续？', async () => {
-                serverAuth.legacyStatus.busy = true;
-                try {
-                    const res = await serverClient.importLegacyServerState();
-                    serverAuth.legacyStatus.result = `迁移完成：角色 ${res.stats?.characters || 0} 个、对话 ${res.stats?.chats || 0} 条、记忆 ${res.stats?.memories || 0} 组`;
-                    showToast(serverAuth.legacyStatus.result, 'success');
-                    setTimeout(() => window.location.reload(), 900);
-                } catch (error) {
-                    showToast(error?.message || '迁移失败', 'error');
-                } finally {
-                    serverAuth.legacyStatus.busy = false;
-                }
-            });
-        };
-        const importLegacyBrowserData = async () => {
-            confirmAction('将把当前浏览器本地 IndexedDB 中的历史角色卡、聊天记录与设置导入到当前服务端账号，是否继续？', async () => {
-                serverAuth.legacyStatus.busy = true;
-                try {
-                    const state = await window.RPHubSync?.collectState?.();
-                    if (!state?.payload) throw new Error('当前浏览器没有可导入的旧版本地数据');
-                    const res = await serverClient.importLegacyClientPayload(state.payload);
-                    serverAuth.legacyStatus.result = `本机导入完成：角色 ${res.stats?.characters || 0} 个、对话 ${res.stats?.chats || 0} 条、记忆 ${res.stats?.memories || 0} 组`;
-                    showToast(serverAuth.legacyStatus.result, 'success');
-                    setTimeout(() => window.location.reload(), 900);
-                } catch (error) {
-                    showToast(error?.message || '导入本机数据失败', 'error');
-                } finally {
-                    serverAuth.legacyStatus.busy = false;
-                }
-            });
         };
 
         const isAcpApiProvider = computed(() => selectedApiProvider.value?.kind === 'acp' || acpProvider.isAcpProviderId(selectedApiProvider.value?.id));
@@ -2526,6 +2489,58 @@ let removedProviderConfigCleared = false;
             return true;
         };
         const presetMatchedCount = computed(() => presets.value.filter(matchesPresetFilter).length);
+
+        // 正则脚本分组：优先复用 ES Module (assets/js/modules/regex-groups.js)，保留离线回落。
+        const _regexGroupMod = window.RPHubModules?.regexGroups || null;
+        const REGEX_GROUPS = _regexGroupMod?.REGEX_GROUPS || [
+            { id: 'tts', label: 'TTS 语音', badgeClass: 'bg-rose-50 text-rose-700 border-rose-200' },
+            { id: 'image', label: '换图 / 生图', badgeClass: 'bg-cyan-50 text-cyan-700 border-cyan-200' },
+            { id: 'character', label: '角色卡', badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
+            { id: 'preset', label: '预设', badgeClass: 'bg-amber-50 text-amber-700 border-amber-200' },
+            { id: 'other', label: '其他', badgeClass: 'bg-gray-100 text-gray-600 border-gray-200' }
+        ];
+        const regexGroupFilter = ref('all');
+        const collapsedRegexGroups = reactive({});
+        const getRegexScriptGroupId = _regexGroupMod?.getRegexScriptGroupId || ((script) => {
+            if (!script || typeof script !== 'object') return 'other';
+            const explicit = String(script.category || '').trim().toLowerCase();
+            if (['tts', 'image', 'character', 'preset', 'other'].includes(explicit)) return explicit;
+            const name = String(script.name || '');
+            const pattern = String(script.regex || '');
+            if (/(?:自动语音|语音|\btts\b|voice)/i.test(name) || /\[\[voice:/i.test(pattern)) return 'tts';
+            if (/(?:画图|生图|换图|\bnai\b|\bsd\b|comfy)/i.test(name) || /image###/i.test(pattern)) return 'image';
+            if (script.source === 'preset' || /(?:预设|eclipse|酒馆)/i.test(name)) return 'preset';
+            if (script.scope && script.scope !== 'global') return 'character';
+            return 'other';
+        });
+        const getRegexGroupMeta = _regexGroupMod?.getRegexGroupMeta || ((groupId) => (
+            REGEX_GROUPS.find(g => g.id === groupId) || REGEX_GROUPS[REGEX_GROUPS.length - 1]
+        ));
+        const groupedRegexSections = computed(() => (
+            _regexGroupMod
+                ? _regexGroupMod.groupRegexScripts(regexScripts.value, regexGroupFilter.value)
+                : (() => {
+                    const buckets = new Map(REGEX_GROUPS.map(g => [g.id, { ...g, items: [] }]));
+                    regexScripts.value.forEach((script, index) => {
+                        buckets.get(getRegexScriptGroupId(script)).items.push({ script, index });
+                    });
+                    return REGEX_GROUPS
+                        .map(g => buckets.get(g.id))
+                        .filter(sec => sec.items.length > 0 && (regexGroupFilter.value === 'all' || regexGroupFilter.value === sec.id));
+                })()
+        ));
+        const regexGroupCounts = computed(() => (
+            _regexGroupMod
+                ? _regexGroupMod.countRegexGroups(regexScripts.value)
+                : (() => {
+                    const counts = { all: regexScripts.value.length, tts: 0, image: 0, character: 0, preset: 0, other: 0 };
+                    regexScripts.value.forEach((script) => { counts[getRegexScriptGroupId(script)] += 1; });
+                    return counts;
+                })()
+        ));
+        const toggleRegexGroupCollapse = (groupId) => {
+            collapsedRegexGroups[groupId] = !collapsedRegexGroups[groupId];
+        };
         const togglePresetItemEnabled = (preset, checked) => {
             if (!preset) return;
             const next = Boolean(checked);
@@ -3060,14 +3075,7 @@ let removedProviderConfigCleared = false;
             formatStorageSize,
             refreshStorageStats,
             shrinkAvatars,
-            storageStats,
-            initSync,
-            refreshSyncStatus,
-            syncNow,
-            syncPull,
-            syncPush,
-            syncPushForce,
-            syncState
+            storageStats
         } = useStorageManagement({
             characters,
             confirm: (...args) => confirmAction(...args),
@@ -4727,7 +4735,7 @@ let removedProviderConfigCleared = false;
                     const attempted = image.getAttribute('src') || '';
                     if (image.dataset.src !== attempted) return;
                     // 归档图的静态路径不可用（部署没配 nginx 的 /images/）→ 退回同步服务接口再试一次。
-                    const fallback = imageUtils.resolveArchivedImageFallbackUrl(attempted, window.RPHubSync?.apiUrl || '');
+                    const fallback = imageUtils.resolveArchivedImageFallbackUrl(attempted, serverClient?.apiBase || '');
                     if (fallback && fallback !== attempted) {
                         image.dataset.src = fallback;
                         image.src = fallback;
@@ -4806,8 +4814,8 @@ let removedProviderConfigCleared = false;
         };
 
         const archiveGeneratedImage = async ({ imageUrl, task, card, data, job, tagKey }) => {
-            const api = typeof window.RPHubSync !== 'undefined' ? window.RPHubSync : null;
-            if (!api?.archiveImage || !api.apiUrl) return null;
+            const api = serverClient;
+            if (!api?.archiveImage || !api.apiBase) return null;
             if (!imageUrl || archivingImageUrls.has(imageUrl)) return null;
             archivingImageUrls.add(imageUrl);
             try {
@@ -7362,6 +7370,35 @@ let removedProviderConfigCleared = false;
 
         const hiddenChatMessageCount = computed(() => Math.max(0, chatHistory.value.length - chatRenderLimit.value));
 
+        // O(1) 预计算首条用户消息和末条己方消息下标，消除模板里对每条消息调用 chatHistory.slice().some() 的 O(N²) 开销。
+        const firstUserMessageIndex = computed(() => {
+            const list = chatHistory.value;
+            for (let i = 0; i < list.length; i += 1) {
+                if (list[i]?.role === 'user') return i;
+            }
+            return -1;
+        });
+        const lastSelfMessageIndex = computed(() => {
+            const list = chatHistory.value;
+            for (let i = list.length - 1; i >= 0; i -= 1) {
+                if (list[i]?.isSelf) return i;
+            }
+            return -1;
+        });
+
+        // parseCot 轻量 LRU 缓存：单条消息在模板内会被多次读取，缓存后仅解析一次。
+        const _parseCotCache = new Map();
+        const parseCotMemo = (text) => {
+            const key = typeof text === 'string' ? text : '';
+            if (!key) return { cot: '', main: '', isClosed: true, closingTags: false };
+            const hit = _parseCotCache.get(key);
+            if (hit) return hit;
+            const res = parseCot(key);
+            _parseCotCache.set(key, res);
+            if (_parseCotCache.size > 400) _parseCotCache.delete(_parseCotCache.keys().next().value);
+            return res;
+        };
+
         const displayedChatMessages = computed(() => {
             const startIndex = Math.max(0, chatHistory.value.length - chatRenderLimit.value);
             return chatHistory.value.slice(startIndex).map((msg, offset) => ({
@@ -7372,13 +7409,26 @@ let removedProviderConfigCleared = false;
 
         const getChatScrollAnchor = () => {
             const container = chatContainer.value;
-            const elements = (messageElements.value || [])
-                .filter(el => el && el.dataset && el.dataset.chatIndex)
-                .sort((a, b) => Number(a.dataset.chatIndex) - Number(b.dataset.chatIndex));
-            if (!container || elements.length === 0) return null;
+            const rawElements = messageElements.value;
+            if (!container || !Array.isArray(rawElements) || rawElements.length === 0) return null;
 
             const containerTop = container.getBoundingClientRect().top;
-            const anchorElement = elements.find(el => el.getBoundingClientRect().bottom >= containerTop + 8) || elements[0];
+            let anchorElement = null;
+            let anchorIndex = Infinity;
+            for (let i = 0; i < rawElements.length; i += 1) {
+                const el = rawElements[i];
+                const idx = Number(el?.dataset?.chatIndex);
+                if (!el || !Number.isFinite(idx)) continue;
+                const rect = el.getBoundingClientRect();
+                if (rect.bottom >= containerTop + 8 && idx < anchorIndex) {
+                    anchorIndex = idx;
+                    anchorElement = el;
+                }
+            }
+            if (!anchorElement) {
+                anchorElement = rawElements.find(el => el?.dataset?.chatIndex) || null;
+            }
+            if (!anchorElement) return null;
 
             return {
                 index: anchorElement.dataset.chatIndex,
@@ -7442,16 +7492,26 @@ let removedProviderConfigCleared = false;
             isLoadingEarlierChatMessages = false;
         };
 
+        let chatScrollRafId = null;
         const handleChatScroll = () => {
-            const container = chatContainer.value;
-            if (!container || hiddenChatMessageCount.value <= 0) return;
-            if (container.scrollTop > 160) {
-                isChatTopUnlockArmed = true;
-                return;
-            }
-            if (isChatTopUnlockArmed && container.scrollTop <= 80) {
-                isChatTopUnlockArmed = false;
-                loadEarlierChatMessages();
+            if (chatScrollRafId !== null) return;
+            const run = () => {
+                chatScrollRafId = null;
+                const container = chatContainer.value;
+                if (!container || hiddenChatMessageCount.value <= 0) return;
+                if (container.scrollTop > 160) {
+                    isChatTopUnlockArmed = true;
+                    return;
+                }
+                if (isChatTopUnlockArmed && container.scrollTop <= 80) {
+                    isChatTopUnlockArmed = false;
+                    loadEarlierChatMessages();
+                }
+            };
+            if (typeof requestAnimationFrame === 'function') {
+                chatScrollRafId = requestAnimationFrame(run);
+            } else {
+                run();
             }
         };
 
@@ -9765,6 +9825,36 @@ let removedProviderConfigCleared = false;
                         lastTriggeredWorldInfos.value = contextViewerState.triggeredWorldInfos;
                     }, 0);
                 };
+                // rAF 流式批量刷屏缓冲：将高频 SSE 增量按屏幕刷新帧合并，避免单帧多次触发 Vue 重渲染与重排。
+                let pendingStreamContent = '';
+                let pendingStreamReasoning = '';
+                let streamFlushRafId = null;
+                const flushPendingStreamBuffers = () => {
+                    if (streamFlushRafId !== null) {
+                        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(streamFlushRafId);
+                        streamFlushRafId = null;
+                    }
+                    if (!assistantMessage) return;
+                    if (pendingStreamReasoning) {
+                        appendAssistantText(assistantMessage, 'reasoning', pendingStreamReasoning);
+                        pendingStreamReasoning = '';
+                        isThinking.value = true;
+                    }
+                    if (pendingStreamContent) {
+                        appendAssistantText(assistantMessage, 'content', pendingStreamContent);
+                        pendingStreamContent = '';
+                        isThinking.value = false;
+                        collapseNativeReasoning(assistantMessage);
+                    }
+                };
+                const scheduleStreamBufferFlush = () => {
+                    if (streamFlushRafId !== null) return;
+                    if (typeof requestAnimationFrame === 'function') {
+                        streamFlushRafId = requestAnimationFrame(flushPendingStreamBuffers);
+                    } else {
+                        flushPendingStreamBuffers();
+                    }
+                };
                 const responseResult = await requestTrackedChatCompletion({
                     providerId: settings.modelProviderId,
                     model: requestModel,
@@ -9805,17 +9895,20 @@ let removedProviderConfigCleared = false;
                         }
                         if (reasoning && !seededReasoning) {
                             // 原生思考中的文字标签不能改变 API 已指定的通道。
-                            appendAssistantText(assistantMessage, 'reasoning', reasoning);
-                            isThinking.value = true;
+                            pendingStreamReasoning += reasoning;
+                            scheduleStreamBufferFlush();
                         }
                         if (content && !seededContent) {
-                            appendAssistantText(assistantMessage, 'content', content);
-                            isThinking.value = false;
-                            collapseNativeReasoning(assistantMessage);
+                            pendingStreamContent += content;
+                            scheduleStreamBufferFlush();
                         }
-                        if (toolCalls?.length) syncNativeActiveToolUis(assistantMessage, toolCalls, requestToolUis, requestTools);
+                        if (toolCalls?.length) {
+                            flushPendingStreamBuffers();
+                            syncNativeActiveToolUis(assistantMessage, toolCalls, requestToolUis, requestTools);
+                        }
                     }
                 }, activeToolDepth > 0 ? 'tool_continuation' : 'chat');
+                flushPendingStreamBuffers();
                 if (requestSignal.aborted) throw createAbortReason();
                 if (isAcpRequest && requestTools.length > 0 && !responseResult.toolCalls.length && responseResult.content) {
                     const extracted = extractAcpToolCalls(responseResult.content, requestTools);
@@ -9974,9 +10067,16 @@ let removedProviderConfigCleared = false;
                 const mainText = parsed.main || (parsed.closingTags
                     ? rawContent.replace(/<\s*(?:thinking|think|thought|antthinking|cot)\s*>/gi, '').trim()
                     : '');
-                return appendMessageImageDescriptions(source,
-                    stripMemoryCitations(stripNextResponsePrompt(stripUiTemplateContextInjection(mainText)))
-                );
+                const cleanedMain = stripMemoryCitations(stripNextResponsePrompt(stripUiTemplateContextInjection(mainText)))
+                    // 剥离大体积 HTML/CSS/SVG/脚本状态栏、生图 tag 与语音标记，避免记忆总结携带上万无效 token。
+                    .replace(/```(?:html|xml|svg|css|javascript|js)\b[\s\S]*?```/gi, '')
+                    .replace(/<(style|script|svg|iframe)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+                    .replace(/<\/?[a-z][^>]*>/gi, '')
+                    .replace(/image###[\s\S]*?###/gi, '')
+                    .replace(/\[\[voice:[\s\S]*?\]\]/gi, '')
+                    .replace(/\n{3,}/g, '\n\n')
+                    .trim();
+                return appendMessageImageDescriptions(source, cleanedMain);
             }).filter(Boolean).join('\n\n');
         };
 
@@ -10056,7 +10156,12 @@ let removedProviderConfigCleared = false;
 
             const result = await requestTrackedChatCompletion({
                 providerId: memorySettings.classicModelProviderId,
-                model, temperature: 0.2, stream: false, messages: requestMessages, signal
+                model,
+                temperature: 0.2,
+                stream: false,
+                messages: requestMessages,
+                ...(target.kind === 'acp' ? { reasoningEffort: 'minimal', resetSession: true } : {}),
+                signal
             }, 'summary');
             const summary = parseCot(result.content).main
                 .replace(/^```(?:text|markdown)?\s*/i, '')
@@ -10944,7 +11049,7 @@ let removedProviderConfigCleared = false;
         // （sync-server 的 /v1/tag-lookup，nginx 下即 /api/v1/tag-lookup）。
         // 代理还会补上 MCP 的 initialize 握手，并在 Danbooru 被 Cloudflare 拦时改查 safebooru。
         const getTagLookupProxyUrl = () => {
-            const base = String(window.RPHubSync?.apiUrl || serverClient?.apiBase || '').trim().replace(/\/+$/, '');
+            const base = String(serverClient?.apiBase || '').trim().replace(/\/+$/, '');
             return base ? `${base}/v1/tag-lookup` : '';
         };
 
@@ -13853,12 +13958,7 @@ let removedProviderConfigCleared = false;
             if (serverAuth.enabled) syncSecretStatusFromServer();
             fetchQuota(); // Fetch quota after saved settings are loaded
 
-            // 仅在非 C/S 服务端模式下保留旧同步服务探测；C/S 服务端模式已由实时 API + SSE 替代。
-            if (!serverAuth.enabled) {
-                initSync().catch(error => console.warn('同步服务探测失败:', error));
-            }
-
-            updateModalRef.value?.check(); // 必须在 loadData 之后检查，否则同步存储尚未加载
+            updateModalRef.value?.check(); // 必须在 loadData 之后检查，否则存储尚未加载
 
             // Check for default username
             if (user.name === '请前往设置自定义你的名称') {
@@ -14519,15 +14619,16 @@ let removedProviderConfigCleared = false;
             avatarShrink, shrinkAvatars,
             // 历史图缓存条数（设置页「高级设置 → 历史图缓存」显示用）
             imageCacheEntryCount,
-            syncState, initSync, refreshSyncStatus, syncNow, syncPull, syncPush, syncPushForce,
             serverAuth, adminState, currentProviderMaskedKey, clearCurrentProviderSecret,
             submitServerAuth, logoutServerAccount, submitChangePassword, revokeServerSession,
             refreshServerAccountInfo, refreshAdminPanel, adminToggleRegistration,
             adminCreateUserAccount, adminPatchUser, adminResetUserPassword,
-            adminGenerateInvite, adminRevokeInvite, importLegacyServerData, importLegacyBrowserData,
+            adminGenerateInvite, adminRevokeInvite,
             showCharacterExportModal, openCharacterExportModal, confirmCharacterExport, // Character Export Modal
             updateModalRef, latestUpdateConfig,
             showConfirmModal, confirmMessage, modelMode, isGeminiModel, isCurrentChatModelAcp, isTruncationEnabled, isPresetEnabled, chatModelSlots, selectChatModelSlot, reasoningEffortSlider, reasoningEffortLabel, showNoMemoryNeededModal, // Export for template
+            hiddenChatMessageCount, loadEarlierChatMessages,
+            firstUserMessageIndex, lastSelfMessageIndex,
             isGenerating, isRemoteGenerating, remoteEstimatedTime, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, isRecognizingImages, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
             user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             // 生图方式与 SD 专用
@@ -14627,8 +14728,10 @@ let removedProviderConfigCleared = false;
             presetSearchQuery, presetFilterMode, showPresetSamplingEditor, presetSummaryStats, presetHasActiveFilter,
             presetMatchedCount, presetGroupStatsMap, isPresetGroupCollapsed, togglePresetGroupCollapse,
             areAllPresetGroupsCollapsed, toggleAllPresetGroups, shouldShowPresetGroupHeader, shouldShowPresetCard,
+            REGEX_GROUPS, regexGroupFilter, collapsedRegexGroups, getRegexScriptGroupId, getRegexGroupMeta,
+            groupedRegexSections, regexGroupCounts, toggleRegexGroupCollapse,
             isPresetExclusiveOption, estimateTextTokens, getPresetPreviewText, togglePresetItemEnabled, updatePresetSamplingField,
-            renderMarkdown, messageUsesWideLayout, parseCot, closeCharacterEditor: () => showCharacterEditor.value = false,
+            renderMarkdown, messageUsesWideLayout, parseCot: parseCotMemo, closeCharacterEditor: () => showCharacterEditor.value = false,
             openExportModal: (type) => {
                 exportType.value = type;
                 selectedExportIndices.value.clear();
@@ -14724,10 +14827,13 @@ let removedProviderConfigCleared = false;
                 let regexCount = 0;
                 if (parsed.regexScripts?.length) {
                     const fallbackScope = currentCharacter.value ? 'character' : 'global';
-                    const normalized = parsed.regexScripts.map(script => cardUtils.normalizeImportedRegexScript(
-                        { ...script, scope: script.scope || fallbackScope },
-                        { fallbackScope, systemNames: systemRegexNames }
-                    ));
+                    const normalized = parsed.regexScripts.map(script => ({
+                        ...cardUtils.normalizeImportedRegexScript(
+                            { ...script, scope: script.scope || fallbackScope },
+                            { fallbackScope, systemNames: systemRegexNames }
+                        ),
+                        category: 'preset'
+                    }));
                     const existingKeys = new Set(regexScripts.value.map(item => (
                         `${String(item?.name || '').trim()}::${String(item?.regex || '').trim()}`
                     )));

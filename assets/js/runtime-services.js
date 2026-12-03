@@ -188,10 +188,13 @@
                 }
             });
         };
+        // 复用单一 DOMParser 实例，避免每条消息渲染时重复构造。
+        const sharedDomParser = typeof DOMParser !== 'undefined' ? new DOMParser() : null;
+
         // 正则替换成 HTML、或本身以 HTML 开头的回复走单独的渲染分支，也要补上记忆引用。
         const decorateHtml = (html, role) => {
-            if (role !== 'assistant' || !/\[M\d/.test(html)) return html;
-            const documentNode = new DOMParser().parseFromString(html, 'text/html');
+            if (role !== 'assistant' || !sharedDomParser || !/\[M\d/.test(html)) return html;
+            const documentNode = sharedDomParser.parseFromString(html, 'text/html');
             wrapLooseCitationText(documentNode);
             return decorateMemoryCitations(documentNode) ? documentNode.body.innerHTML : html;
         };
@@ -254,12 +257,23 @@
             }
 
             const html = sanitizeMarkdown(processed);
+            // 快速路径：绝大多数纯文本/对话消息不含代码块、转义 HTML、脚本面板或记忆角标，直接跳过 DOMParser。
+            const needsDomPostProcess = sharedDomParser && (
+                html.includes('<pre')
+                || html.includes('<script')
+                || html.includes('&lt;')
+                || html.includes('panel')
+                || (role === 'assistant' && html.includes('[M'))
+            );
+            if (!needsDomPostProcess) {
+                return cacheValue(renderedCache, cacheKey, html);
+            }
             try {
-                const documentNode = new DOMParser().parseFromString(html, 'text/html');
-                const codeBlocksChanged = replaceHtmlCodeBlocks(documentNode);
-                const paragraphsChanged = replaceEscapedHtmlParagraphs(documentNode);
-                const panelsChanged = replaceScriptedPanels(documentNode);
-                const citationsChanged = role === 'assistant' && decorateMemoryCitations(documentNode);
+                const documentNode = sharedDomParser.parseFromString(html, 'text/html');
+                const codeBlocksChanged = html.includes('<pre') && replaceHtmlCodeBlocks(documentNode);
+                const paragraphsChanged = html.includes('&lt;') && replaceEscapedHtmlParagraphs(documentNode);
+                const panelsChanged = html.includes('<script') && replaceScriptedPanels(documentNode);
+                const citationsChanged = role === 'assistant' && html.includes('[M') && decorateMemoryCitations(documentNode);
                 const modified = codeBlocksChanged || paragraphsChanged || panelsChanged || citationsChanged;
                 if (modified) return cacheValue(renderedCache, cacheKey, documentNode.body.innerHTML);
             } catch (error) {
@@ -777,175 +791,13 @@
             );
         };
 
-        // --- 跨设备同步 ---
-        // 依赖 sync-client.js 暴露的 window.RPHubSync；未加载或未配置时整体降级为不可用。
-        const syncState = reactive({
-            configured: false,
-            online: false,
-            busy: false,
-            statusText: '未配置',
-            deviceId: '',
-            remoteUpdatedAt: 0,
-            lastSyncedAt: 0,
-            message: '',
-            messageType: 'info'
-        });
-
-        const setSyncMessage = (message, messageType = 'info') => {
-            syncState.message = message;
-            syncState.messageType = messageType;
-        };
-
-        const syncApi = () => (typeof window.RPHubSync !== 'undefined' ? window.RPHubSync : null);
-
-        const initSync = async () => {
-            const api = syncApi();
-            syncState.deviceId = api ? api.getDeviceId() : '';
-            if (!api || !api.apiUrl) {
-                syncState.configured = false;
-                syncState.statusText = '未配置';
-                return;
-            }
-            syncState.configured = true;
-            syncState.statusText = '检查中...';
-            const health = await api.ping();
-            syncState.online = !!health.online;
-            syncState.remoteUpdatedAt = Number(health.updatedAt) || 0;
-            syncState.statusText = syncState.online
-                ? (health.hasPayload ? '已连接（服务器已有数据）' : '已连接（服务器暂无数据）')
-                : '无法连接';
-        };
-
-        const refreshSyncStatus = async () => {
-            const api = syncApi();
-            if (!api || !api.apiUrl) return;
-            const health = await api.ping();
-            syncState.online = !!health.online;
-            syncState.remoteUpdatedAt = Number(health.updatedAt) || 0;
-            syncState.statusText = syncState.online
-                ? (health.hasPayload ? '已连接（服务器已有数据）' : '已连接（服务器暂无数据）')
-                : '无法连接';
-        };
-
-        // 把本机全部数据推到服务器。
-        const syncPush = async ({ force = false, silent = false } = {}) => {
-            const api = syncApi();
-            if (!api || !api.apiUrl) {
-                if (!silent) setSyncMessage('未配置同步服务地址，已跳过同步。', 'warning');
-                return { ok: false };
-            }
-            syncState.busy = true;
-            try {
-                const result = await api.push({ force });
-                if (result.ok) {
-                    syncState.online = true;
-                    syncState.statusText = '已连接';
-                    syncState.remoteUpdatedAt = Date.now();
-                    syncState.lastSyncedAt = Date.now();
-                    if (!silent) setSyncMessage(`已上传本机数据（版本 ${result.revision}）。`, 'success');
-                    return { ok: true };
-                }
-                if (result.stale) {
-                    // 服务端更新：不覆盖，提示用户选择。
-                    syncState.online = true;
-                    syncState.remoteUpdatedAt = Number(result.current?.updatedAt) || 0;
-                    if (!silent) {
-                        setSyncMessage('服务器上的数据更新，已阻止本次上传以免覆盖。可点「从服务器拉取」，或用「以本机为准覆盖」。', 'warning');
-                    }
-                    return { ok: false, stale: true, current: result.current };
-                }
-                if (result.oversized) {
-                    // 服务端是通的，只是快照超过 128MB 上限被拒，别误报成「无法连接」。
-                    syncState.online = true;
-                    syncState.statusText = '已连接';
-                    if (!silent) setSyncMessage(result.error || '同步快照过大，已取消上传。', 'warning');
-                    return { ok: false, oversized: true, bytes: result.bytes };
-                }
-                syncState.online = false;
-                syncState.statusText = '无法连接';
-                if (!silent) setSyncMessage(`上传失败：${result.error || '未知错误'}`, 'error');
-                return { ok: false };
-            } catch (error) {
-                syncState.online = false;
-                syncState.statusText = '无法连接';
-                if (!silent) setSyncMessage(`上传失败：${error.message}`, 'error');
-                return { ok: false };
-            } finally {
-                syncState.busy = false;
-            }
-        };
-
-        // 拉取服务器数据覆盖本机，然后整页重载以重建内存状态。
-        const syncPull = async () => {
-            const api = syncApi();
-            if (!api || !api.apiUrl) {
-                setSyncMessage('未配置同步服务地址。', 'warning');
-                return { ok: false };
-            }
-            syncState.busy = true;
-            try {
-                const result = await api.pull({ apply: true });
-                if (!result.ok) {
-                    setSyncMessage(`拉取失败：${result.error || '未知错误'}`, 'error');
-                    return { ok: false };
-                }
-                setSyncMessage('已拉取服务器数据，正在刷新页面...', 'success');
-                // 应用内存状态来自 IndexedDB，重载是最可靠的落地方式。
-                setTimeout(() => window.location.reload(), 800);
-                return { ok: true };
-            } catch (error) {
-                setSyncMessage(`拉取失败：${error.message}`, 'error');
-                return { ok: false };
-            } finally {
-                syncState.busy = false;
-            }
-        };
-
-        // 手动「立即同步」：先看服务器是否有更新，有则提示，无则上传。
-        const syncNow = async () => {
-            const api = syncApi();
-            if (!api || !api.apiUrl) {
-                setSyncMessage('未配置同步服务地址。', 'warning');
-                return;
-            }
-            syncState.busy = true;
-            try {
-                const remote = await api.pull({ apply: false });
-                if (remote.ok && remote.remote?.payload) {
-                    const remoteAt = Number(remote.remote.updatedAt) || 0;
-                    const local = await syncApi().collectState();
-                    if (remoteAt > local.updatedAt) {
-                        syncState.remoteUpdatedAt = remoteAt;
-                        setSyncMessage('服务器数据比本机更新。请选择「从服务器拉取」，或用「以本机为准覆盖」。', 'warning');
-                        return;
-                    }
-                }
-            } catch {
-                // 查询失败不阻断，继续尝试上传。
-            } finally {
-                syncState.busy = false;
-            }
-            await syncPush({ force: false });
-        };
-
-        const syncPushForce = async () => {
-            await syncPush({ force: true });
-        };
-
         return {
             avatarShrink,
             cleanupUnusedStorage,
             formatStorageSize,
             refreshStorageStats,
             shrinkAvatars,
-            storageStats,
-            initSync,
-            refreshSyncStatus,
-            syncNow,
-            syncPull,
-            syncPush,
-            syncPushForce,
-            syncState
+            storageStats
         };
     };
 

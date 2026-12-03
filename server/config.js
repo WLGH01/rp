@@ -53,8 +53,6 @@ export const loadConfig = (overrides = {}) => {
         dbPath: path.join(dataDir, 'rphub.db'),
         usersDir: path.join(dataDir, 'users'),
         logsDir: path.join(dataDir, 'logs'),
-        legacyStateFile: path.join(dataDir, 'state.json'),
-        legacyImagesDir: path.join(dataDir, 'images'),
         secretKey,
         corsOrigins,
         trustProxy,
@@ -64,8 +62,7 @@ export const loadConfig = (overrides = {}) => {
         acpIdleTimeoutMs,
         acpProbeCooldownMs,
         cookieName: 'rphub_session',
-        maxJsonBodyBytes: 64 * 1024 * 1024,
-        maxMigrationBodyBytes: 128 * 1024 * 1024
+        maxJsonBodyBytes: 64 * 1024 * 1024
     });
 };
 

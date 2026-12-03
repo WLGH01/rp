@@ -198,10 +198,17 @@ export const splitSettingsAndSecrets = (incomingSettings = {}, existingSecrets =
         });
     }
 
-    // 同步当前 provider 的 apiKey 映射，保持与 RPHub 旧数据结构一致
+    const incomingTopApiKey = (
+        typeof incomingSettings?.apiKey === 'string'
+        && incomingSettings.apiKey.trim()
+        && !isMaskedPlaceholder(incomingSettings.apiKey)
+    ) ? incomingSettings.apiKey.trim() : '';
+
+    // 仅当本次请求显式提交了新的顶层 apiKey 时，才同步到当前 activeProviderId；
+    // 绝不把历史遗留的 secrets.top.apiKey 跨提供商污染到用户仅浏览/切换过的 openrouter / siliconflow 等提供商。
     const activeProviderId = String(publicSettings.apiProviderId || '').trim();
-    if (activeProviderId && secrets.top.apiKey && !secrets.apiProviderKeys[activeProviderId]) {
-        secrets.apiProviderKeys[activeProviderId] = secrets.top.apiKey;
+    if (activeProviderId && incomingTopApiKey && !secrets.apiProviderKeys[activeProviderId]) {
+        secrets.apiProviderKeys[activeProviderId] = incomingTopApiKey;
     }
 
     return { publicSettings, secrets };

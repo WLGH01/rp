@@ -8,8 +8,9 @@ PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 8000;
-PRAGMA cache_size = -8000;
-PRAGMA temp_store = FILE;
+PRAGMA cache_size = -16000;
+PRAGMA temp_store = MEMORY;
+PRAGMA journal_size_limit = 67108864;
 PRAGMA mmap_size = 0;
 
 CREATE TABLE IF NOT EXISTS system_config (
@@ -188,6 +189,12 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     created_at     INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_logs(created_at);
+CREATE INDEX IF NOT EXISTS idx_audit_actor_time ON audit_logs(actor_user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_user_active ON user_sessions(user_id, revoked_at, expires_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON user_sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_invites_creator ON invite_codes(created_by, created_at);
+CREATE INDEX IF NOT EXISTS idx_media_user_bytes ON media_files(user_id, bytes);
+CREATE INDEX IF NOT EXISTS idx_messages_scope_updated ON chat_messages(user_id, character_uuid, branch_id, updated_at);
 `;
 
 export const openDatabase = (config) => {
@@ -197,6 +204,7 @@ export const openDatabase = (config) => {
 
     const db = new DatabaseSync(config.dbPath);
     db.exec(SCHEMA_SQL);
+    try { db.exec('PRAGMA optimize;'); } catch { }
     return db;
 };
 

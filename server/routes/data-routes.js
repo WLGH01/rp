@@ -131,7 +131,24 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
             const name = scopedMatch[1];
             const scopeId = decodeURIComponent(scopedMatch[2]);
             if (req.method === 'GET') {
-                if (name === 'chat') return sendJson(req, res, config, 200, { ok: true, data: dataRepo.getChatMessages(uid, scopeId) });
+                if (name === 'chat') {
+                    const limitParam = url.searchParams.get('limit');
+                    const beforeSeqParam = url.searchParams.get('beforeSeq');
+                    if (limitParam !== null || beforeSeqParam !== null) {
+                        const page = dataRepo.getChatMessagesPage(uid, scopeId, {
+                            limit: limitParam ? Number(limitParam) : 60,
+                            beforeSeq: beforeSeqParam !== null ? Number(beforeSeqParam) : null
+                        });
+                        return sendJson(req, res, config, 200, {
+                            ok: true,
+                            data: page.messages,
+                            total: page.total,
+                            oldestSeq: page.oldestSeq,
+                            hasMore: page.hasMore
+                        });
+                    }
+                    return sendJson(req, res, config, 200, { ok: true, data: dataRepo.getChatMessages(uid, scopeId) });
+                }
                 if (name === 'classic_memories') return sendJson(req, res, config, 200, { ok: true, data: dataRepo.getMemories(uid, scopeId) });
                 const state = dataRepo.getBranchesState(uid, scopeId);
                 return sendJson(req, res, config, 200, { ok: true, data: state?.data ?? null, revision: state?.revision || 0 });
@@ -229,51 +246,6 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
             const body = await readJsonBody(req, 32 * 1024);
             const result = await fetchTagLookup(body);
             return sendJson(req, res, config, 200, { ok: true, ...result });
-        }
-
-        // --- 8. 旧版数据平滑迁移 ---
-        if (p === '/v1/migration/legacy-status' && req.method === 'GET') {
-            const canImportServer = auth.user.role === 'admin' && fs.existsSync(config.legacyStateFile);
-            const sizeBytes = canImportServer ? fs.statSync(config.legacyStateFile).size : 0;
-            return sendJson(req, res, config, 200, {
-                ok: true,
-                hasLegacyServerState: canImportServer,
-                sizeBytes
-            });
-        }
-
-        if (p === '/v1/migration/import-server-state' && req.method === 'POST') {
-            if (auth.user.role !== 'admin') {
-                return sendJson(req, res, config, 403, { ok: false, error: '仅超级管理员可导入服务端旧版 state.json' });
-            }
-            if (!fs.existsSync(config.legacyStateFile)) {
-                return sendJson(req, res, config, 404, { ok: false, error: '未在数据目录找到旧版 state.json' });
-            }
-            const raw = JSON.parse(fs.readFileSync(config.legacyStateFile, 'utf8'));
-            const stats = dataRepo.importLegacyPayload(uid, raw?.payload || raw);
-            usersRepo.writeAuditLog({
-                actorUserId: uid,
-                targetUserId: uid,
-                action: 'migration_import_server_state',
-                detail: stats,
-                ipAddress: getClientIp(req, config)
-            });
-            eventBus.publish(uid, { entity: 'full_reload', reason: 'migration' });
-            return sendJson(req, res, config, 200, { ok: true, stats });
-        }
-
-        if (p === '/v1/migration/import-client-payload' && req.method === 'POST') {
-            const body = await readJsonBody(req, config.maxMigrationBodyBytes);
-            const stats = dataRepo.importLegacyPayload(uid, body?.payload || body);
-            usersRepo.writeAuditLog({
-                actorUserId: uid,
-                targetUserId: uid,
-                action: 'migration_import_client_payload',
-                detail: stats,
-                ipAddress: getClientIp(req, config)
-            });
-            eventBus.publish(uid, { entity: 'full_reload', reason: 'migration' }, { excludeClientId: clientId });
-            return sendJson(req, res, config, 200, { ok: true, stats });
         }
 
         return false;

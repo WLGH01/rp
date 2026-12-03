@@ -43,13 +43,24 @@ export const ALLOWED_COLLECTIONS = new Set([
 export const createDataRepo = (db, config) => {
     const userDir = (userId) => path.join(config.usersDir, String(userId));
 
+    // 预处理语句缓存：同一 SQLite 连接上复用 compiled Statement，避免每次请求重复解析 SQL。
+    const stmtCache = new Map();
+    const prep = (sql) => {
+        let stmt = stmtCache.get(sql);
+        if (!stmt) {
+            stmt = db.prepare(sql);
+            stmtCache.set(sql, stmt);
+        }
+        return stmt;
+    };
+
     const getUserMediaUsageBytes = (userId) => {
-        const row = db.prepare('SELECT COALESCE(SUM(bytes), 0) AS total FROM media_files WHERE user_id = ?').get(String(userId));
+        const row = prep('SELECT COALESCE(SUM(bytes), 0) AS total FROM media_files WHERE user_id = ?').get(String(userId));
         return Number(row?.total) || 0;
     };
 
     const getUserQuotaBytes = (userId) => {
-        const row = db.prepare('SELECT storage_quota_mb FROM users WHERE id = ?').get(String(userId));
+        const row = prep('SELECT storage_quota_mb FROM users WHERE id = ?').get(String(userId));
         const mb = Number(row?.storage_quota_mb) || config.defaultStorageQuotaMb;
         return mb * 1024 * 1024;
     };
@@ -365,27 +376,66 @@ export const createDataRepo = (db, config) => {
         return { revision: 1, updatedAt: now };
     };
 
+    const mapChatRow = (row) => {
+        const meta = safeJsonParse(row.meta_json, {});
+        return {
+            ...meta,
+            id: meta.id || row.id,
+            role: row.role,
+            name: row.name || undefined,
+            content: row.content,
+            ...(row.reasoning ? { reasoning: row.reasoning } : {})
+        };
+    };
+
     const getChatMessages = (userId, scopeId) => {
         const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
-        const rows = db.prepare(`
+        const rows = prep(`
             SELECT id, role, name, content, reasoning, meta_json, created_at
             FROM chat_messages
             WHERE user_id = ? AND character_uuid = ? AND branch_id = ?
             ORDER BY seq ASC
         `).all(String(userId), charUuid, branchId);
-        return rows.map(row => {
-            const meta = safeJsonParse(row.meta_json, {});
-            return {
-                ...meta,
-                id: meta.id || row.id,
-                role: row.role,
-                name: row.name || undefined,
-                content: row.content,
-                ...(row.reasoning ? { reasoning: row.reasoning } : {})
-            };
-        });
+        return rows.map(mapChatRow);
     };
 
+    const getChatMessagesPage = (userId, scopeId, { limit = 60, beforeSeq = null } = {}) => {
+        const uid = String(userId);
+        const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
+        const cap = Math.max(1, Math.min(500, Number(limit) || 60));
+        const total = Number(prep(`
+            SELECT COUNT(*) AS cnt FROM chat_messages
+            WHERE user_id = ? AND character_uuid = ? AND branch_id = ?
+        `).get(uid, charUuid, branchId)?.cnt) || 0;
+
+        const hasCursor = beforeSeq !== null && beforeSeq !== undefined && Number.isFinite(Number(beforeSeq));
+        const rowsDesc = hasCursor
+            ? prep(`
+                SELECT id, seq, role, name, content, reasoning, meta_json, created_at
+                FROM chat_messages
+                WHERE user_id = ? AND character_uuid = ? AND branch_id = ? AND seq < ?
+                ORDER BY seq DESC
+                LIMIT ?
+            `).all(uid, charUuid, branchId, Number(beforeSeq), cap)
+            : prep(`
+                SELECT id, seq, role, name, content, reasoning, meta_json, created_at
+                FROM chat_messages
+                WHERE user_id = ? AND character_uuid = ? AND branch_id = ?
+                ORDER BY seq DESC
+                LIMIT ?
+            `).all(uid, charUuid, branchId, cap);
+
+        rowsDesc.reverse();
+        const oldestSeq = rowsDesc.length ? Number(rowsDesc[0].seq) : 0;
+        return {
+            messages: rowsDesc.map(mapChatRow),
+            total,
+            oldestSeq,
+            hasMore: rowsDesc.length > 0 && oldestSeq > 0
+        };
+    };
+
+    // 增量差异写入聊天消息：仅 UPDATE 变化行、INSERT 新增行、DELETE 截断尾部，避免每次保存全表 DELETE + 重插。
     const saveChatMessages = (userId, scopeId, messages = []) => {
         const uid = String(userId);
         const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
@@ -393,32 +443,62 @@ export const createDataRepo = (db, config) => {
         const now = Date.now();
 
         return runTransaction(db, () => {
-            db.prepare('DELETE FROM chat_messages WHERE user_id = ? AND character_uuid = ? AND branch_id = ?')
-                .run(uid, charUuid, branchId);
-            const stmt = db.prepare(`
+            const existingRows = prep(`
+                SELECT id, seq, role, name, content, reasoning, meta_json
+                FROM chat_messages
+                WHERE user_id = ? AND character_uuid = ? AND branch_id = ?
+                ORDER BY seq ASC
+            `).all(uid, charUuid, branchId);
+
+            const existingBySeq = new Map();
+            for (const row of existingRows) existingBySeq.set(Number(row.seq), row);
+
+            const insertStmt = prep(`
                 INSERT INTO chat_messages (id, user_id, character_uuid, branch_id, seq, role, name, content, reasoning, meta_json, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `);
-            list.forEach((msg, index) => {
-                if (!msg || typeof msg !== 'object') return;
+            const updateStmt = prep(`
+                UPDATE chat_messages
+                SET role = ?, name = ?, content = ?, reasoning = ?, meta_json = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?
+            `);
+
+            let validCount = 0;
+            for (let i = 0; i < list.length; i += 1) {
+                const msg = list[i];
+                if (!msg || typeof msg !== 'object') continue;
+                const seq = validCount++;
                 const { role, name, content, reasoning, ...rest } = msg;
-                const rowId = `${uid.slice(0, 8)}:${crypto.randomUUID()}`;
-                stmt.run(
-                    rowId,
-                    uid,
-                    charUuid,
-                    branchId,
-                    index,
-                    String(role || 'user'),
-                    String(name || ''),
-                    typeof content === 'string' ? content : JSON.stringify(content ?? ''),
-                    String(reasoning || ''),
-                    JSON.stringify(rest),
-                    now,
-                    now
-                );
-            });
-            return { count: list.length, updatedAt: now };
+                const roleStr = String(role || 'user');
+                const nameStr = String(name || '');
+                const contentStr = typeof content === 'string' ? content : JSON.stringify(content ?? '');
+                const reasoningStr = String(reasoning || '');
+                const metaStr = JSON.stringify(rest);
+
+                const prev = existingBySeq.get(seq);
+                if (prev) {
+                    if (
+                        prev.role !== roleStr
+                        || prev.name !== nameStr
+                        || prev.content !== contentStr
+                        || prev.reasoning !== reasoningStr
+                        || prev.meta_json !== metaStr
+                    ) {
+                        updateStmt.run(roleStr, nameStr, contentStr, reasoningStr, metaStr, now, prev.id, uid);
+                    }
+                } else {
+                    const rowId = `${uid.slice(0, 8)}:${crypto.randomUUID()}`;
+                    insertStmt.run(rowId, uid, charUuid, branchId, seq, roleStr, nameStr, contentStr, reasoningStr, metaStr, now, now);
+                }
+            }
+
+            if (existingRows.length > validCount) {
+                prep(`
+                    DELETE FROM chat_messages
+                    WHERE user_id = ? AND character_uuid = ? AND branch_id = ? AND seq >= ?
+                `).run(uid, charUuid, branchId, validCount);
+            }
+            return { count: validCount, updatedAt: now };
         });
     };
 
@@ -552,15 +632,33 @@ export const createDataRepo = (db, config) => {
         const entries = entriesObj && typeof entriesObj === 'object' ? Object.entries(entriesObj) : [];
         const now = Date.now();
         return runTransaction(db, () => {
-            db.prepare('DELETE FROM image_cache_entries WHERE user_id = ?').run(uid);
-            const stmt = db.prepare('INSERT INTO image_cache_entries (user_id, tag_key, entry_json, last_used_at) VALUES (?, ?, ?, ?)');
+            const upsertStmt = prep(`
+                INSERT INTO image_cache_entries (user_id, tag_key, entry_json, last_used_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, tag_key) DO UPDATE SET
+                    entry_json = excluded.entry_json,
+                    last_used_at = excluded.last_used_at
+                WHERE image_cache_entries.entry_json != excluded.entry_json
+                   OR image_cache_entries.last_used_at != excluded.last_used_at
+            `);
+            const incomingKeys = new Set();
             for (const [tagKey, val] of entries) {
                 if (!val || typeof val !== 'object') continue;
                 // 过滤未归档的超大 base64，只留短地址或小缓存项
                 if (typeof val.imageUrl === 'string' && val.imageUrl.startsWith('data:') && val.imageUrl.length > 200_000) continue;
-                stmt.run(uid, String(tagKey), JSON.stringify(val), Number(val.lastUsedAt || val.updatedAt || now));
+                const keyStr = String(tagKey);
+                incomingKeys.add(keyStr);
+                upsertStmt.run(uid, keyStr, JSON.stringify(val), Number(val.lastUsedAt || val.updatedAt || now));
             }
-            return { count: entries.length, updatedAt: now };
+            // 仅在存在已淘汰旧键时做精准删除，避免全表清空重写
+            const existingRows = prep('SELECT tag_key FROM image_cache_entries WHERE user_id = ?').all(uid);
+            if (existingRows.length > incomingKeys.size) {
+                const delStmt = prep('DELETE FROM image_cache_entries WHERE user_id = ? AND tag_key = ?');
+                for (const row of existingRows) {
+                    if (!incomingKeys.has(row.tag_key)) delStmt.run(uid, row.tag_key);
+                }
+            }
+            return { count: incomingKeys.size, updatedAt: now };
         });
     };
 
@@ -599,74 +697,6 @@ export const createDataRepo = (db, config) => {
         });
     };
 
-    // --- 7. 旧版数据（state.json 或浏览器 IndexedDB 快照）平滑迁移至指定 user_id ---
-    const importLegacyPayload = (userId, payload = {}) => {
-        const uid = String(userId);
-        const main = payload?.main && typeof payload.main === 'object' ? payload.main : payload;
-        const stats = { characters: 0, chats: 0, memories: 0, branches: 0, collections: 0, settingsImported: false };
-
-        const stripPrefix = (k) => String(k || '').replace(/^(?:rp_hub_|silly_tavern_)/, '');
-        const normalized = {};
-        for (const [rawKey, value] of Object.entries(main || {})) {
-            normalized[stripPrefix(rawKey)] = value;
-        }
-
-        // 1) 设置 + 凭据（自动加密落盘）
-        const settingsPatch = {};
-        if (normalized.settings && typeof normalized.settings === 'object') {
-            settingsPatch.settings = normalized.settings;
-            stats.settingsImported = true;
-        }
-        if (normalized.memory_settings) settingsPatch.memorySettings = normalized.memory_settings;
-        if (normalized.worldinfo_settings) settingsPatch.worldinfoSettings = normalized.worldinfo_settings;
-        if (normalized.user) settingsPatch.userPersona = normalized.user;
-        if (Array.isArray(normalized.user_profiles)) settingsPatch.userProfiles = normalized.user_profiles;
-        if (normalized.active_profile_id) settingsPatch.activeProfileId = normalized.active_profile_id;
-        if (Object.keys(settingsPatch).length) saveSettingsBundle(uid, settingsPatch);
-
-        // 2) 角色卡（自动剥离 base64 头像到用户目录）
-        if (Array.isArray(normalized.characters)) {
-            const res = replaceCharacters(uid, normalized.characters);
-            stats.characters = res.count;
-        }
-
-        // 3) 全局集合
-        for (const colKey of ['worldinfo', 'global_worldinfo', 'regex', 'global_regex', 'global_ui_templates', 'active_tools']) {
-            if (normalized[colKey] !== undefined) {
-                saveCollection(uid, colKey, normalized[colKey]);
-                stats.collections += 1;
-            }
-        }
-        if (payload?.chargen) {
-            saveCollection(uid, 'chargen', payload.chargen);
-            stats.collections += 1;
-        }
-
-        // 4) 图片缓存 & Token 历史
-        if (normalized.generated_images_cache && typeof normalized.generated_images_cache === 'object') {
-            saveImageCache(uid, normalized.generated_images_cache);
-        }
-        if (Array.isArray(normalized.token_usage_history)) {
-            saveTokenUsageHistory(uid, normalized.token_usage_history);
-        }
-
-        // 5) 作用域化的聊天 / 记忆 / 分支
-        for (const [key, val] of Object.entries(normalized)) {
-            if (key.startsWith('chat_') && Array.isArray(val)) {
-                saveChatMessages(uid, key.slice('chat_'.length), val);
-                stats.chats += 1;
-            } else if (key.startsWith('classic_memories_') && Array.isArray(val)) {
-                saveMemories(uid, key.slice('classic_memories_'.length), val);
-                stats.memories += 1;
-            } else if (key.startsWith('branches_') && val && typeof val === 'object') {
-                saveBranchesState(uid, key.slice('branches_'.length), val);
-                stats.branches += 1;
-            }
-        }
-
-        return stats;
-    };
-
     const listScopedKeys = (userId) => {
         const uid = String(userId);
         const chatScopes = db.prepare('SELECT DISTINCT character_uuid, branch_id FROM chat_messages WHERE user_id = ?').all(uid)
@@ -692,6 +722,7 @@ export const createDataRepo = (db, config) => {
         getBranchesState,
         saveBranchesState,
         getChatMessages,
+        getChatMessagesPage,
         saveChatMessages,
         deleteScopeData,
         getMemories,
@@ -703,7 +734,6 @@ export const createDataRepo = (db, config) => {
         saveImageCache,
         getTokenUsageHistory,
         saveTokenUsageHistory,
-        importLegacyPayload,
         listScopedKeys
     };
 };

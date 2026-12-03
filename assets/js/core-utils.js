@@ -1652,7 +1652,7 @@ window.RPHubUtils = {
                 return;
             }
             const entryName = String(prompt.name || '').trim() || '未命名条目';
-            const resolvedGroup = currentGroup || extractPrefixGroupTitle(entryName);
+            const resolvedGroup = currentGroup;
             prompts.push(normalizePresetEntry({
                 name: entryName,
                 content,

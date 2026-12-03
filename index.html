@@ -7,7 +7,7 @@
     <script src="assets/js/theme.js"></script>
     <meta name="viewport"
         content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content">
-    <!-- 跨设备同步服务地址；留空则关闭同步功能。 -->
+    <!-- 服务端 API 根路径 -->
     <meta name="rphub-sync-api" content="/api">
     <title>RP Hub</title>
     <!-- GitHub Pages rebuild marker for CSS-only animation update. -->
@@ -21,10 +21,8 @@
     <script src="assets/vendor/sortablejs/Sortable.min.js"></script>
     <!-- 色板 token 统一由 theme.css 定义，tailwind-theme.js 把 Tailwind 的色阶指过去。 -->
     <script src="assets/js/tailwind-theme.js"></script>
-    <script>
-        document.write('<link rel="stylesheet" href="assets/css/styles.css?v=' + new Date().getTime() + '">');
-        document.write('<link rel="stylesheet" href="assets/css/theme.css?v=' + new Date().getTime() + '">');
-    </script>
+    <link rel="stylesheet" href="assets/css/styles.css">
+    <link rel="stylesheet" href="assets/css/theme.css">
 </head>
 <body class="bg-gray-50 text-gray-900 font-sans selection:bg-primary-200 selection:text-primary-900">
     <svg aria-hidden="true" style="display: none">
@@ -280,8 +278,15 @@
                     </div>
 
                     <template v-if="currentCharacter && chatHistory.length > 0">
-                    <template v-for="({ msg, index }, displayIndex) in displayedChatMessages" :key="index">
+                    <div v-if="hiddenChatMessageCount > 0" class="flex justify-center py-2" style="overflow-anchor: none;">
+                        <button type="button" @click="loadEarlierChatMessages()"
+                            class="px-3.5 py-1.5 rounded-full text-xs font-medium text-gray-500 bg-white/80 hover:bg-white border border-gray-200/80 shadow-sm transition-colors">
+                            加载更早消息（还有 {{ hiddenChatMessageCount }} 条）
+                        </button>
+                    </div>
+                    <template v-for="({ msg, index }, displayIndex) in displayedChatMessages" :key="msg.id || index">
                     <div ref="messageElements"
+                        v-memo="[msg.id || index, msg.content, msg.reasoning, msg.isEditing_Message, msg.editMessageContent, msg.showRaw, msg.skipReveal, msg.shouldAnimate, msg.responseError, msg.uiTemplateBlocks, msg.toolCalls && msg.toolCalls.length, index === chatHistory.length - 1 ? isGenerating : false, index === chatHistory.length - 1 ? isRemoteGenerating : false, index === chatHistory.length - 1 ? isThinking : false, index === chatHistory.length - 1 ? currentWaitTime : 0, index === lastSelfMessageIndex && isConversationBusy, activeToolContinuationMessageId === msg.id, uiTemplateUpdateStatus.targetMessageId === msg.id ? uiTemplateUpdateStatus.state : '', settings.immersiveMode, settings.fontSize, settings.ttsEnabled, isMessageNarrating(index), isMessageNarrating(index) ? ttsState.playing : false, isStyleFilterDetailsOpen(msg, index), isThinkingSummaryOpen(msg)]"
                         :data-role="msg.role"
                         :data-chat-index="index"
                         v-show="!(msg.role === 'assistant' && index === chatHistory.length - 1 && isThinking && !(msg.reasoning || parseCot(msg.content).cot || parseCot(msg.content).main || (msg.toolCalls && msg.toolCalls.length)))"
@@ -295,8 +300,9 @@
                                 <div v-if="msg.role === 'user'"
                                     :class="['msg-avatar w-9 h-9 rounded-full overflow-hidden', msg.isSelf ? 'ml-2' : 'mr-2']">
                                     <img v-if="msg?.avatar || (msg?.isSelf && user?.avatar)"
-                                        :src="msg?.avatar || user?.avatar" class="w-full h-full object-cover">
+                                        :src="msg?.avatar || user?.avatar" loading="lazy" decoding="async" class="w-full h-full object-cover">
                                     <img v-else-if="!msg?.avatar && !msg?.isSelf && user?.avatar" :src="user?.avatar"
+                                        loading="lazy" decoding="async"
                                         class="w-full h-full object-cover"
                                         title="Fallback to user avatar for legacy messages">
                                     <div v-else
@@ -304,7 +310,7 @@
                                         {{ (msg.name || user.name || 'U').charAt(0) }}
                                     </div>
                                 </div>
-                                <img v-else :src="currentCharacterAvatar" class="msg-avatar w-9 h-9 rounded-full object-cover mr-2">
+                                <img v-else :src="currentCharacterAvatar" loading="lazy" decoding="async" class="msg-avatar w-9 h-9 rounded-full object-cover mr-2">
                             </div>
 
                             <div
@@ -367,6 +373,7 @@
                                                 :class="['grid gap-1.5 p-1', msg.imageAttachments.length === 1 ? 'grid-cols-1 w-fit' : 'grid-cols-2 w-[min(24rem,78vw)]']">
                                                 <img v-for="(image, imageIndex) in msg.imageAttachments"
                                                     :key="`${index}-image-${imageIndex}`" :src="image.dataUrl"
+                                                    loading="lazy" decoding="async"
                                                     :class="['block rounded-xl bg-white', msg.imageAttachments.length === 1 ? 'justify-self-start w-auto max-w-[min(24rem,78vw)] h-auto max-h-[26rem] object-contain' : ('w-full ' + (msg.imageAttachments.length === 3 && imageIndex === 0 ? 'col-span-2 h-48 object-cover' : 'h-36 object-cover'))]"
                                                     :alt="`用户发送的图片 ${imageIndex + 1}`">
                                             </div>
@@ -572,9 +579,9 @@
                                     </div>
 
                                     <!-- Message Actions -->
-                                    <div v-if="!msg.isEditing_Message && !isMessageThinkingOrRunning(msg) && !(index === chatHistory.length - 1 && !msg.isSelf && (isGenerating || isRemoteGenerating)) && !(msg.isSelf && isConversationBusy && !chatHistory.slice(index + 1).some(m => m.isSelf))"
+                                    <div v-if="!msg.isEditing_Message && !isMessageThinkingOrRunning(msg) && !(index === chatHistory.length - 1 && !msg.isSelf && (isGenerating || isRemoteGenerating)) && !(msg.isSelf && isConversationBusy && index >= lastSelfMessageIndex)"
                                         :class="['message-action-bar absolute bottom-0 -mb-9 md:-mb-10 flex items-center transition-opacity duration-200', msg.isSelf ? 'right-0' : 'left-0', isStyleFilterDetailsOpen(msg, index) ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100']">
-                                        <button v-if="index === chatHistory.length - 1 && (msg.role === 'user' || chatHistory.slice(0, index).some(m => m.role === 'user'))"
+                                        <button v-if="index === chatHistory.length - 1 && (msg.role === 'user' || (firstUserMessageIndex !== -1 && index > firstUserMessageIndex))"
                                             @click="regenerateMessage(index)"
                                             class="message-action-button"
                                             title="重新生成">
@@ -3632,29 +3639,6 @@
                                     </div>
                                 </div>
 
-                                <!-- 旧版历史数据一键平滑迁移 -->
-                                <div class="rounded-xl border border-teal-200 bg-teal-50/40 p-4 space-y-3">
-                                    <div class="text-xs font-bold text-teal-800">存量历史数据一键迁移</div>
-                                    <p class="text-[11px] text-gray-600 leading-relaxed">
-                                        从旧版纯前端 / 同步服务升级？可将旧版历史角色卡、聊天记录、预设与设置一键导入并绑定到当前账号（头像自动转为独立文件，API 密钥自动静态加密）。
-                                    </p>
-                                    <div class="flex flex-wrap gap-2">
-                                        <button v-if="serverAuth.legacyStatus.hasLegacyServerState" type="button" @click="importLegacyServerData"
-                                            :disabled="serverAuth.legacyStatus.busy"
-                                            class="px-3.5 py-2 rounded-xl text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white disabled:opacity-50">
-                                            {{ serverAuth.legacyStatus.busy ? '迁移中...' : `导入服务端旧版 state.json (${(serverAuth.legacyStatus.sizeBytes / 1048576).toFixed(1)}MB)` }}
-                                        </button>
-                                        <button type="button" @click="importLegacyBrowserData"
-                                            :disabled="serverAuth.legacyStatus.busy"
-                                            class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white border border-teal-300 text-teal-700 hover:bg-teal-50 disabled:opacity-50">
-                                            {{ serverAuth.legacyStatus.busy ? '导入中...' : '导入当前浏览器旧版 IndexedDB 数据' }}
-                                        </button>
-                                    </div>
-                                    <div v-if="serverAuth.legacyStatus.result" class="text-xs font-medium text-emerald-700">
-                                        {{ serverAuth.legacyStatus.result }}
-                                    </div>
-                                </div>
-
                                 <!-- 超级管理员后台 -->
                                 <div v-if="serverAuth.user.role === 'admin'" class="rounded-2xl border-2 border-indigo-200 bg-indigo-50/30 p-4 space-y-4">
                                     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -3746,63 +3730,6 @@
                                                 </div>
                                             </div>
                                         </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- 旧版纯前端跨设备同步（仅在无多租户服务端时回落显示） -->
-                            <div v-else class="pt-6 border-t border-gray-100">
-                                <div class="flex flex-wrap items-start justify-between gap-4 mb-4">
-                                    <div>
-                                        <h4 class="settings-section-heading !mb-0">
-                                            <svg class="w-4 h-4 mr-2 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                                    d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15">
-                                                </path>
-                                            </svg>
-                                            跨设备同步
-                                        </h4>
-                                        <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                            把本机的角色卡、聊天记录、预设、记忆等全部数据同步到服务器，供手机与电脑共享。
-                                        </p>
-                                    </div>
-                                    <div class="flex flex-wrap items-center gap-2">
-                                        <button type="button" @click="syncNow" :disabled="syncState.busy"
-                                            class="px-4 py-2.5 text-sm font-bold text-white bg-primary-600 rounded-xl shadow-sm hover:bg-primary-700 hover:shadow-md active:scale-95 transition-all disabled:opacity-40 disabled:shadow-none">
-                                            {{ syncState.busy ? '同步中...' : '立即同步' }}
-                                        </button>
-                                        <button type="button" @click="syncPull" :disabled="syncState.busy"
-                                            class="px-4 py-2.5 text-sm font-bold text-gray-600 bg-white border border-gray-200 rounded-xl shadow-sm hover:bg-gray-50 hover:shadow-md active:scale-95 transition-all disabled:opacity-40 disabled:shadow-none">
-                                            从服务器拉取
-                                        </button>
-                                        <button type="button" @click="syncPushForce" :disabled="syncState.busy"
-                                            class="px-4 py-2.5 text-sm font-bold text-amber-700 bg-white border border-amber-200 rounded-xl shadow-sm hover:bg-amber-50 hover:shadow-md active:scale-95 transition-all disabled:opacity-40 disabled:shadow-none">
-                                            以本机为准覆盖
-                                        </button>
-                                    </div>
-                                </div>
-
-                                <div class="space-y-3">
-                                    <div class="flex items-center justify-between gap-4 text-sm">
-                                        <span class="font-bold text-gray-600">同步服务</span>
-                                        <span class="font-semibold" :class="syncState.online ? 'text-green-600' : 'text-gray-400'">
-                                            {{ syncState.statusText }}
-                                        </span>
-                                    </div>
-                                    <div class="flex items-center justify-between gap-4 text-sm">
-                                        <span class="font-bold text-gray-600">本机设备 ID</span>
-                                        <span class="font-mono text-xs text-gray-500 truncate max-w-[60%]">{{ syncState.deviceId }}</span>
-                                    </div>
-                                    <div v-if="syncState.remoteUpdatedAt" class="flex items-center justify-between gap-4 text-sm">
-                                        <span class="font-bold text-gray-600">服务器版本时间</span>
-                                        <span class="text-gray-500">{{ new Date(syncState.remoteUpdatedAt).toLocaleString() }}</span>
-                                    </div>
-                                    <div v-if="syncState.message" class="rounded-xl border px-4 py-3 text-sm"
-                                        :class="syncState.messageType === 'error' ? 'border-red-100 bg-red-50 text-red-600' : (syncState.messageType === 'warning' ? 'border-amber-100 bg-amber-50 text-amber-700' : 'border-green-100 bg-green-50 text-green-700')">
-                                        {{ syncState.message }}
-                                    </div>
-                                    <div class="rounded-xl border border-gray-100 bg-gray-50/60 px-4 py-3 text-xs text-gray-500 leading-relaxed">
-                                        冲突按「最后写入者胜」处理：若服务器数据更新，本机推送会被拒绝，可先拉取或选择覆盖。拉取会覆盖本机全部数据并自动刷新页面。
                                     </div>
                                 </div>
                             </div>
@@ -4127,47 +4054,78 @@
                         </svg>
                     </button>
                 </settings-page-header>
-                <div id="regex-list" class="sortable-list">
-                    <div v-for="(script, index) in regexScripts" :key="getSortableItemKey(script)"
-                        class="sortable-list-item group" :class="{ 'is-off': script.enabled !== true }">
-                        <div class="sortable-item-main">
-                            <div class="sortable-list-handle" title="拖动排序">
-                                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                        d="M4 8h16M4 16h16"></path>
-                                </svg>
-                            </div>
-                            <div class="min-w-0">
-                                <div class="sortable-item-heading">
-                                    <h3 class="truncate">{{ script.name }}</h3>
-                                    <span class="meta-badge meta-badge--desktop"
-                                        :class="script.scope === 'global' ? 'meta-badge--global' : 'meta-badge--bound'">
-                                        {{ script.scope === 'global' ? '全局' : '绑定' }}
-                                    </span>
+                <!-- 正则分组筛选栏 -->
+                <div class="flex flex-wrap items-center gap-1.5 mb-3">
+                    <button type="button" @click="regexGroupFilter = 'all'"
+                        class="px-3 py-1 rounded-full text-xs font-semibold border transition-colors"
+                        :class="regexGroupFilter === 'all' ? 'bg-primary-600 text-white border-primary-600' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'">
+                        全部 ({{ regexGroupCounts.all }})
+                    </button>
+                    <button v-for="grp in REGEX_GROUPS" :key="grp.id" type="button"
+                        v-show="regexGroupCounts[grp.id] > 0"
+                        @click="regexGroupFilter = grp.id"
+                        class="px-3 py-1 rounded-full text-xs font-semibold border transition-colors"
+                        :class="regexGroupFilter === grp.id ? 'bg-primary-600 text-white border-primary-600' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'">
+                        {{ grp.label }} ({{ regexGroupCounts[grp.id] }})
+                    </button>
+                </div>
+                <div id="regex-list" class="space-y-3">
+                    <div v-for="section in groupedRegexSections" :key="section.id"
+                        class="rounded-2xl border border-gray-200/80 bg-white/60 overflow-hidden">
+                        <button type="button" @click="toggleRegexGroupCollapse(section.id)"
+                            class="w-full flex items-center justify-between px-4 py-2.5 text-left bg-gray-50/80 hover:bg-gray-100/80 transition-colors">
+                            <span class="flex items-center gap-2 text-xs font-bold text-gray-700">
+                                <span class="px-2 py-0.5 rounded-full border text-[11px]" :class="section.badgeClass">{{ section.label }}</span>
+                                <span class="text-gray-400 font-medium">{{ section.items.length }} 条</span>
+                            </span>
+                            <svg class="w-4 h-4 text-gray-400 transition-transform" :class="collapsedRegexGroups[section.id] ? '-rotate-90' : ''"
+                                fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+                            </svg>
+                        </button>
+                        <div v-show="!collapsedRegexGroups[section.id]" class="sortable-list p-2">
+                            <div v-for="{ script, index } in section.items" :key="getSortableItemKey(script)"
+                                class="sortable-list-item group" :class="{ 'is-off': script.enabled !== true }">
+                                <div class="sortable-item-main">
+                                    <div class="sortable-list-handle" title="拖动排序">
+                                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                d="M4 8h16M4 16h16"></path>
+                                        </svg>
+                                    </div>
+                                    <div class="min-w-0">
+                                        <div class="sortable-item-heading">
+                                            <h3 class="truncate">{{ script.name }}</h3>
+                                            <span class="meta-badge meta-badge--desktop"
+                                                :class="script.scope === 'global' ? 'meta-badge--global' : 'meta-badge--bound'">
+                                                {{ script.scope === 'global' ? '全局' : '绑定' }}
+                                            </span>
+                                        </div>
+                                    </div>
                                 </div>
-                            </div>
-                        </div>
-                        <div class="sortable-item-actions">
-                            <label class="relative inline-flex items-center cursor-pointer">
-                                <input type="checkbox" v-model="script.enabled" class="settings-toggle-input sr-only" :true-value="true"
-                                    :false-value="false">
-                                <div class="settings-toggle"></div>
-                            </label>
-                            <div class="sortable-item-buttons">
-                                <button @click="editRegex(index)"
-                                    class="item-action-button item-action-button--edit"
-                                    title="编辑">
-                                    <svg class="w-5 h-5" fill="none" stroke="currentColor"><use href="#icon-edit"></use></svg>
-                                </button>
-                                <button @click="deleteRegex(index)"
-                                    class="item-action-button item-action-button--delete"
-                                    title="删除">
-                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                            d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16">
-                                        </path>
-                                    </svg>
-                                </button>
+                                <div class="sortable-item-actions">
+                                    <label class="relative inline-flex items-center cursor-pointer">
+                                        <input type="checkbox" v-model="script.enabled" class="settings-toggle-input sr-only" :true-value="true"
+                                            :false-value="false">
+                                        <div class="settings-toggle"></div>
+                                    </label>
+                                    <div class="sortable-item-buttons">
+                                        <button @click="editRegex(index)"
+                                            class="item-action-button item-action-button--edit"
+                                            title="编辑">
+                                            <svg class="w-5 h-5" fill="none" stroke="currentColor"><use href="#icon-edit"></use></svg>
+                                        </button>
+                                        <button @click="deleteRegex(index)"
+                                            class="item-action-button item-action-button--delete"
+                                            title="删除">
+                                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                    d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16">
+                                                </path>
+                                            </svg>
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -4961,19 +4919,17 @@
 
     </div>
 
-    <script>
-        document.write('<script src="assets/js/built-in-content.js?v=' + new Date().getTime() + '"><\/script>');
-        document.write('<script src="assets/js/core-utils.js?v=' + new Date().getTime() + '"><\/script>');
-        document.write('<script src="assets/js/api-utils.js?v=' + new Date().getTime() + '"><\/script>');
-        document.write('<script src="assets/js/acp-provider.js?v=' + new Date().getTime() + '"><\/script>');
-        document.write('<script src="assets/js/server-client.js?v=' + new Date().getTime() + '"><\/script>');
-        document.write('<script src="assets/js/data-services.js?v=' + new Date().getTime() + '"><\/script>');
-        document.write('<script src="assets/js/runtime-services.js?v=' + new Date().getTime() + '"><\/script>');
-        document.write('<script src="assets/js/tts-services.js?v=' + new Date().getTime() + '"><\/script>');
-        document.write('<script src="assets/js/sync-client.js?v=' + new Date().getTime() + '"><\/script>');
-        document.write('<script src="assets/js/ui-components.js?v=' + new Date().getTime() + '"><\/script>');
-        document.write('<script src="assets/js/app.js?v=' + new Date().getTime() + '"><\/script>');
-    </script>
+    <script type="module" src="assets/js/modules/index.js"></script>
+    <script defer src="assets/js/built-in-content.js"></script>
+    <script defer src="assets/js/core-utils.js"></script>
+    <script defer src="assets/js/api-utils.js"></script>
+    <script defer src="assets/js/acp-provider.js"></script>
+    <script defer src="assets/js/server-client.js"></script>
+    <script defer src="assets/js/data-services.js"></script>
+    <script defer src="assets/js/runtime-services.js"></script>
+    <script defer src="assets/js/tts-services.js"></script>
+    <script defer src="assets/js/ui-components.js"></script>
+    <script defer src="assets/js/app.js"></script>
 </body>
 
 </html>

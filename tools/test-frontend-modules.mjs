@@ -1,0 +1,100 @@
+// 前端拆分 ES Modules 与优化逻辑回归测试。
+import assert from 'node:assert/strict';
+import {
+    createLruCache,
+    createRafCoalescer,
+    debounce,
+    stripHeavyMarkupForMemory
+} from '../assets/js/modules/perf-helpers.js';
+import {
+    REGEX_GROUPS,
+    getRegexScriptGroupId,
+    groupRegexScripts,
+    countRegexGroups
+} from '../assets/js/modules/regex-groups.js';
+
+let passed = 0;
+let failed = 0;
+const test = (name, fn) => {
+    try {
+        fn();
+        console.log(`  ✓ ${name}`);
+        passed += 1;
+    } catch (error) {
+        console.error(`  ✗ ${name}\n    ${error.stack || error.message}`);
+        failed += 1;
+    }
+};
+
+console.log('\n[1] perf-helpers ES Module');
+test('createLruCache 正确淘汰最久未用项并刷新命中顺序', () => {
+    const cache = createLruCache(16);
+    for (let i = 0; i < 16; i += 1) cache.set(`k${i}`, i);
+    assert.equal(cache.get('k0'), 0); // 刷新 k0 为最新
+    cache.set('k16', 16); // 应淘汰 k1 而非 k0
+    assert.equal(cache.has('k0'), true);
+    assert.equal(cache.has('k1'), false);
+    assert.equal(cache.size, 16);
+});
+
+test('createRafCoalescer 在无 rAF 环境下同步执行且可取消', () => {
+    let count = 0;
+    const c = createRafCoalescer(() => { count += 1; });
+    c.schedule();
+    c.flush();
+    assert.equal(count, 2);
+});
+
+test('stripHeavyMarkupForMemory 剥离大体积 HTML/CSS/SVG/生图与语音标记', () => {
+    const raw = [
+        '主角走进了房间。',
+        '```html\n<div class="panel"><style>.a{color:red}</style><script>alert(1)</script></div>\n```',
+        '<style>.x{display:none}</style><svg><path d="M0 0"/></svg>',
+        'image###1girl, sunset, masterwork###',
+        '[[voice:女主|温柔|你好呀]]',
+        '“晚安。”'
+    ].join('\n');
+    const clean = stripHeavyMarkupForMemory(raw);
+    assert.ok(clean.includes('主角走进了房间。'));
+    assert.ok(clean.includes('“晚安。”'));
+    assert.ok(!clean.includes('<style>'));
+    assert.ok(!clean.includes('<svg>'));
+    assert.ok(!clean.includes('image###'));
+    assert.ok(!clean.includes('[[voice:'));
+});
+
+test('debounce 支持 cancel 取消未触发调用', () => {
+    let called = 0;
+    const fn = debounce(() => { called += 1; }, 50);
+    fn();
+    fn.cancel();
+    assert.equal(called, 0);
+});
+
+console.log('\n[2] regex-groups ES Module');
+test('按 TTS / 换图生图 / 角色卡 / 预设 / 其他准确分组并统计', () => {
+    const scripts = [
+        { name: '自动语音-对话块', scope: 'global', regex: '\\[\\[voice:.*\\]\\]' },
+        { name: 'NAI画图正则', scope: 'global', regex: 'image###(.+?)###' },
+        { name: '角色专属立绘', scope: 'character', regex: 'foo' },
+        { name: 'Eclipse 思考隐藏', scope: 'global', category: 'preset', regex: '<cot>' },
+        { name: '自定义全局清理', scope: 'global', regex: 'bar' }
+    ];
+    assert.equal(REGEX_GROUPS.length, 5);
+    assert.equal(getRegexScriptGroupId(scripts[0]), 'tts');
+    assert.equal(getRegexScriptGroupId(scripts[1]), 'image');
+    assert.equal(getRegexScriptGroupId(scripts[2]), 'character');
+    assert.equal(getRegexScriptGroupId(scripts[3]), 'preset');
+    assert.equal(getRegexScriptGroupId(scripts[4]), 'other');
+
+    const counts = countRegexGroups(scripts);
+    assert.deepEqual(counts, { all: 5, tts: 1, image: 1, character: 1, preset: 1, other: 1 });
+
+    const onlyTts = groupRegexScripts(scripts, 'tts');
+    assert.equal(onlyTts.length, 1);
+    assert.equal(onlyTts[0].id, 'tts');
+    assert.equal(onlyTts[0].items[0].index, 0);
+});
+
+console.log(`\n结果: ${failed ? '失败' : '通过'} — ${passed}/${passed + failed} 项断言`);
+process.exit(failed ? 1 : 0);

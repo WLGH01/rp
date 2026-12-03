@@ -1,7 +1,9 @@
 // RP-Hub interface components: selectors, layout and reusable views.
 
 // --- Custom select ---
+// 若已由 ES Module (assets/js/modules/ui/custom-select.js) 注册，则直接复用，保留独立子页回落兼容。
 (function () {
+    if (window.RPHubCustomSelect) return;
     const { ref, computed, nextTick, watch, onBeforeUnmount } = Vue;
 
     const toOption = (option, index) => {

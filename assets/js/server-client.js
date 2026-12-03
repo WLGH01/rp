@@ -156,10 +156,62 @@
     const adminCreateInvite = (payload) => apiRequest('/v1/admin/invites', { method: 'POST', body: payload });
     const adminDeleteInvite = (code) => apiRequest(`/v1/admin/invites/${encodeURIComponent(code)}`, { method: 'DELETE' });
 
-    // --- 迁移接口 ---
-    const getLegacyMigrationStatus = () => apiRequest('/v1/migration/legacy-status');
-    const importLegacyServerState = () => apiRequest('/v1/migration/import-server-state', { method: 'POST', body: {}, timeoutMs: 120_000 });
-    const importLegacyClientPayload = (payload) => apiRequest('/v1/migration/import-client-payload', { method: 'POST', body: { payload }, timeoutMs: 120_000 });
+    // --- 媒体归档（图片去重存盘到当前账号目录）---
+    const fetchAsDataUrl = async (url) => {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const blob = await response.blob();
+        return await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+        });
+    };
+
+    const archiveImage = async ({ url, data, character, prompt, model, size, source, jobId } = {}) => {
+        try {
+            let payloadData = data;
+            if (!payloadData && url) payloadData = await fetchAsDataUrl(url);
+            if (!payloadData) return { ok: false, skipped: true, error: '没有图片数据' };
+            const body = { data: payloadData, character, prompt, model, size, source, jobId };
+            try {
+                const result = await apiRequest('/v1/files/images', { method: 'POST', body, timeoutMs: 60_000 });
+                return {
+                    ok: true,
+                    deduplicated: !!result?.deduplicated,
+                    id: result?.id,
+                    hash: result?.sha256,
+                    url: result?.url || result?.apiUrl || '',
+                    apiUrl: result?.apiUrl || result?.url || ''
+                };
+            } catch {
+                await new Promise(resolve => setTimeout(resolve, 1200));
+                const result = await apiRequest('/v1/files/images', { method: 'POST', body, timeoutMs: 60_000 });
+                return {
+                    ok: true,
+                    deduplicated: !!result?.deduplicated,
+                    id: result?.id,
+                    hash: result?.sha256,
+                    retried: true,
+                    url: result?.url || result?.apiUrl || '',
+                    apiUrl: result?.apiUrl || result?.url || ''
+                };
+            }
+        } catch (error) {
+            console.warn('生图归档失败（已忽略）:', error.message);
+            return { ok: false, error: error.message };
+        }
+    };
+
+    const imageStats = async () => {
+        try {
+            const res = await apiRequest('/v1/files/stats', { timeoutMs: 10_000 });
+            return { ok: true, ...res };
+        } catch (error) {
+            return { ok: false, error: error.message };
+        }
+    };
 
     const clearSettingsSecret = async (secretKey) => {
         const res = await apiRequest('/v1/settings', {
@@ -294,6 +346,11 @@
                 const res = await apiRequest(`/v1/scoped/${encodeURIComponent(name)}/${encodeURIComponent(id)}`);
                 return res.data ?? undefined;
             },
+            getChatMessagesPage: async (scopeId, { limit = 60, beforeSeq = null } = {}) => {
+                const qs = new URLSearchParams({ limit: String(limit) });
+                if (beforeSeq !== null && beforeSeq !== undefined) qs.set('beforeSeq', String(beforeSeq));
+                return apiRequest(`/v1/scoped/chat/${encodeURIComponent(scopeId)}?${qs.toString()}`);
+            },
             setScopedStoredValue: async (name, id, value) => {
                 invalidateCharacterSession(id);
                 return apiRequest(`/v1/scoped/${encodeURIComponent(name)}/${encodeURIComponent(id)}`, {
@@ -363,9 +420,8 @@
         adminUpdateSystem,
         adminCreateInvite,
         adminDeleteInvite,
-        getLegacyMigrationStatus,
-        importLegacyServerState,
-        importLegacyClientPayload,
+        archiveImage,
+        imageStats,
         clearSettingsSecret,
         getSecretStatus,
         isProviderKeyConfiguredOnServer,
