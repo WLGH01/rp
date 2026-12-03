@@ -3075,12 +3075,9 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
     line-height: 1.4;
 }
 
-/* --- Performance containment for long chat lists & management grids --- */
-.scroll-reveal-container {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 180px;
-}
-
+/* --- Performance containment for management grids --- */
+/* 注意：不要对 .scroll-reveal-container 启用 content-visibility: auto，
+   因为它会隐式启用 contain: paint，直接裁切掉挂在气泡下方 (-mb-9/-mb-10) 的 .message-action-bar 操作栏。 */
 .sortable-list-item {
     contain: layout style;
 }
