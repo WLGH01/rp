@@ -137,6 +137,7 @@ const parseConfiguredArgs = (customArgs) => {
 export class AcpRuntimeBridge {
     constructor(options = {}) {
         this.binary = options.binary || resolveDefaultBinary();
+        this.customArgsProvided = Array.isArray(options.args) || Boolean(String(process.env.ACP_ARGS_JSON || '').trim());
         this.args = parseConfiguredArgs(options.args);
         this.loginArgs = Array.isArray(options.loginArgs)
             ? options.loginArgs.map(String)
@@ -146,6 +147,7 @@ export class AcpRuntimeBridge {
         this.dataDir = options.dataDir || process.env.DATA_DIR || os.tmpdir();
         this.homeDir = options.homeDir ? path.resolve(options.homeDir) : '';
         this.workspaceDir = options.workspaceDir || path.join(this.dataDir, 'acp-workspace');
+        this.logFilePath = this.customArgsProvided ? '' : path.join(this.workspaceDir, 'acp-runtime.log');
         this.probeCooldownMs = Math.max(0, Number(options.probeCooldownMs ?? 60_000));
         this.log = typeof options.log === 'function' ? options.log : (...args) => console.log(new Date().toISOString(), ...args);
         this.enableUsageCli = options.enableUsageCli ?? !process.env.ACP_ARGS_JSON;
@@ -236,8 +238,14 @@ export class AcpRuntimeBridge {
             this._cleanupProcessState(new Error('重新初始化 ACP Runtime'));
 
             let child;
+            const spawnArgs = this.logFilePath && !this.args.includes('--log-file')
+                ? [...this.args, '--log-file', this.logFilePath]
+                : this.args;
+            if (this.logFilePath) {
+                try { await fs.writeFile(this.logFilePath, '', 'utf8'); } catch { }
+            }
             try {
-                child = spawn(this.binary, this.args, {
+                child = spawn(this.binary, spawnArgs, {
                     cwd: this.workspaceDir,
                     env: this._buildChildEnv(),
                     stdio: ['pipe', 'pipe', 'pipe'],
@@ -1118,7 +1126,12 @@ export class AcpRuntimeBridge {
             let timedOut = false;
             let idleTimer = null;
             let cancelGraceTimer = null;
+            let logWatchTimer = null;
             let forceSettlePrompt = null;
+            let logStartOffset = 0;
+            if (this.logFilePath) {
+                try { logStartOffset = fsSync.statSync(this.logFilePath).size; } catch { logStartOffset = 0; }
+            }
             const idleLimit = Math.max(5000, Number(timeoutMs) || DEFAULT_CHAT_IDLE_TIMEOUT_MS);
 
             const sendCancel = () => {
@@ -1189,6 +1202,38 @@ export class AcpRuntimeBridge {
             this.activeTurnsBySession.set(sessionId, turnRecord);
             this.activeTurnsById.set(turnId, turnRecord);
             touchIdleTimer();
+
+            // 监控官方 agy 日志：一旦上游连续 2 次返回假 429 或明确触发内容安全拦截，
+            // 立即快速失败并取消重试，避免 agy 在后台无声重试 5 轮卡死 130+ 秒。
+            if (this.logFilePath) {
+                logWatchTimer = setInterval(() => {
+                    if (softErrorText || cancelSent || fullText) return;
+                    try {
+                        const stat = fsSync.statSync(this.logFilePath);
+                        if (stat.size <= logStartOffset) return;
+                        const readLen = Math.min(stat.size - logStartOffset, 32768);
+                        const fd = fsSync.openSync(this.logFilePath, 'r');
+                        const buf = Buffer.alloc(readLen);
+                        try {
+                            fsSync.readSync(fd, buf, 0, readLen, stat.size - readLen);
+                        } finally {
+                            fsSync.closeSync(fd);
+                        }
+                        const delta = buf.toString('utf8');
+                        if (/blocked by content safety filters/i.test(delta)) {
+                            softErrorText = '⚠ A response attempt was blocked by content safety filters';
+                            this.log('[ACP upstream] 检测到上游内容安全过滤拦截，立即结束等待');
+                            sendCancel();
+                        } else if (/attempt [2-9]\d* failed[^\n]*(?:ResourceExhausted|HTTP 429|RESOURCE_EXHAUSTED)/i.test(delta)) {
+                            softErrorText = '⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).';
+                            this.log('[ACP upstream] 检测到上游连续 429 重试循环，快速中止避免 130s 卡死');
+                            sendCancel();
+                        }
+                    } catch {
+                        // 日志读取异常不影响主流程
+                    }
+                }, 1500);
+            }
 
             try {
                 // 不给 _sendRequest 设总时长硬超时，由 idleTimer 按「无响应间隔」控制超时，
@@ -1266,6 +1311,7 @@ export class AcpRuntimeBridge {
             } finally {
                 clearTimeout(idleTimer);
                 clearTimeout(cancelGraceTimer);
+                clearInterval(logWatchTimer);
                 forceSettlePrompt = null;
                 signal?.removeEventListener('abort', onAbort);
                 this.activeTurnsBySession.delete(sessionId);

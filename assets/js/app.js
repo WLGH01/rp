@@ -805,6 +805,8 @@ const app = createApp({
             presetSets: [],
             // 当前生效的预设集 id。
             activePresetSetId: CHAT_PRESETS.DEFAULT_PRESET_SET_ID,
+            // 已自动注入过内置的 Gemini 4 专属预设（避免用户主动删除后被复活）。
+            seededGemini4Preset: false,
             // 采样参数（temperature / top_p / 惩罚项 / max_tokens）由当前预设集载入到下面这几个
             // settings 字段里 —— 请求组装读的就是它们，因此不另开一份镜像，免得两处对不上。
             // 未导入酒馆预设时 topP 等为 null（不下发，请求体与改造前逐字段一致）。
@@ -13426,6 +13428,18 @@ let removedProviderConfigCleared = false;
             // 默认预设的采样参数固定为本站基线：温度 1.0，其余不下发。
             // （历史上「每次启动强制 temperature = 1.0」的行为就落在这里。）
             builtinSet.params = CHAT_PRESETS.normalizePresetParams({ temperature: DEFAULT_PRESET_TEMPERATURE });
+            // 首次升级自动补充「Gemini 4 专属预设」（用户可自由编辑/删除，删后不再复活）。
+            const gemini4Template = window.RPHubBuiltinPresets?.gemini4PresetSet;
+            if (gemini4Template && !settings.seededGemini4Preset
+                && !normalizedPresetSets.some(item => item.id === gemini4Template.id)
+                && normalizedPresetSets.length < CHAT_PRESETS.PRESET_SET_LIMIT) {
+                normalizedPresetSets.splice(1, 0, CHAT_PRESETS.normalizePresetSet({
+                    ...gemini4Template,
+                    prompts: gemini4Template.prompts.map(p => ({ ...p })),
+                    params: { ...gemini4Template.params }
+                }, 1));
+                settings.seededGemini4Preset = true;
+            }
             presetSets.value = normalizedPresetSets;
             // 关键：让 settings.presetSets 与 presetSets.value 指向同一个数组。
             // settings 才是落盘/同步的真相（深 watcher + 防抖），若两者各持一份副本，

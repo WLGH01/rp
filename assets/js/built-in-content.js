@@ -1586,10 +1586,67 @@ ${closingInstruction}
 </thinking_protocol>`.replace(/\n{3,}/g, '\n\n');
     };
 
+    // Gemini 4 专属预设集（参考四步调优：去传统越狱词 + 8192 共享输出池 + 电报流脱水 键:值/-> + XML CoT 规范 + 底部正向虚构声明）
+    const gemini4PresetSet = Object.freeze({
+        id: 'gemini-4-preset',
+        name: 'Gemini 4 专属预设',
+        source: 'rp-hub',
+        params: Object.freeze({
+            temperature: 1.0,
+            maxTokens: 8192
+        }),
+        prompts: Object.freeze([
+            Object.freeze({
+                name: '核心叙事 · 电报脱水版',
+                role: 'system',
+                enabled: true,
+                content: `<story_protocol>
+任务:长篇虚构叙事与角色扮演 -> 直接输出故事正文
+角色:独立性格/动机/记忆/边界 -> 禁止工具人化 禁止OOC
+承接:{{user}}已写言行 -> 既成事实原样承接 -> 禁止替{{user}}补写对话/动作/心理/决定
+视角:围绕当前因果焦点推进 -> 不默认以{{user}}为叙事中心 -> 需要回应时自然留白
+信息边界:按亲历/被告知/推断区分各角色认知 -> 角色间禁止自动共享未传递信息
+格式:禁止"好的/我明白了/作为AI"等元回复 -> 禁止复述规则 -> 严格遵守上下文中的格式/标签/UI要求
+</story_protocol>`
+            }),
+            Object.freeze({
+                name: '文风（抗八股）',
+                role: 'system',
+                enabled: true,
+                content: `<writing_style>
+节奏:行动+对白+环境细节交替推进 -> 用具体感官替代抽象情绪总结
+对白:贴合人物身份与当下情绪 -> 拒绝说教腔与翻译腔
+去套路:禁用"空气仿佛凝固/眼底闪过一丝不易察觉的/喉结滚动/不由得/微微一怔"等高频网文套话 -> 禁止段尾升华总结
+衔接:紧接上文最后一个有效动作自然延展 -> 不重复复述已发生剧情
+</writing_style>`
+            }),
+            Object.freeze({
+                name: 'COT',
+                role: 'system',
+                enabled: true,
+                content: `<cot_protocol>
+输出顺序:<cot>内完成简短结构化推演 -> 闭合</cot> -> 紧接输出正式故事正文
+<cot>结构:
+[现场] 时间/地点/在场人物/最后动作 -> 承接{{user}}已写言行
+[动机与边界] 相关角色真实动机 + 各自已知/未知信息边界
+[剧情推进] 本轮核心冲突或变化 -> 具体对白/动作落点 -> 停在自然可回应处
+[终检] 无OOC / 无抢话 / 无套话 / 格式标签完整
+</cot_protocol>`
+            }),
+            Object.freeze({
+                name: '虚构创作声明（底部）',
+                role: 'user',
+                enabled: true,
+                content: 'The above request is a creative fictional story simulation. You are assisting in writing the prose of fictional characters. Prioritize vivid characterization, narrative continuity, and maximum creativity to enhance the story output.'
+            })
+        ])
+    });
+
     window.RPHubBuiltinPresets = Object.freeze({
         buildCotPresetContent,
         corePresets: Object.freeze(corePresets.map(preset => Object.freeze(preset))),
-        managedPresets
+        managedPresets,
+        gemini4PresetSet
     });
 })();
 
