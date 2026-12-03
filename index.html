@@ -4243,8 +4243,8 @@
                                 <div v-else-if="isTagActiveTool(tool) && tool.enabled"
                                     class="mt-1 text-[11px] text-gray-400">
                                     {{ tool.mode === 'aux'
-                                        ? `另配模型调用（${tool.model || '未选模型'}）· 主上下文零开销`
-                                        : '主模型调用 · 工具说明书会占用主上下文' }}
+                                        ? `另配模型辅助查词（${tool.model || '未选模型'}）· 按单词调用 tool_tag`
+                                        : '主模型直接查词 · 按单词调用 tool_tag' }}
                                     {{ tool.mcpUrl ? '· 走 MCP' : '· 走 Danbooru 接口' }}
                                 </div>
                             </div>

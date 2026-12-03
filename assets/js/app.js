@@ -6667,14 +6667,10 @@ let removedProviderConfigCleared = false;
                 [...task.cards].forEach(card => renderGeneratedImageJob(card, task, job));
             };
             task.promise = (async () => {
-                // 出图前可选的 tag 规范化（工具面板「生图 Tag 查询」的「另配模型」模式）：
-                // 只改**发给出图后端**的提示词，不改消息里那一行 tag ——
-                // 历史图缓存仍以 AI 原本写的 tag 为 key，因此开关它不会让历史图失效。
+                // 生图 Tag 查询（无论主模型模式还是另配模型模式）均在正文生成前通过 tool_tag 按单词查询完成，
+                // 出图阶段不再拦截整行 tag 跑慢速规范化，直接发往出图后端。
                 const rawTag = request.searchParams.get('tag') || '';
-                if (getAuxTagLookupTool()) {
-                    publish({ status: 'queued', message: '正在检索并规范化生图 Tag...' });
-                }
-                const backendTag = await resolveBackendImageTag(rawTag, { message: sourceMessage });
+                const backendTag = rawTag;
                 // NovelAI 官方 API：Bearer 提交，一次拿到 ZIP，没有任务队列。
                 // 但官方账号侧并发是 1，所以这里必须过一遍本地队列（同账号一张一张跑）。
                 if (isNaiOfficialProvider.value) {
@@ -9665,12 +9661,11 @@ let removedProviderConfigCleared = false;
             }
         };
 
-        // 只有「主模型自己调用」的工具才会进请求；aux 模式由站内另外调用（见 isAuxTagLookupTool）。
+        // 所有已启用的主动工具都注册给模型调用（生图 Tag 查询的主模型模式与另配模型模式均按单词调用 tool_tag）。
         const getEnabledActiveTools = () => normalizeActiveTools()
-            .filter(tool => tool.enabled !== false && tool.callName)
-            .filter(tool => !isAuxTagLookupTool(tool));
+            .filter(tool => tool.enabled !== false && tool.callName);
 
-        // 出图前要用的「规范器」工具（另配模型模式）。没启用/选的是主模型模式就返回 null。
+        // 判断生图 Tag 查询工具是否启用了「另配模型辅助查词」模式。
         const getAuxTagLookupTool = () => normalizeActiveTools()
             .find(tool => tool.enabled !== false && isAuxTagLookupTool(tool)) || null;
 
@@ -11677,31 +11672,101 @@ let removedProviderConfigCleared = false;
             return items;
         };
 
+        // 另配模型单词翻译缓存：把单个中文/模糊概念快速映射成 1~2 个英文 Danbooru 搜索词（毫秒级，不带大词典）。
+        const auxTagWordTranslateCache = new Map();
+        const translateSingleTagQueryWithAuxModel = async (query, tool, signal) => {
+            if (!isAuxTagLookupTool(tool)) return '';
+            const model = String(tool?.model || '').trim();
+            if (!model) return '';
+            const target = resolveProviderRequestTarget(model, tool.modelProviderId);
+            if (!isProviderTargetReady(target)) return '';
+            const cacheKey = `${tool.modelProviderId || ''}\u0000${model}\u0000${String(query || '').trim().toLowerCase()}`;
+            if (auxTagWordTranslateCache.has(cacheKey)) return auxTagWordTranslateCache.get(cacheKey);
+            try {
+                const result = await requestTrackedChatCompletion({
+                    providerId: tool.modelProviderId,
+                    model,
+                    temperature: 0,
+                    stream: false,
+                    ...(target.kind === 'acp' ? { reasoningEffort: 'minimal', resetSession: true } : { reasoningEffort: 'minimal' }),
+                    messages: [
+                        {
+                            role: 'system',
+                            content: '你是 Danbooru 单词标签查询助手。把用户输入的单个画面概念（中文或模糊短语）转换为 1 个最准确的英文 Danbooru tag（空格写法，全小写）。只输出该英文 tag 本身，不要解释、不要标点、不要引号、不要换行。'
+                        },
+                        { role: 'user', content: String(query || '').trim() }
+                    ],
+                    signal
+                }, 'tag_lookup');
+                const cleaned = parseCot(String(result?.content || '')).main
+                    .replace(/^```(?:text|markdown)?\s*/i, '')
+                    .replace(/\s*```$/, '')
+                    .split(/[\n,，;；]/)[0]
+                    .replace(/^["'`]+|["'`]+$/g, '')
+                    .trim();
+                if (cleaned && cleaned.length <= 60 && !/[\u4e00-\u9fff]/.test(cleaned)) {
+                    if (auxTagWordTranslateCache.size >= 300) {
+                        auxTagWordTranslateCache.delete(auxTagWordTranslateCache.keys().next().value);
+                    }
+                    auxTagWordTranslateCache.set(cacheKey, cleaned);
+                    return cleaned;
+                }
+            } catch (error) {
+                if (error?.name === 'AbortError') throw error;
+                console.warn('另配模型单词转换失败，回落直接查词库：', error?.message || error);
+            }
+            return '';
+        };
+
         const searchImageTagsForTool = async (query, tool, signal) => {
-            const clean = normalizeTagLookupQuery(query);
-            if (!clean) return [];
+            const rawClean = normalizeTagLookupQuery(query);
+            if (!rawClean) return [];
+            let searchQuery = rawClean;
+            let auxTranslated = '';
+            // 另配模型模式：查单个词遇到中文时，先用另配小模型把这一个词转为标准英文 Danbooru 词再查词库。
+            if (isAuxTagLookupTool(tool) && /[\u4e00-\u9fff]/.test(rawClean)) {
+                auxTranslated = await translateSingleTagQueryWithAuxModel(rawClean, tool, signal);
+                if (auxTranslated) searchQuery = normalizeTagLookupQuery(auxTranslated) || rawClean;
+            }
             const limit = getTagLookupLimit(tool);
             const mcpUrl = String(tool?.mcpUrl || '').trim();
             const mcpTool = String(tool?.mcpTool || '').trim();
-            let results;
-            try {
-                results = mcpUrl
-                    ? await callTagLookupMcp(mcpUrl, mcpTool, clean, limit, signal)
-                    : await fetchDanbooruTagsForTool(clean, limit, signal);
-            } catch (directError) {
-                if (directError?.name === 'AbortError') throw directError;
-                // 直连失败（CORS / Cloudflare / MCP 无 session）→ 走同源代理。
+            const runLookup = async (q) => {
                 try {
-                    results = await callTagLookupViaServer({ mcpUrl, mcpTool, query: clean, limit }, signal);
-                } catch (proxyError) {
-                    if (proxyError?.name === 'AbortError') throw proxyError;
-                    throw new Error(`${directError?.message || directError}；本站代理也不可用：${proxyError?.message || proxyError}`);
+                    return mcpUrl
+                        ? await callTagLookupMcp(mcpUrl, mcpTool, q, limit, signal)
+                        : await fetchDanbooruTagsForTool(q, limit, signal);
+                } catch (directError) {
+                    if (directError?.name === 'AbortError') throw directError;
+                    // 直连失败（CORS / Cloudflare / MCP 无 session）→ 走同源代理。
+                    let proxied;
+                    try {
+                        proxied = await callTagLookupViaServer({ mcpUrl, mcpTool, query: q, limit }, signal);
+                    } catch (proxyError) {
+                        if (proxyError?.name === 'AbortError') throw proxyError;
+                        throw new Error(`${directError?.message || directError}；本站代理也不可用：${proxyError?.message || proxyError}`);
+                    }
+                    if (proxied === null) throw directError;
+                    console.info('[生图 Tag 查询] 浏览器直连失败，已改走本站代理：', directError?.message || directError);
+                    return proxied;
                 }
-                if (results === null) throw directError;
-                console.info('[生图 Tag 查询] 浏览器直连失败，已改走本站代理：', directError?.message || directError);
+            };
+            let results = await runLookup(searchQuery);
+            // 另配模型模式：若英文模糊词直查无结果，尝试用另配小模型纠正这一个词后再查一次
+            if (!results.length && isAuxTagLookupTool(tool) && !auxTranslated) {
+                auxTranslated = await translateSingleTagQueryWithAuxModel(rawClean, tool, signal);
+                const refined = normalizeTagLookupQuery(auxTranslated);
+                if (refined && refined !== searchQuery) {
+                    searchQuery = refined;
+                    results = await runLookup(searchQuery);
+                }
             }
-            results.tagLookupQuery = clean;
-            if (/[\u4e00-\u9fff]/.test(clean)) results.tagLookupHint = ACTIVE_TOOL_TAG_HINT;
+            if (!results.length && auxTranslated) {
+                results = [{ tag: auxTranslated.replace(/_/g, ' '), category: 'aux_suggested', post_count: 0 }];
+                results.tagLookupSource = 'aux_model';
+            }
+            results.tagLookupQuery = searchQuery;
+            if (/[\u4e00-\u9fff]/.test(searchQuery)) results.tagLookupHint = ACTIVE_TOOL_TAG_HINT;
             return results;
         };
 
@@ -11752,113 +11817,8 @@ let removedProviderConfigCleared = false;
         const IMAGE_TAG_NORMALIZE_CACHE_MAX = 300;
 
         // 返回「真正发给出图后端」的 tag：
-        //   未开启 aux 模式 / 没选模型 / 调用失败 → 原样返回，绝不挡住出图。
-        // 注意：缓存 key 仍用 AI 自己写的 tag（见 cacheCompletedImageJob），历史图不受影响。
-        const resolveBackendImageTag = async (rawTag, { signal, message = null } = {}) => {
-            const tag = String(rawTag || '').trim();
-            const tool = getAuxTagLookupTool();
-            if (!tag || !tool) return tag;
-            const model = String(tool.model || '').trim();
-            if (!model) return tag;
-            const promptModel = isNaiOfficialProvider.value
-                ? String(settings.naiOfficialModel || '')
-                : (isSdProvider.value || isComfyProvider.value)
-                    ? String(settings.sdUiPreset || settings.sdModel || '')
-                    : String(settings.imageModel || '');
-            const systemPrompt = BUILTIN_PROMPTS.buildImageTagNormalizePrompt({
-                model: promptModel,
-                provider: settings.imageProvider
-            });
-            if (!systemPrompt) return tag;
-            const target = resolveProviderRequestTarget(model, tool.modelProviderId);
-            if (!isProviderTargetReady(target)) {
-                console.warn('生图 tag 规范化跳过：所选模型的 API 地址或密钥未就绪');
-                return tag;
-            }
-            const attachAuxToolCall = (initialStatus = 'running', initialResult = '') => {
-                if (!message || typeof message !== 'object') return null;
-                if (!Array.isArray(message.toolCalls)) message.toolCalls = [];
-                const record = {
-                    id: `aux-tag-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
-                    type: ACTIVE_TOOL_TAG_TYPE,
-                    toolType: ACTIVE_TOOL_TAG_TYPE,
-                    mode: 'aux',
-                    callName: tool.callName || 'tool_tag',
-                    baseCallName: normalizeActiveToolBaseCallName(tool.callName || 'tool_tag'),
-                    name: tool.name || '生图 Tag 查询',
-                    query: tag,
-                    reason: `另配模型（${model}）${tool.mcpUrl ? '· MCP' : '· Danbooru'} 规范化生图 Tag`,
-                    status: initialStatus,
-                    resultText: initialResult,
-                    error: ''
-                };
-                message.toolCalls.push(record);
-                return record;
-            };
-            // Tag 工具的「另配模型」也可以来自任意地址：地址随模型一起记在工具上。
-            const cacheKey = `${settings.imageProvider || ''}\u0000${promptModel}\u0000${tool.modelProviderId || ''}\u0000${model}\u0000${normalizeImageTagKey(tag)}`;
-            if (imageTagNormalizeCache.has(cacheKey)) {
-                const cachedTag = imageTagNormalizeCache.get(cacheKey);
-                attachAuxToolCall('done', `命中本会话缓存：\n原 Tag：${tag}\n规范化：${cachedTag}`);
-                return cachedTag;
-            }
-            const toolCallRecord = attachAuxToolCall('running', '');
-            try {
-                const lookups = await lookupCandidateTags(tag, tool, signal);
-                const result = await requestTrackedChatCompletion({
-                    providerId: tool.modelProviderId,
-                    model,
-                    temperature: 0,
-                    stream: false,
-                    messages: [
-                        { role: 'system', content: systemPrompt },
-                        { role: 'user', content: JSON.stringify({ tag, lookups }) }
-                    ],
-                    signal
-                }, 'tag_lookup');
-                const cleanedTagReply = parseCot(String(result?.content || '')).main
-                    .replace(/^```(?:text|markdown)?\s*/i, '')
-                    .replace(/\s*```$/, '');
-                const firstLine = cleanedTagReply
-                    .split('\n')
-                    .map(line => line.trim())
-                    .filter(Boolean)[0] || '';
-                // 只接受一行纯文本；拒绝 JSON 对象/数组或 XML/HTML 包装标签，但允许 NAI `{tag}` 与 SD `<lora:...>` 语法。
-                const looksLikeMarkupOrJson = /^\s*[{[]/.test(firstLine)
-                    || /<\/?(?:tag_normalizer|prompt|output|result|response|div|p|span|code|pre|html|body)\b[^>]*>/i.test(firstLine);
-                const usable = Boolean(firstLine)
-                    && !looksLikeMarkupOrJson
-                    && firstLine.length >= Math.min(24, Math.ceil(tag.length / 2));
-                const finalTag = usable ? firstLine : tag;
-                if (usable) {
-                    if (imageTagNormalizeCache.size >= IMAGE_TAG_NORMALIZE_CACHE_MAX) {
-                        // 简单的先进先出淘汰：缓存只是为了省重复请求，不需要精细策略。
-                        imageTagNormalizeCache.delete(imageTagNormalizeCache.keys().next().value);
-                    }
-                    imageTagNormalizeCache.set(cacheKey, finalTag);
-                }
-                if (finalTag !== tag) console.info('[生图 Tag 规范化]', { 原: tag, 新: finalTag });
-                if (toolCallRecord) {
-                    const lookupCount = Array.isArray(lookups) ? lookups.length : (lookups && typeof lookups === 'object' ? Object.keys(lookups).length : 0);
-                    toolCallRecord.status = 'done';
-                    toolCallRecord.resultText = [
-                        `检索候选：${lookupCount} 组`,
-                        `原 Tag：${tag}`,
-                        `规范化：${finalTag}${finalTag === tag ? '（保持原样）' : ''}`
-                    ].join('\n');
-                    saveChatHistoryNow();
-                }
-                return finalTag;
-            } catch (error) {
-                console.warn('生图 tag 规范化失败，按原样出图：', error?.message || error);
-                if (toolCallRecord) {
-                    toolCallRecord.status = 'error';
-                    toolCallRecord.error = error?.message || String(error || 'Tag 规范化失败');
-                    saveChatHistoryNow();
-                }
-                return tag;
-            }
-        };
+        // 两种模式（主模型 / 另配模型）都已在生成前按单词调用 tool_tag，出图阶段直接原样使用正文 tag。
+        const resolveBackendImageTag = async (rawTag) => String(rawTag || '').trim();
 
         const parseNativeActiveToolCall = (call, tools) => {            const tool = tools.find(item => item.callName === call.function.name);
             const parsed = { tool, callLabel: call.function.name, query: '', reason: '', raw: call.function.arguments };
@@ -13186,7 +13146,7 @@ let removedProviderConfigCleared = false;
         // 字段变了才会重建（enabled 的变化同样会改变这份签名）。
         watch(() => JSON.stringify(
             (Array.isArray(activeTools.value) ? activeTools.value : [])
-                .filter(tool => tool?.enabled !== false && isTagActiveTool(tool) && !isAuxTagLookupTool(tool))
+                .filter(tool => tool?.enabled !== false && isTagActiveTool(tool))
                 .map(tool => [tool.callName, tool.mode])
         ), () => {
             enforceSpecialRules();

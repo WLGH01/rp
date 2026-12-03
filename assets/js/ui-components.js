@@ -1429,13 +1429,13 @@
                                         class="text-left px-3 py-2.5 rounded-xl border transition-all"
                                         :class="tool.mode === 'aux' ? 'border-gray-200 hover:border-primary-300 bg-white' : 'border-primary-500 bg-primary-50/60'">
                                         <div class="text-sm font-bold text-gray-800">主模型调用</div>
-                                        <div class="text-[11px] leading-relaxed text-gray-500 mt-0.5">走 function calling。开箱即用，但工具说明书每轮都会进主上下文（约 150~250 token）。</div>
+                                        <div class="text-[11px] leading-relaxed text-gray-500 mt-0.5">不确定某个单词的 tag 时直接调 tool_tag 查词库，最快且不消耗额外辅助模型额度。</div>
                                     </button>
                                     <button type="button" @click="$emit('update:tag-mode', 'aux')"
                                         class="text-left px-3 py-2.5 rounded-xl border transition-all"
                                         :class="tool.mode === 'aux' ? 'border-primary-500 bg-primary-50/60' : 'border-gray-200 hover:border-primary-300 bg-white'">
-                                        <div class="text-sm font-bold text-gray-800">另配模型调用（推荐）</div>
-                                        <div class="text-[11px] leading-relaxed text-gray-500 mt-0.5">主上下文零开销；出图前站内用指定模型规范化一次 tag，每张图多一次小请求。</div>
+                                        <div class="text-sm font-bold text-gray-800">另配模型辅助查词</div>
+                                        <div class="text-[11px] leading-relaxed text-gray-500 mt-0.5">同样按单个概念调用 tool_tag，由另配小模型把中文/模糊词转成英文 Danbooru 词再查词库，不再拖慢出图。</div>
                                     </button>
                                 </div>
                             </div>
@@ -1444,10 +1444,10 @@
                                 <div class="flex gap-2">
                                     <input :value="tool.model" readonly
                                         class="flex-1 bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-sm text-gray-800 focus:outline-none"
-                                        placeholder="未选择（不选则不生效，按 AI 原样出图）">
+                                        placeholder="未选择（不选则自动回落直接查词库）">
                                     <button type="button" @click="$emit('pick-model')" class="modal-secondary-button">选择模型</button>
                                 </div>
-                                <p class="mt-1.5 text-[11px] leading-relaxed text-gray-500">用便宜快的小模型即可：它只做「把自造短语换成本站词典里的真实 tag」这一件事，不需要写剧情。</p>
+                                <p class="mt-1.5 text-[11px] leading-relaxed text-gray-500">选便宜快的小模型即可：仅在查中文或模糊单词时把这一个词转成英文 Danbooru tag 再查词库。</p>
                                 <p class="mt-1 text-[11px] leading-relaxed text-gray-500">请求地址：<span class="font-semibold text-gray-600">{{ modelProviderName || '按模型自动匹配（未绑定地址）' }}</span></p>
                             </div>
                             <div>
