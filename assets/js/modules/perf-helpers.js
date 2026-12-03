@@ -107,10 +107,11 @@ export const throttle = (fn, interval = 100) => {
  * 供记忆总结与轻量文本处理使用，避免无关标签占用上万 token。
  */
 export const stripHeavyMarkupForMemory = (text) => String(text || '')
+    .replace(/<(ui_template_updates|thinking|think|thought|antthinking|cot|analysis|style|script|svg|iframe|details|options|disclaimer|guifan|ri_tucao|yue_tucao|outline_record)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
     .replace(/```(?:html|xml|svg|css|javascript|js)\b[\s\S]*?```/gi, '')
-    .replace(/<(style|script|svg|iframe)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/```\s*(?:<!doctype\s+html|<html\b|<div\b|<style\b|<script\b)[\s\S]*?```/gi, '')
     .replace(/<\/?[a-z][^>]*>/gi, '')
     .replace(/image###[\s\S]*?###/gi, '')
-    .replace(/\[\[voice:[\s\S]*?\]\]/gi, '')
+    .replace(/\[\[\/?(?:voice|pause|emo|sfx)\b[^\]]*\]\]/gi, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

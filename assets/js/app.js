@@ -6491,7 +6491,7 @@ let removedProviderConfigCleared = false;
         // tag 一样就说明「要的是同一张图」，直接挂到在途任务上，等它出图后一起回显。
         const pendingImageTasksByTag = new Map();
 
-        const startGeneratedImageTask = (requestUrl, fresh = false) => {
+        const startGeneratedImageTask = (requestUrl, fresh = false, sourceMessage = null) => {
             const request = new URL(requestUrl, window.location.href);
             const token = request.searchParams.get('token') || settings.imageGenKey.trim();
             request.searchParams.set('token', token);
@@ -6514,7 +6514,7 @@ let removedProviderConfigCleared = false;
                 // 只改**发给出图后端**的提示词，不改消息里那一行 tag ——
                 // 历史图缓存仍以 AI 原本写的 tag 为 key，因此开关它不会让历史图失效。
                 const rawTag = request.searchParams.get('tag') || '';
-                const backendTag = await resolveBackendImageTag(rawTag);
+                const backendTag = await resolveBackendImageTag(rawTag, { message: sourceMessage });
                 // NovelAI 官方 API：Bearer 提交，一次拿到 ZIP，没有任务队列。
                 // 但官方账号侧并发是 1，所以这里必须过一遍本地队列（同账号一张一张跑）。
                 if (isNaiOfficialProvider.value) {
@@ -6755,7 +6755,10 @@ let removedProviderConfigCleared = false;
             card.querySelector('.generated-image-spinner-path')?.style.setProperty('animation-delay', `-${animationTime % 1500}ms`);
             const label = card.querySelector('.generated-image-progress-label');
             const bar = card.querySelector('.generated-image-progress-bar');
-            const task = startGeneratedImageTask(requestUrl, options.fresh === true);
+            const msgEl = card.closest?.('[data-chat-index]');
+            const msgIdx = msgEl ? Number(msgEl.getAttribute('data-chat-index')) : -1;
+            const sourceMessage = Number.isInteger(msgIdx) && msgIdx >= 0 ? chatHistory.value[msgIdx] : null;
+            const task = startGeneratedImageTask(requestUrl, options.fresh === true, sourceMessage);
             if (!task.job) {
             if (label) label.textContent = '等待生成';
                 if (bar) bar.style.width = '0%';
@@ -9860,13 +9863,18 @@ let removedProviderConfigCleared = false;
             }
 
             // 记忆压缩：一次总结替换旧 AI 消息；二次总结合并每五轮中有效的记忆。
+            // 仅在启用了内置 CoT 预设时，保留最近 1 条 AI 正文里的显式 CoT 示范（截断在 1200 字以内），
+            // 绝不把原生思考（source.reasoning）重新塞回历史上下文，避免长思考占据宝贵上下文窗口。
             const recentThinkingByMessage = new Map();
             if (cotPresets.length > 0) {
-                for (let index = chatHistory.value.length - 1; index >= 0 && recentThinkingByMessage.size < 2; index--) {
+                for (let index = chatHistory.value.length - 1; index >= 0 && recentThinkingByMessage.size < 1; index--) {
                     const source = chatHistory.value[index];
                     if (source?.role !== 'assistant' || source === openingSourceMessage || source === continuationTargetMessage) continue;
-                    const thinking = getMessageThinkingText(source, useThinkingTag);
-                    if (thinking) recentThinkingByMessage.set(source, thinking);
+                    const thinking = getMessageThinkingText(source, false);
+                    if (thinking) {
+                        const capped = thinking.length > 1200 ? `${thinking.slice(0, 1200)}…` : thinking;
+                        recentThinkingByMessage.set(source, capped);
+                    }
                 }
             }
             let chatHistoryForContext = postprocessedChatHistory.map((message, index) => ({
@@ -10417,17 +10425,27 @@ let removedProviderConfigCleared = false;
                 const rawContent = String(source.content || '');
                 const parsed = parseCot(rawContent);
                 const mainText = parsed.main || (parsed.closingTags
-                    ? rawContent.replace(/<\s*(?:thinking|think|thought|antthinking|cot)\s*>/gi, '').trim()
+                    ? rawContent.replace(/<\s*(?:thinking|think|thought|antthinking|cot|analysis)\s*>/gi, '').trim()
                     : '');
-                const cleanedMain = stripMemoryCitations(stripNextResponsePrompt(stripUiTemplateContextInjection(mainText)))
-                    // 剥离大体积 HTML/CSS/SVG/脚本状态栏、生图 tag 与语音标记，避免记忆总结携带上万无效 token。
-                    .replace(/```(?:html|xml|svg|css|javascript|js)\b[\s\S]*?```/gi, '')
-                    .replace(/<(style|script|svg|iframe)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
-                    .replace(/<\/?[a-z][^>]*>/gi, '')
-                    .replace(/image###[\s\S]*?###/gi, '')
-                    .replace(/\[\[voice:[\s\S]*?\]\]/gi, '')
-                    .replace(/\n{3,}/g, '\n\n')
-                    .trim();
+                const baseMain = stripMemoryCitations(
+                    stripNextResponsePrompt(
+                        stripUiTemplateUpdateBlock(
+                            stripUiTemplateContextInjection(mainText)
+                        )
+                    )
+                );
+                const cleanedMain = (typeof window.RPHubModules?.perf?.stripHeavyMarkupForMemory === 'function')
+                    ? window.RPHubModules.perf.stripHeavyMarkupForMemory(baseMain)
+                    : baseMain
+                        // 剥离大体积 HTML/CSS/SVG/脚本状态栏、美化折叠块/选项、生图 tag 与全部语音标记，避免记忆总结携带无效 token。
+                        .replace(/<(ui_template_updates|thinking|think|thought|antthinking|cot|analysis|style|script|svg|iframe|details|options|disclaimer|guifan|ri_tucao|yue_tucao|outline_record)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+                        .replace(/```(?:html|xml|svg|css|javascript|js)\b[\s\S]*?```/gi, '')
+                        .replace(/```\s*(?:<!doctype\s+html|<html\b|<div\b|<style\b|<script\b)[\s\S]*?```/gi, '')
+                        .replace(/<\/?[a-z][^>]*>/gi, '')
+                        .replace(/image###[\s\S]*?###/gi, '')
+                        .replace(/\[\[\/?(?:voice|pause|emo|sfx)\b[^\]]*\]\]/gi, '')
+                        .replace(/\n{3,}/g, '\n\n')
+                        .trim();
                 return appendMessageImageDescriptions(source, cleanedMain);
             }).filter(Boolean).join('\n\n');
         };
@@ -11508,7 +11526,7 @@ let removedProviderConfigCleared = false;
         // 返回「真正发给出图后端」的 tag：
         //   未开启 aux 模式 / 没选模型 / 调用失败 → 原样返回，绝不挡住出图。
         // 注意：缓存 key 仍用 AI 自己写的 tag（见 cacheCompletedImageJob），历史图不受影响。
-        const resolveBackendImageTag = async (rawTag, { signal } = {}) => {
+        const resolveBackendImageTag = async (rawTag, { signal, message = null } = {}) => {
             const tag = String(rawTag || '').trim();
             const tool = getAuxTagLookupTool();
             if (!tag || !tool) return tag;
@@ -11529,9 +11547,33 @@ let removedProviderConfigCleared = false;
                 console.warn('生图 tag 规范化跳过：所选模型的 API 地址或密钥未就绪');
                 return tag;
             }
+            const attachAuxToolCall = (initialStatus = 'running', initialResult = '') => {
+                if (!message || typeof message !== 'object') return null;
+                if (!Array.isArray(message.toolCalls)) message.toolCalls = [];
+                const record = {
+                    id: `aux-tag-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+                    type: ACTIVE_TOOL_TAG_TYPE,
+                    mode: 'aux',
+                    callName: tool.callName || 'tool_tag',
+                    baseCallName: normalizeActiveToolBaseCallName(tool.callName || 'tool_tag'),
+                    name: tool.name || '生图 Tag 查询',
+                    query: tag,
+                    reason: `另配模型（${model}）${tool.mcpUrl ? '· MCP' : '· Danbooru'} 规范化生图 Tag`,
+                    status: initialStatus,
+                    resultText: initialResult,
+                    error: ''
+                };
+                message.toolCalls.push(record);
+                return record;
+            };
             // Tag 工具的「另配模型」也可以来自任意地址：地址随模型一起记在工具上。
             const cacheKey = `${settings.imageProvider || ''}\u0000${promptModel}\u0000${tool.modelProviderId || ''}\u0000${model}\u0000${normalizeImageTagKey(tag)}`;
-            if (imageTagNormalizeCache.has(cacheKey)) return imageTagNormalizeCache.get(cacheKey);
+            if (imageTagNormalizeCache.has(cacheKey)) {
+                const cachedTag = imageTagNormalizeCache.get(cacheKey);
+                attachAuxToolCall('done', `命中本会话缓存：\n原 Tag：${tag}\n规范化：${cachedTag}`);
+                return cachedTag;
+            }
+            const toolCallRecord = attachAuxToolCall('running', '');
             try {
                 const lookups = await lookupCandidateTags(tag, tool, signal);
                 const result = await requestTrackedChatCompletion({
@@ -11567,9 +11609,24 @@ let removedProviderConfigCleared = false;
                     imageTagNormalizeCache.set(cacheKey, finalTag);
                 }
                 if (finalTag !== tag) console.info('[生图 Tag 规范化]', { 原: tag, 新: finalTag });
+                if (toolCallRecord) {
+                    const lookupCount = Array.isArray(lookups) ? lookups.length : (lookups && typeof lookups === 'object' ? Object.keys(lookups).length : 0);
+                    toolCallRecord.status = 'done';
+                    toolCallRecord.resultText = [
+                        `检索候选：${lookupCount} 组`,
+                        `原 Tag：${tag}`,
+                        `规范化：${finalTag}${finalTag === tag ? '（保持原样）' : ''}`
+                    ].join('\n');
+                    saveChatHistoryNow();
+                }
                 return finalTag;
             } catch (error) {
                 console.warn('生图 tag 规范化失败，按原样出图：', error?.message || error);
+                if (toolCallRecord) {
+                    toolCallRecord.status = 'error';
+                    toolCallRecord.error = error?.message || String(error || 'Tag 规范化失败');
+                    saveChatHistoryNow();
+                }
                 return tag;
             }
         };
@@ -11704,7 +11761,7 @@ let removedProviderConfigCleared = false;
                 return '关键词检索';
             }
             if (groupKey === ACTIVE_TOOL_RANDOM_TYPE) return '随机生成';
-            if (groupKey === ACTIVE_TOOL_TAG_TYPE) return '查询真实 tag';
+            if (groupKey === ACTIVE_TOOL_TAG_TYPE) return toolCall?.mode === 'aux' ? '另配模型查 tag' : '查询真实 tag';
             return '工具调用';
         };
 
