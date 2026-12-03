@@ -1,0 +1,385 @@
+#!/usr/bin/env node
+// RP-Hub 多租户 C/S 服务端全量集成与安全回归测试（零外部依赖）。
+//
+// 覆盖：
+//   1. 首次超级管理员初始化、关闭公开注册防滥用、邀请码一次性注册
+//   2. AES-256-GCM 静态加密第三方 API Key（数据库无明文、前端仅返回脱敏状态）+ 服务端加密密钥 SSE 流式代理
+//   3. 严格多租户数据隔离与防越权（IDOR：角色卡/聊天/记忆/头像与生图文件/管理后台）
+//   4. Google Antigravity ACP 按 user_id 隔离目录与进程、权限门控、禁用账号立即踢下线并销毁 ACP 进程
+//   5. 并发乐观锁（If-Match 409）与 SSE 多端实时同步广播
+//   6. 旧版 state.json 无损迁移（自动剥离头像、加密密钥、拆分消息）
+//   7. CORS_ORIGINS 白名单与 X-Forwarded-Proto 反代信任头
+//
+// 用法：node tools/test-server-multitenant.mjs
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { createRphubServer } from '../server/index.js';
+
+let passed = 0;
+let failed = 0;
+const checkAsync = async (label, fn) => {
+    try {
+        await fn();
+        passed += 1;
+        console.log(`  ✓ ${label}`);
+    } catch (error) {
+        failed += 1;
+        console.error(`  ✗ ${label}\n      ${error?.message || error}`);
+    }
+};
+
+const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'rphub-server-test-'));
+const app = createRphubServer({
+    port: 0,
+    host: '127.0.0.1',
+    dataDir: tmpRoot,
+    secretKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    corsOrigins: 'https://rp.allowed.test',
+    trustProxy: true,
+    allowRegistration: false,
+    log: () => {}
+});
+
+await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+const port = app.server.address().port;
+const baseUrl = `http://127.0.0.1:${port}`;
+
+const api = async (pathname, { method = 'GET', body, token = '', headers = {} } = {}) => {
+    const res = await fetch(`${baseUrl}${pathname}`, {
+        method,
+        headers: {
+            Accept: 'application/json',
+            ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...headers
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {})
+    });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+    return { status: res.status, headers: res.headers, data };
+};
+
+// Mock 上游 SSE OpenAI 兼容服务端，用于验证服务端加密密钥流式透传
+let lastUpstreamAuth = '';
+const mockUpstream = http.createServer((req, res) => {
+    lastUpstreamAuth = req.headers.authorization || '';
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+    res.write('data: {"choices":[{"delta":{"content":"你好"}}]}\n\n');
+    res.write('data: {"choices":[{"delta":{"content":"，服务端流式透传成功"}}]}\n\n');
+    res.write('data: [DONE]\n\n');
+    res.end();
+});
+await new Promise(resolve => mockUpstream.listen(0, '127.0.0.1', resolve));
+const upstreamPort = mockUpstream.address().port;
+
+try {
+    console.log('\n[1] 认证、首账号超级管理员与防公网刷注册');
+
+    let adminToken = '';
+    let adminUser = null;
+    let userBToken = '';
+    let userB = null;
+    let inviteCode = '';
+
+    await checkAsync('未登录访问受保护接口返回 401', async () => {
+        for (const p of ['/v1/settings', '/v1/characters', '/v1/acp/status', '/v1/events']) {
+            const res = await api(p);
+            assert.equal(res.status, 401, `${p} 必须拦截未登录请求`);
+        }
+    });
+
+    await checkAsync('首个注册账号自动成为超级管理员并开启内置 ACP，且在 X-Forwarded-Proto: https 下签发 Secure Cookie', async () => {
+        const boot = await api('/v1/auth/bootstrap');
+        assert.equal(boot.data.needsFirstAdmin, true);
+
+        const reg = await api('/v1/auth/register', {
+            method: 'POST',
+            headers: { 'X-Forwarded-Proto': 'https', 'X-Forwarded-For': '203.0.113.9' },
+            body: { username: 'alice_admin', password: 'password123', displayName: 'Alice' }
+        });
+        assert.equal(reg.status, 200);
+        assert.equal(reg.data.user.role, 'admin');
+        assert.equal(reg.data.user.acpEnabled, true);
+        assert.ok(String(reg.headers.get('set-cookie') || '').includes('HttpOnly'));
+        assert.ok(String(reg.headers.get('set-cookie') || '').includes('Secure'));
+        adminToken = reg.data.token;
+        adminUser = reg.data.user;
+    });
+
+    await checkAsync('首账号初始化后默认关闭公开注册（拦截恶意自助注册），管理员生成一次性邀请码后允许注册', async () => {
+        const blocked = await api('/v1/auth/register', {
+            method: 'POST',
+            body: { username: 'bob_user', password: 'password123' }
+        });
+        assert.equal(blocked.status, 403);
+
+        const inv = await api('/v1/admin/invites', {
+            method: 'POST',
+            token: adminToken,
+            body: { note: 'Bob 测试账号', expiresInHours: 24 }
+        });
+        assert.equal(inv.status, 201);
+        inviteCode = inv.data.invite.code;
+
+        const regB = await api('/v1/auth/register', {
+            method: 'POST',
+            body: { username: 'bob_user', password: 'password456', inviteCode }
+        });
+        assert.equal(regB.status, 200);
+        assert.equal(regB.data.user.role, 'user');
+        assert.equal(regB.data.user.acpEnabled, false);
+        userBToken = regB.data.token;
+        userB = regB.data.user;
+
+        // 邀请码只能使用一次
+        const reuse = await api('/v1/auth/register', {
+            method: 'POST',
+            body: { username: 'charlie', password: 'password789', inviteCode }
+        });
+        assert.equal(reuse.status, 400);
+    });
+
+    console.log('\n[2] 敏感凭据 AES-256-GCM 静态加密、脱敏下发与流式代理透传');
+
+    await checkAsync('API Key 静态加密落盘、接口仅返回脱敏掩码、且服务端代理可流式透传上游', async () => {
+        const secretKeyVal = 'sk-super-secret-alice-9999';
+        const save = await api('/v1/settings', {
+            method: 'PUT',
+            token: adminToken,
+            body: {
+                settings: {
+                    apiProviderId: 'deepseek',
+                    apiKey: secretKeyVal,
+                    apiProviderKeys: { deepseek: secretKeyVal }
+                }
+            }
+        });
+        assert.equal(save.status, 200);
+        assert.equal(save.data.secretStatus.apiProviderKeys.deepseek.configured, true);
+        assert.equal(save.data.secretStatus.apiProviderKeys.deepseek.masked, 'sk-••••9999');
+
+        // 直接核查数据库行：严禁明文出现
+        const rawRow = app.db.prepare('SELECT settings_json, secrets_encrypted FROM user_settings WHERE user_id = ?').get(adminUser.id);
+        assert.ok(!rawRow.settings_json.includes(secretKeyVal), 'settings_json 不得包含明文 API Key');
+        assert.ok(rawRow.secrets_encrypted.startsWith('v1:'), 'secrets_encrypted 必须为 AES-256-GCM 密文');
+        assert.ok(!rawRow.secrets_encrypted.includes(secretKeyVal), '密文中不得出现明文');
+
+        // GET /v1/settings 绝不下发明文
+        const getRes = await api('/v1/settings', { token: adminToken });
+        assert.ok(!JSON.stringify(getRes.data).includes(secretKeyVal), '接口返回严禁泄露明文 Key');
+        assert.equal(getRes.data.secretStatus.apiProviderKeys.deepseek.masked, 'sk-••••9999');
+
+        // 服务端加密密钥代理流式透传
+        const streamRes = await fetch(`${baseUrl}/v1/proxy/chat/completions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+            body: JSON.stringify({
+                apiUrl: `http://127.0.0.1:${upstreamPort}/v1`,
+                providerId: 'deepseek',
+                payload: { model: 'deepseek-chat', stream: true, messages: [{ role: 'user', content: 'hi' }] }
+            })
+        });
+        assert.equal(streamRes.status, 200);
+        assert.equal(streamRes.headers.get('x-accel-buffering'), 'no');
+        const bodyText = await streamRes.text();
+        assert.equal(lastUpstreamAuth, `Bearer ${secretKeyVal}`);
+        assert.ok(bodyText.includes('服务端流式透传成功'));
+    });
+
+    console.log('\n[3] 严格多租户隔离与防越权（IDOR）');
+
+    const tinyPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    let aliceAvatarUrl = '';
+    let aliceImageId = '';
+
+    await checkAsync('用户 A 的角色卡、头像文件、对话记录与生图对用户 B 完全不可见且无法越权访问/删除', async () => {
+        const putChar = await api('/v1/characters', {
+            method: 'PUT',
+            token: adminToken,
+            body: {
+                characters: [{
+                    uuid: 'char-alice-secret',
+                    name: '艾莉丝机密角色',
+                    avatar: `data:image/png;base64,${tinyPngB64}`,
+                    description: '只属于 Alice'
+                }]
+            }
+        });
+        assert.equal(putChar.status, 200);
+        aliceAvatarUrl = putChar.data.characters[0].avatar;
+        assert.ok(aliceAvatarUrl.startsWith('/api/v1/files/'), 'base64 头像应自动剥离为鉴权文件地址');
+
+        await api('/v1/scoped/chat/char-alice-secret', {
+            method: 'PUT',
+            token: adminToken,
+            body: { data: [{ id: 'm1', role: 'user', content: 'Alice 的私密对话' }] }
+        });
+
+        const imgRes = await api('/v1/files/images', {
+            method: 'POST',
+            token: adminToken,
+            body: { data: `data:image/png;base64,${tinyPngB64}`, character: '艾莉丝' }
+        });
+        assert.equal(imgRes.status, 200);
+        aliceImageId = imgRes.data.id;
+
+        // 用户 A 可读自己的文件
+        const ownFile = await fetch(`${baseUrl}/v1/files/${aliceImageId}`, {
+            headers: { Authorization: `Bearer ${adminToken}` }
+        });
+        assert.equal(ownFile.status, 200);
+
+        // 用户 B 越权探测全部失败或为空
+        const bChars = await api('/v1/characters', { token: userBToken });
+        assert.equal(bChars.data.characters.length, 0);
+
+        const bChat = await api('/v1/scoped/chat/char-alice-secret', { token: userBToken });
+        assert.equal(bChat.data.data.length, 0);
+
+        const bFile = await fetch(`${baseUrl}/v1/files/${aliceImageId}`, {
+            headers: { Authorization: `Bearer ${userBToken}` }
+        });
+        assert.equal(bFile.status, 404, '跨账号读取媒体文件必须被拦截');
+
+        const bDel = await api('/v1/characters/char-alice-secret', { method: 'DELETE', token: userBToken });
+        assert.equal(bDel.data.deleted, false);
+
+        const bAdmin = await api('/v1/admin/users', { token: userBToken });
+        assert.equal(bAdmin.status, 403);
+
+        // 确认用户 A 数据完好无损
+        const aChars = await api('/v1/characters', { token: adminToken });
+        assert.equal(aChars.data.characters.length, 1);
+    });
+
+    console.log('\n[4] Google Antigravity ACP 按 user_id 严格隔离与管理员权限管控');
+
+    await checkAsync('未获授权的普通用户调用内置 ACP 返回 403；获授权后独立分配专属 HOME 目录；禁用账号立刻吊销会话', async () => {
+        const denied = await api('/v1/acp/status', { token: userBToken });
+        assert.equal(denied.status, 403);
+
+        // 管理员为 Bob 开启内置 ACP
+        const grant = await api(`/v1/admin/users/${userB.id}`, {
+            method: 'PATCH',
+            token: adminToken,
+            body: { acpEnabled: true }
+        });
+        assert.equal(grant.status, 200);
+        assert.equal(grant.data.user.acpEnabled, true);
+
+        const poolA = app.acpPool.getOrCreateForUser(adminUser.id);
+        const poolB = app.acpPool.getOrCreateForUser(userB.id);
+        assert.notEqual(poolA.bridge.homeDir, poolB.bridge.homeDir, '不同用户严禁共享同一个 ACP HOME 目录');
+        assert.ok(poolA.bridge.homeDir.includes(adminUser.id));
+        assert.ok(poolB.bridge.homeDir.includes(userB.id));
+
+        // 管理员禁用 Bob -> 立即吊销会话并清理 Bob 的 ACP 实例
+        const disable = await api(`/v1/admin/users/${userB.id}`, {
+            method: 'PATCH',
+            token: adminToken,
+            body: { status: 'disabled' }
+        });
+        assert.equal(disable.status, 200);
+        const afterDisable = await api('/v1/auth/me', { token: userBToken });
+        assert.equal(afterDisable.status, 401);
+        assert.equal(app.acpPool.size(), 1);
+    });
+
+    console.log('\n[5] 乐观锁并发控制、SSE 多端实时同步、CORS 白名单与旧版 state.json 迁移');
+
+    await checkAsync('乐观锁 If-Match 冲突返回 409 且 SSE 实时广播给同账号另一设备', async () => {
+        const cur = await api('/v1/settings', { token: adminToken });
+        const rev = cur.data.revision;
+
+        // 模拟手机端建立 SSE 监听
+        const sseController = new AbortController();
+        const sseRes = await fetch(`${baseUrl}/v1/events?clientId=phone-1`, {
+            headers: { Authorization: `Bearer ${adminToken}` },
+            signal: sseController.signal
+        });
+        assert.equal(sseRes.status, 200);
+        assert.equal(sseRes.headers.get('x-accel-buffering'), 'no');
+        const reader = sseRes.body.getReader();
+        const dec = new TextDecoder();
+        let sseBuf = '';
+        const readChunk = async () => {
+            const { value } = await reader.read();
+            if (value) sseBuf += dec.decode(value, { stream: true });
+        };
+        await readChunk(); // ready event
+
+        // 电脑端写入设置
+        const okWrite = await api('/v1/settings', {
+            method: 'PUT',
+            token: adminToken,
+            headers: { 'X-RPHub-Client-Id': 'desktop-1', 'If-Match': String(rev) },
+            body: { settings: { temperature: 0.85 } }
+        });
+        assert.equal(okWrite.status, 200);
+        assert.equal(okWrite.data.revision, rev + 1);
+
+        await readChunk();
+        assert.ok(sseBuf.includes('event: sync') && sseBuf.includes('"entity":"settings"'));
+        sseController.abort();
+
+        // 拿旧 revision 再次写入 -> 409 Conflict
+        const stale = await api('/v1/settings', {
+            method: 'PUT',
+            token: adminToken,
+            headers: { 'If-Match': String(rev) },
+            body: { settings: { temperature: 1.5 } }
+        });
+        assert.equal(stale.status, 409);
+        assert.equal(stale.data.currentRevision, rev + 1);
+    });
+
+    await checkAsync('旧版 state.json 一键无损迁移（角色卡/聊天/加密密钥自动导入）', async () => {
+        const legacySnapshot = {
+            revision: 7,
+            updatedAt: Date.now(),
+            payload: {
+                main: {
+                    rp_hub_settings: { apiProviderId: 'openrouter', apiProviderKeys: { openrouter: 'sk-or-legacy-7788' }, temperature: 1.1 },
+                    rp_hub_characters: [{ uuid: 'legacy-char-1', name: '旧版角色卡', avatar: `data:image/png;base64,${tinyPngB64}` }],
+                    rp_hub_chat_legacy_char_1: [{ id: 'lm1', role: 'user', content: '旧版历史聊天' }]
+                }
+            }
+        };
+        await fs.writeFile(path.join(tmpRoot, 'state.json'), JSON.stringify(legacySnapshot), 'utf8');
+
+        const st = await api('/v1/migration/legacy-status', { token: adminToken });
+        assert.equal(st.data.hasLegacyServerState, true);
+
+        const mig = await api('/v1/migration/import-server-state', { method: 'POST', token: adminToken });
+        assert.equal(mig.status, 200);
+        assert.equal(mig.data.stats.characters, 1);
+        assert.equal(mig.data.stats.chats, 1);
+
+        const afterSettings = await api('/v1/settings', { token: adminToken });
+        assert.equal(afterSettings.data.secretStatus.apiProviderKeys.openrouter.masked, 'sk-••••7788');
+        const afterChars = await api('/v1/characters', { token: adminToken });
+        assert.equal(afterChars.data.characters[0].name, '旧版角色卡');
+        assert.ok(afterChars.data.characters[0].avatar.startsWith('/api/v1/files/'));
+    });
+
+    await checkAsync('CORS_ORIGINS 白名单严格放行授权源、拒绝未知源', async () => {
+        const okCors = await api('/v1/health', { headers: { Origin: 'https://rp.allowed.test' } });
+        assert.equal(okCors.headers.get('access-control-allow-origin'), 'https://rp.allowed.test');
+
+        const badCors = await api('/v1/health', { headers: { Origin: 'https://evil.example.com' } });
+        assert.equal(badCors.headers.get('access-control-allow-origin'), null);
+    });
+} finally {
+    mockUpstream.close();
+    await app.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+}
+
+console.log(`\n结果: ${failed ? '失败' : '通过'} — ${passed}/${passed + failed} 项断言`);
+process.exit(failed ? 1 : 0);

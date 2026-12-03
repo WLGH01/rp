@@ -1778,9 +1778,18 @@
                                     </div>
                                 </div>
                                 <div v-else class="group">
-                                    <label
-                                        class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 ml-1">API
-                                        Key</label>
+                                    <div class="flex flex-wrap items-center justify-between gap-2 mb-2 ml-1">
+                                        <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider">API Key</label>
+                                        <div v-if="currentProviderMaskedKey" class="flex items-center gap-2">
+                                            <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                                服务端已加密保存：{{ currentProviderMaskedKey }}
+                                            </span>
+                                            <button type="button" @click="clearCurrentProviderSecret"
+                                                class="text-[11px] text-red-500 hover:text-red-600 hover:underline">
+                                                清除密钥
+                                            </button>
+                                        </div>
+                                    </div>
                                     <div class="relative">
                                         <div
                                             class="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400 group-focus-within:text-teal-500 transition-colors pointer-events-none">
@@ -1792,7 +1801,7 @@
                                         </div>
                                         <input v-model="settings.apiKey" type="password"
                                             class="w-full h-12 bg-gray-50/60 border-2 border-gray-100 rounded-xl pl-11 pr-4 py-0 text-gray-800 font-medium focus:bg-white focus:border-teal-500 focus:ring-4 focus:ring-teal-100 focus:outline-none transition-all placeholder-gray-400 font-mono text-sm"
-                                            placeholder="sk-...">
+                                            :placeholder="currentProviderMaskedKey ? '留空保持服务端已加密密钥不变，输入新 Key 可覆盖' : 'sk-...'">
                                     </div>
                                 </div>
 
@@ -3538,9 +3547,217 @@
                                 </div>
                             </div>
 
-                            <!-- Cross-Device Sync -->
-                            <div class="pt-6 border-t border-gray-100 mt-6">
-                                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
+                            <!-- 服务端账号、多端实时同步、旧数据迁移与管理员后台 (Replaces Legacy Cross-Device Sync) -->
+                            <div v-if="serverAuth.enabled && serverAuth.user" class="pt-6 border-t border-gray-100 mt-6 space-y-6">
+                                <div class="flex flex-wrap items-start justify-between gap-4">
+                                    <div>
+                                        <h4 class="settings-section-heading !mb-0">
+                                            <svg class="w-4 h-4 mr-2 text-indigo-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5.121 17.804A13.937 13.937 0 0112 16c2.5 0 4.847.655 6.879 1.804M15 10a3 3 0 11-6 0 3 3 0 016 0zm6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                                            </svg>
+                                            服务端账号与多端实时数据
+                                        </h4>
+                                        <p class="mt-2 text-xs text-gray-500 leading-relaxed">
+                                            已切换为 C/S 服务端架构：角色卡、聊天、记忆、设置与图片均按账号实时存盘并加密保护，手机与电脑登录同一账号即自动保持一致，无需手动全量同步。
+                                        </p>
+                                    </div>
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <button type="button" @click="refreshServerAccountInfo"
+                                            class="px-3 py-2 text-xs font-semibold text-gray-700 bg-white border border-gray-200 rounded-xl hover:bg-gray-50">
+                                            刷新账号状态
+                                        </button>
+                                        <button type="button" @click="logoutServerAccount"
+                                            class="px-3 py-2 text-xs font-semibold text-red-600 bg-white border border-red-200 rounded-xl hover:bg-red-50">
+                                            退出登录
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                                    <div class="rounded-xl bg-gray-50 border border-gray-100 p-3">
+                                        <div class="text-gray-400 font-bold mb-1">当前账号</div>
+                                        <div class="font-bold text-gray-800 flex items-center gap-2">
+                                            <span>{{ serverAuth.user.displayName || serverAuth.user.username }}</span>
+                                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                                                :class="serverAuth.user.role === 'admin' ? 'bg-indigo-100 text-indigo-700' : 'bg-gray-200 text-gray-700'">
+                                                {{ serverAuth.user.role === 'admin' ? '超级管理员' : '普通用户' }}
+                                            </span>
+                                        </div>
+                                        <div class="text-gray-400 font-mono mt-0.5">@{{ serverAuth.user.username }}</div>
+                                    </div>
+                                    <div class="rounded-xl bg-gray-50 border border-gray-100 p-3">
+                                        <div class="text-gray-400 font-bold mb-1">多端实时推送（SSE）</div>
+                                        <div class="font-bold" :class="serverAuth.sseStatus === 'connected' ? 'text-emerald-600' : 'text-amber-600'">
+                                            {{ serverAuth.sseStatus === 'connected' ? '已连接（实时同步中）' : '重连中...' }}
+                                        </div>
+                                        <div class="text-gray-400 mt-0.5">在线会话：{{ serverAuth.sessions.length }} 台设备</div>
+                                    </div>
+                                    <div class="rounded-xl bg-gray-50 border border-gray-100 p-3">
+                                        <div class="text-gray-400 font-bold mb-1">权限与存储配额</div>
+                                        <div class="font-bold text-gray-800">
+                                            内置 ACP：{{ serverAuth.user.acpEnabled ? '已启用（独立隔离）' : '未启用' }}
+                                        </div>
+                                        <div class="text-gray-400 mt-0.5">媒体配额：{{ serverAuth.user.storageQuotaMb }} MB</div>
+                                    </div>
+                                </div>
+
+                                <!-- 修改密码 -->
+                                <div class="rounded-xl border border-gray-200 bg-white p-4 space-y-3">
+                                    <div class="text-xs font-bold text-gray-700">修改登录密码</div>
+                                    <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
+                                        <input v-model="serverAuth.passwordForm.currentPassword" type="password" placeholder="当前密码"
+                                            class="h-10 rounded-xl border border-gray-200 bg-gray-50 px-3 text-xs focus:bg-white focus:border-indigo-500 focus:outline-none">
+                                        <input v-model="serverAuth.passwordForm.newPassword" type="password" placeholder="新密码（至少 6 位）"
+                                            class="h-10 rounded-xl border border-gray-200 bg-gray-50 px-3 text-xs focus:bg-white focus:border-indigo-500 focus:outline-none">
+                                        <input v-model="serverAuth.passwordForm.confirmPassword" type="password" placeholder="确认新密码"
+                                            class="h-10 rounded-xl border border-gray-200 bg-gray-50 px-3 text-xs focus:bg-white focus:border-indigo-500 focus:outline-none">
+                                    </div>
+                                    <button type="button" @click="submitChangePassword"
+                                        class="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white">
+                                        保存新密码
+                                    </button>
+                                </div>
+
+                                <!-- 活跃设备会话 -->
+                                <div v-if="serverAuth.sessions.length" class="rounded-xl border border-gray-200 bg-white p-4 space-y-2">
+                                    <div class="text-xs font-bold text-gray-700">已登录设备</div>
+                                    <div v-for="sess in serverAuth.sessions" :key="sess.id"
+                                        class="flex items-center justify-between gap-2 py-1.5 border-b border-gray-100 last:border-0 text-xs">
+                                        <div class="min-w-0">
+                                            <div class="font-medium text-gray-700 truncate">
+                                                {{ sess.deviceLabel || '浏览器设备' }}
+                                                <span v-if="sess.id === serverAuth.currentSessionId" class="ml-1 text-[10px] font-bold text-emerald-600">（当前设备）</span>
+                                            </div>
+                                            <div class="text-[11px] text-gray-400 font-mono">IP: {{ sess.ipAddress || '未知' }} · 登录于 {{ new Date(sess.createdAt).toLocaleString() }}</div>
+                                        </div>
+                                        <button v-if="sess.id !== serverAuth.currentSessionId" type="button" @click="revokeServerSession(sess.id)"
+                                            class="px-2.5 py-1 rounded-lg text-[11px] text-red-600 border border-red-200 hover:bg-red-50 shrink-0">
+                                            踢下线
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <!-- 旧版历史数据一键平滑迁移 -->
+                                <div class="rounded-xl border border-teal-200 bg-teal-50/40 p-4 space-y-3">
+                                    <div class="text-xs font-bold text-teal-800">存量历史数据一键迁移</div>
+                                    <p class="text-[11px] text-gray-600 leading-relaxed">
+                                        从旧版纯前端 / 同步服务升级？可将旧版历史角色卡、聊天记录、预设与设置一键导入并绑定到当前账号（头像自动转为独立文件，API 密钥自动静态加密）。
+                                    </p>
+                                    <div class="flex flex-wrap gap-2">
+                                        <button v-if="serverAuth.legacyStatus.hasLegacyServerState" type="button" @click="importLegacyServerData"
+                                            :disabled="serverAuth.legacyStatus.busy"
+                                            class="px-3.5 py-2 rounded-xl text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white disabled:opacity-50">
+                                            {{ serverAuth.legacyStatus.busy ? '迁移中...' : `导入服务端旧版 state.json (${(serverAuth.legacyStatus.sizeBytes / 1048576).toFixed(1)}MB)` }}
+                                        </button>
+                                        <button type="button" @click="importLegacyBrowserData"
+                                            :disabled="serverAuth.legacyStatus.busy"
+                                            class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white border border-teal-300 text-teal-700 hover:bg-teal-50 disabled:opacity-50">
+                                            {{ serverAuth.legacyStatus.busy ? '导入中...' : '导入当前浏览器旧版 IndexedDB 数据' }}
+                                        </button>
+                                    </div>
+                                    <div v-if="serverAuth.legacyStatus.result" class="text-xs font-medium text-emerald-700">
+                                        {{ serverAuth.legacyStatus.result }}
+                                    </div>
+                                </div>
+
+                                <!-- 超级管理员后台 -->
+                                <div v-if="serverAuth.user.role === 'admin'" class="rounded-2xl border-2 border-indigo-200 bg-indigo-50/30 p-4 space-y-4">
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <div>
+                                            <div class="text-sm font-bold text-indigo-900">超级管理员后台（多租户账号与安全）</div>
+                                            <div class="text-[11px] text-gray-500">每个账号数据完全隔离；内置 ACP 严格按账号独立授权，严禁多号共享同一 Google 订阅。</div>
+                                        </div>
+                                        <button type="button" @click="adminToggleRegistration"
+                                            class="px-3 py-1.5 rounded-xl text-xs font-bold border transition-all"
+                                            :class="adminState.allowRegistration ? 'bg-amber-50 border-amber-300 text-amber-800' : 'bg-white border-gray-200 text-gray-700'">
+                                            公开注册：{{ adminState.allowRegistration ? '已开启（点击关闭）' : '已关闭（防刷注册）' }}
+                                        </button>
+                                    </div>
+
+                                    <!-- 邀请码 -->
+                                    <div class="rounded-xl bg-white border border-indigo-100 p-3 space-y-2">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <input v-model="adminState.newInviteNote" type="text" placeholder="邀请码备注（如：朋友昵称）"
+                                                class="flex-1 min-w-[160px] h-9 rounded-lg border border-gray-200 px-3 text-xs focus:border-indigo-500 focus:outline-none">
+                                            <button type="button" @click="adminGenerateInvite"
+                                                class="h-9 px-3.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white">
+                                                生成一次性邀请码（72h）
+                                            </button>
+                                        </div>
+                                        <div v-if="adminState.invites.length" class="space-y-1 max-h-36 overflow-y-auto">
+                                            <div v-for="inv in adminState.invites" :key="inv.code"
+                                                class="flex items-center justify-between gap-2 text-xs py-1 border-b border-gray-50 last:border-0">
+                                                <div class="font-mono text-gray-700">
+                                                    <span>{{ inv.code }}</span>
+                                                    <span v-if="inv.note" class="ml-2 font-sans text-gray-400">{{ inv.note }}</span>
+                                                    <span v-if="inv.usedAt" class="ml-2 font-sans text-emerald-600">已由 {{ inv.usedByUsername }} 使用</span>
+                                                </div>
+                                                <button v-if="!inv.usedAt" type="button" @click="adminRevokeInvite(inv.code)"
+                                                    class="text-[11px] text-red-500 hover:underline">
+                                                    撤销
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <!-- 手动创建账号 -->
+                                    <div class="rounded-xl bg-white border border-indigo-100 p-3 space-y-2">
+                                        <div class="text-xs font-bold text-gray-700">手动创建新账号</div>
+                                        <div class="grid grid-cols-1 md:grid-cols-4 gap-2">
+                                            <input v-model="adminState.newUser.username" type="text" placeholder="用户名（3-32位）"
+                                                class="h-9 rounded-lg border border-gray-200 px-3 text-xs focus:border-indigo-500 focus:outline-none">
+                                            <input v-model="adminState.newUser.displayName" type="text" placeholder="昵称（可选）"
+                                                class="h-9 rounded-lg border border-gray-200 px-3 text-xs focus:border-indigo-500 focus:outline-none">
+                                            <input v-model="adminState.newUser.password" type="password" placeholder="初始密码（至少6位）"
+                                                class="h-9 rounded-lg border border-gray-200 px-3 text-xs focus:border-indigo-500 focus:outline-none">
+                                            <button type="button" @click="adminCreateUserAccount"
+                                                class="h-9 px-3 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white">
+                                                创建账号
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <!-- 用户列表 -->
+                                    <div class="rounded-xl bg-white border border-indigo-100 p-3 space-y-2">
+                                        <div class="text-xs font-bold text-gray-700">账号列表（共 {{ adminState.users.length }} 个）</div>
+                                        <div class="space-y-2">
+                                            <div v-for="u in adminState.users" :key="u.id"
+                                                class="flex flex-wrap items-center justify-between gap-2 py-2 border-b border-gray-100 last:border-0 text-xs">
+                                                <div class="min-w-0">
+                                                    <span class="font-bold text-gray-800">{{ u.displayName || u.username }}</span>
+                                                    <span class="ml-1 font-mono text-gray-400">@{{ u.username }}</span>
+                                                    <span class="ml-2 px-1.5 py-0.5 rounded text-[10px] font-bold"
+                                                        :class="u.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-600'">
+                                                        {{ u.status === 'active' ? '正常' : '已禁用' }}
+                                                    </span>
+                                                    <span v-if="u.role === 'admin'" class="ml-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700">管理员</span>
+                                                    <span v-if="u.acpEnabled" class="ml-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-50 text-teal-700">内置ACP</span>
+                                                </div>
+                                                <div class="flex flex-wrap items-center gap-1.5">
+                                                    <button type="button" @click="adminPatchUser(u, { acpEnabled: !u.acpEnabled })"
+                                                        class="px-2 py-1 rounded-lg border text-[11px] hover:bg-gray-50"
+                                                        :class="u.acpEnabled ? 'border-teal-200 text-teal-700' : 'border-gray-200 text-gray-500'">
+                                                        {{ u.acpEnabled ? '关闭内置ACP' : '开启内置ACP' }}
+                                                    </button>
+                                                    <button type="button" @click="adminPatchUser(u, { status: u.status === 'active' ? 'disabled' : 'active' })"
+                                                        class="px-2 py-1 rounded-lg border text-[11px]"
+                                                        :class="u.status === 'active' ? 'border-amber-200 text-amber-700 hover:bg-amber-50' : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'">
+                                                        {{ u.status === 'active' ? '禁用' : '启用' }}
+                                                    </button>
+                                                    <button type="button" @click="adminResetUserPassword(u)"
+                                                        class="px-2 py-1 rounded-lg border border-gray-200 text-[11px] text-gray-600 hover:bg-gray-50">
+                                                        重置密码
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- 旧版纯前端跨设备同步（仅在无多租户服务端时回落显示） -->
+                            <div v-else class="pt-6 border-t border-gray-100">
+                                <div class="flex flex-wrap items-start justify-between gap-4 mb-4">
                                     <div>
                                         <h4 class="settings-section-heading !mb-0">
                                             <svg class="w-4 h-4 mr-2 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -4425,6 +4642,70 @@
 
         <retry-confirm-modal :state="globalConfirmModal"></retry-confirm-modal>
 
+        <!-- 服务端多租户登录 / 首次初始化管理员 / 邀请码注册遮罩 -->
+        <div v-if="serverAuth.showAuthGate"
+            class="fixed inset-0 z-[200] flex items-center justify-center bg-slate-900/70 backdrop-blur-sm p-4">
+            <div class="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-gray-200 overflow-hidden">
+                <div class="bg-gradient-to-r from-indigo-600 to-teal-600 px-6 py-5 text-white">
+                    <div class="text-lg font-bold">RP-Hub 服务端登录</div>
+                    <p class="text-xs text-white/85 mt-1">
+                        {{ serverAuth.needsFirstAdmin ? '首次启动：请创建首个超级管理员账号（创建后默认关闭公开注册）' : (serverAuth.mode === 'register' ? '注册新账号（所有数据按账号严格隔离）' : '登录后自动从服务端加载你的角色卡、聊天记录与加密配置') }}
+                    </p>
+                </div>
+                <form @submit.prevent="submitServerAuth" class="p-6 space-y-4">
+                    <div v-if="!serverAuth.needsFirstAdmin" class="grid grid-cols-2 gap-2 p-1 rounded-xl bg-gray-100">
+                        <button type="button" @click="serverAuth.mode = 'login'; serverAuth.error = ''"
+                            :class="['py-2 rounded-lg text-xs font-bold transition-all', serverAuth.mode === 'login' ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-500']">
+                            账号登录
+                        </button>
+                        <button type="button" @click="serverAuth.mode = 'register'; serverAuth.error = ''"
+                            :class="['py-2 rounded-lg text-xs font-bold transition-all', serverAuth.mode === 'register' ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-500']">
+                            {{ serverAuth.allowRegistration ? '注册新账号' : '邀请码注册' }}
+                        </button>
+                    </div>
+
+                    <div class="space-y-3">
+                        <div>
+                            <label class="block text-xs font-bold text-gray-600 mb-1">用户名</label>
+                            <input v-model="serverAuth.form.username" type="text" autocomplete="username" required
+                                placeholder="3-32 位字母、数字、下划线"
+                                class="w-full h-11 rounded-xl border border-gray-200 bg-gray-50 px-3 text-sm focus:bg-white focus:border-indigo-500 focus:outline-none">
+                        </div>
+                        <div v-if="serverAuth.mode === 'register' || serverAuth.needsFirstAdmin">
+                            <label class="block text-xs font-bold text-gray-600 mb-1">显示名称（可选）</label>
+                            <input v-model="serverAuth.form.displayName" type="text" placeholder="昵称"
+                                class="w-full h-11 rounded-xl border border-gray-200 bg-gray-50 px-3 text-sm focus:bg-white focus:border-indigo-500 focus:outline-none">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold text-gray-600 mb-1">密码</label>
+                            <input v-model="serverAuth.form.password" type="password" autocomplete="current-password" required
+                                placeholder="至少 6 位"
+                                class="w-full h-11 rounded-xl border border-gray-200 bg-gray-50 px-3 text-sm focus:bg-white focus:border-indigo-500 focus:outline-none">
+                        </div>
+                        <div v-if="serverAuth.mode === 'register' || serverAuth.needsFirstAdmin">
+                            <label class="block text-xs font-bold text-gray-600 mb-1">确认密码</label>
+                            <input v-model="serverAuth.form.confirmPassword" type="password" required placeholder="再次输入密码"
+                                class="w-full h-11 rounded-xl border border-gray-200 bg-gray-50 px-3 text-sm focus:bg-white focus:border-indigo-500 focus:outline-none">
+                        </div>
+                        <div v-if="!serverAuth.needsFirstAdmin && serverAuth.mode === 'register' && !serverAuth.allowRegistration">
+                            <label class="block text-xs font-bold text-gray-600 mb-1">管理员邀请码</label>
+                            <input v-model="serverAuth.form.inviteCode" type="text" placeholder="RPH-XXXXXXXXXXXX"
+                                class="w-full h-11 rounded-xl border border-gray-200 bg-gray-50 px-3 font-mono text-sm focus:bg-white focus:border-indigo-500 focus:outline-none">
+                        </div>
+                    </div>
+
+                    <div v-if="serverAuth.error" class="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
+                        {{ serverAuth.error }}
+                    </div>
+
+                    <button type="submit" :disabled="serverAuth.busy"
+                        class="w-full h-11 rounded-xl text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-all disabled:opacity-50">
+                        {{ serverAuth.busy ? '处理中...' : (serverAuth.needsFirstAdmin ? '初始化超级管理员并进入' : (serverAuth.mode === 'register' ? '注册并登录' : '登录')) }}
+                    </button>
+                </form>
+            </div>
+        </div>
+
     </div>
 
     <script>
@@ -4432,6 +4713,7 @@
         document.write('<script src="assets/js/core-utils.js?v=' + new Date().getTime() + '"><\/script>');
         document.write('<script src="assets/js/api-utils.js?v=' + new Date().getTime() + '"><\/script>');
         document.write('<script src="assets/js/acp-provider.js?v=' + new Date().getTime() + '"><\/script>');
+        document.write('<script src="assets/js/server-client.js?v=' + new Date().getTime() + '"><\/script>');
         document.write('<script src="assets/js/data-services.js?v=' + new Date().getTime() + '"><\/script>');
         document.write('<script src="assets/js/runtime-services.js?v=' + new Date().getTime() + '"><\/script>');
         document.write('<script src="assets/js/tts-services.js?v=' + new Date().getTime() + '"><\/script>');

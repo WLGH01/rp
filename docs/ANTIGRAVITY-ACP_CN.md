@@ -1,0 +1,62 @@
+[English](./ANTIGRAVITY-ACP.md) | **简体中文**
+
+# RPHub 原生接入 Google Antigravity ACP 指南
+
+本指南说明如何在 **RPHub** 中以**独立原生 Provider** 的方式直接接入官方 **Google Antigravity ACP Runtime**，无需任何第三方 ACP 转 OpenAI API 网关，并严格遵守 2026 年 Google 服务条款与多租户隔离规范。
+
+---
+
+## 1. 架构与合规保障
+
+```text
+RPHub 前端 (assets/js/acp-provider.js)
+    │  需登录的同源原生控制与 SSE 流 (/api/v1/acp/*)
+    ▼
+RPHub 多租户服务端 (server/acp/acp-pool.js → 按 user_id 隔离的 AcpRuntimeBridge)
+    │  标准 ACP JSON-RPC 2.0 over stdio（每人独立 HOME 目录）
+    ▼
+官方 Google Antigravity ACP Runtime (agy acp --stdio --include-default-customizations=false)
+```
+
+### 合规边界（对照 2026 年最新 Google Antigravity ToS）
+1. **未修改的官方 Runtime**：通过 Google 官方安装脚本（SHA-512 校验）安装并直接调用 `agy acp --stdio`，不修改二进制、不伪造 User-Agent 或请求指纹。
+2. **零 OAuth Token 提取**：RPHub 前后端不读取、不提取、不存储也不打印任何 Google OAuth Token，全部认证走官方 ACP `authenticate` / `logout` / `agy acp --login`。
+3. **非通用模型 API 代理**：仅暴露 RPHub 内部原生 `/v1/acp/*` 端点，绝不对外包装成 OpenAI `/v1/chat/completions` 网关。
+4. **多账号严格按 `user_id` 隔离（严禁共享订阅）**：服务端为每位获授权用户分配完全独立的运行进程与目录（`/data/users/<user_id>/acp-home`），每位用户必须登录自己的 Google 账号，绝不跨账号共享额度或池化账号。
+5. **纯文本 RP 安全护栏**：自动拒绝所有 `session/request_permission` 与文件/终端工具调用请求（返回 `cancelled`），避免 RP 触发本机自动化 Agent Loop。
+
+---
+
+## 2. 两种连接方式（设置页一键切换）
+
+### 方案一：容器内置 / 本机模式（默认，不依赖电脑开机）
+- 官方 Docker 镜像（`ghcr.io/wlgh01/rp:latest`）构建时已内置官方 `agy`（自动匹配 `linux_amd64_musl` / `linux_arm64_musl`）。
+- **权限管控**：首个超级管理员默认启用服务端内置 ACP；其余账号需由管理员在 **设置 → 高级设置 → 超级管理员后台** 显式开启，或自行使用方案二。
+- **网页内完成无浏览器 / Docker 官方授权（无需 SSH 进容器）**：
+  1. 打开 RPHub → **设置 → API 连接与服务 → 选择 `Google Antigravity ACP`** → 保持 **方案一**；
+  2. 点击 **登录 Google Antigravity**（或直接点击 **授权码方式登录（Docker / 无浏览器）**），服务端检测到无桌面浏览器后会自动启动官方 `agy acp --login` 并在页面内弹出两步引导：
+     - **步骤 1**：点击「打开 Google 官方授权页」在电脑浏览器登录 Google；
+     - **步骤 2**：将页面显示的授权码（或跳转后的完整回调 URL）粘贴回输入框，点击「提交完成授权」，官方 `agy` 会自动将凭据持久化在你的专属隔离目录 `/data/users/<user_id>/acp-home/.gemini`（容器更新不掉登录）。
+
+### 方案二：电脑端局域网桥接（直接复用 Windows / macOS / Linux 上已登录的官方 `agy`）
+1. 在已装好官方 `agy` 的电脑上启动独立桥接脚本（零 npm 依赖，需 Node.js 20+）：
+   - **Windows**：直接双击 `tools/start-acp-bridge.bat`，或运行 `node tools/acp-bridge.mjs`
+   - **macOS / Linux**：运行 `node tools/acp-bridge.mjs`
+   - 当监听非回环地址（`0.0.0.0`）且未指定 `--token` 时，脚本会自动生成强随机访问令牌（`RPH-ACP-...`）防止局域网未授权访问。
+2. 打开 RPHub → **设置 → Google Antigravity ACP** → 切换到 **方案二：电脑端局域网桥接**，填入终端打印的地址（如 `http://192.168.1.50:8791/v1/acp`）和访问令牌，点击 **刷新状态** 与 **刷新可用模型列表** 即可使用。
+
+---
+
+## 3. 日常使用与长上下文续聊
+- **多轮续聊与 Prompt Cache 复用**：同一角色与剧情分支下的连续对话自动复用同一个 ACP `sessionId`，仅发送增量消息。
+- **自动分叉自愈**：编辑历史、删除消息、重抽、切换分支或更改预设 System Prompt 时，自动关闭旧会话并重建干净会话，保证上下文严格一致。
+- **流式思考与实时中止**：原生支持 `agent_thought_chunk`（思考过程）与 `agent_message_chunk`（正文）流式渲染；点击停止生成立即发送 `session/cancel`。
+
+---
+
+## 4. 自动化回归测试
+
+```bash
+node tools/test-acp-provider.mjs
+node tools/test-server-multitenant.mjs
+```

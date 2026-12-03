@@ -194,22 +194,42 @@
         return value;
     };
 
+    let serverAdapter = null;
+    const enableServerStorage = (adapter) => {
+        serverAdapter = adapter || null;
+    };
+    const isServerStorageEnabled = () => Boolean(serverAdapter);
+
     window.RPHubStorage = Object.freeze({
         cloneForStorage,
-        deleteScopedStoredValue: (name, id) => dbDeleteWithLegacy(scopedStorageKey(name, id), legacyScopedStorageKey(name, id)),
+        deleteScopedStoredValue: (name, id) => serverAdapter
+            ? serverAdapter.deleteScopedStoredValue(name, id)
+            : dbDeleteWithLegacy(scopedStorageKey(name, id), legacyScopedStorageKey(name, id)),
         deleteStorageKeys,
-        deleteStoredValue: (name) => dbDeleteWithLegacy(storageKey(name), legacyStorageKey(name)),
+        deleteStoredValue: (name) => serverAdapter
+            ? serverAdapter.deleteStoredValue(name)
+            : dbDeleteWithLegacy(storageKey(name), legacyStorageKey(name)),
+        enableServerStorage,
         getLegacyDb: () => legacyDb,
         getMainDb: () => mainDb,
-        getScopedStoredValue: (name, id) => dbGetWithLegacy(scopedStorageKey(name, id), legacyScopedStorageKey(name, id)),
-        getStoredValue: (name) => dbGetWithLegacy(storageKey(name), legacyStorageKey(name)),
+        getScopedStoredValue: (name, id) => serverAdapter
+            ? serverAdapter.getScopedStoredValue(name, id)
+            : dbGetWithLegacy(scopedStorageKey(name, id), legacyScopedStorageKey(name, id)),
+        getStoredValue: (name) => serverAdapter
+            ? serverAdapter.getStoredValue(name)
+            : dbGetWithLegacy(storageKey(name), legacyStorageKey(name)),
         getStorageLogicalKey,
         initDB,
         isDatabaseClosingError,
+        isServerStorageEnabled,
         readStorageKeys,
         scanStorageEntries,
-        setScopedStoredValue: (name, id, value, options = {}) => dbSet(scopedStorageKey(name, id), value, options),
-        setStoredValue: (name, value, options = {}) => dbSet(storageKey(name), value, options),
+        setScopedStoredValue: (name, id, value, options = {}) => serverAdapter
+            ? serverAdapter.setScopedStoredValue(name, id, value, options)
+            : dbSet(scopedStorageKey(name, id), value, options),
+        setStoredValue: (name, value, options = {}) => serverAdapter
+            ? serverAdapter.setStoredValue(name, value, options)
+            : dbSet(storageKey(name), value, options),
         unwrapForStorage
     });
 })();

@@ -1,0 +1,310 @@
+// RPHub C/S 服务端 API 客户端、多租户认证与细粒度云端存储适配器（零外部依赖）。
+(function () {
+    const META = typeof document !== 'undefined' ? document.querySelector('meta[name="rphub-sync-api"]') : null;
+    const API_BASE = String(META?.content || '/api').trim().replace(/\/+$/, '');
+    const CLIENT_ID = (() => {
+        try {
+            let id = sessionStorage.getItem('rphub_client_id');
+            if (!id) {
+                id = (crypto?.randomUUID?.() || `tab_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`);
+                sessionStorage.setItem('rphub_client_id', id);
+            }
+            return id;
+        } catch {
+            return `tab_${Date.now()}`;
+        }
+    })();
+
+    const SETTINGS_BUNDLE_KEYS = new Set([
+        'settings',
+        'memory_settings',
+        'worldinfo_settings',
+        'user',
+        'user_profiles',
+        'active_profile_id',
+        'last_active_char'
+    ]);
+    const COLLECTION_KEYS = new Set([
+        'worldinfo',
+        'global_worldinfo',
+        'regex',
+        'global_regex',
+        'global_ui_templates',
+        'active_tools',
+        'chargen'
+    ]);
+
+    let cachedBundle = null;
+    let cachedSecretStatus = { top: {}, apiProviderKeys: {} };
+    let settingsRevision = 1;
+    let eventSource = null;
+
+    const apiRequest = async (pathname, { method = 'GET', body, headers = {}, timeoutMs = 45_000 } = {}) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const res = await fetch(`${API_BASE}${pathname}`, {
+                method,
+                credentials: 'same-origin',
+                headers: {
+                    Accept: 'application/json',
+                    'X-RPHub-Client-Id': CLIENT_ID,
+                    ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+                    ...headers
+                },
+                ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+                signal: controller.signal
+            });
+            const text = await res.text();
+            let data = null;
+            try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+            if (!res.ok) {
+                const err = new Error(data?.error || `HTTP ${res.status}`);
+                err.status = res.status;
+                err.data = data;
+                throw err;
+            }
+            return data || {};
+        } finally {
+            clearTimeout(timer);
+        }
+    };
+
+    const detectServerMode = async () => {
+        try {
+            const health = await apiRequest('/v1/health', { timeoutMs: 6000 });
+            return {
+                available: true,
+                multitenant: health?.mode === 'server-multitenant',
+                initialized: Boolean(health?.initialized)
+            };
+        } catch {
+            return { available: false, multitenant: false, initialized: false };
+        }
+    };
+
+    const bootstrap = () => apiRequest('/v1/auth/bootstrap', { timeoutMs: 8000 });
+    const fetchMe = () => apiRequest('/v1/auth/me', { timeoutMs: 10000 });
+    const login = (payload) => apiRequest('/v1/auth/login', { method: 'POST', body: payload });
+    const register = (payload) => apiRequest('/v1/auth/register', { method: 'POST', body: payload });
+    const logout = () => apiRequest('/v1/auth/logout', { method: 'POST', body: {} });
+    const changePassword = (payload) => apiRequest('/v1/auth/password', { method: 'POST', body: payload });
+    const revokeSession = (sessionId) => apiRequest(`/v1/auth/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+
+    // --- 管理员接口 ---
+    const adminListUsers = () => apiRequest('/v1/admin/users');
+    const adminCreateUser = (payload) => apiRequest('/v1/admin/users', { method: 'POST', body: payload });
+    const adminUpdateUser = (id, patch) => apiRequest(`/v1/admin/users/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch });
+    const adminResetPassword = (id, newPassword) => apiRequest(`/v1/admin/users/${encodeURIComponent(id)}/reset-password`, { method: 'POST', body: { newPassword } });
+    const adminUpdateSystem = (patch) => apiRequest('/v1/admin/system', { method: 'PATCH', body: patch });
+    const adminCreateInvite = (payload) => apiRequest('/v1/admin/invites', { method: 'POST', body: payload });
+    const adminDeleteInvite = (code) => apiRequest(`/v1/admin/invites/${encodeURIComponent(code)}`, { method: 'DELETE' });
+
+    // --- 迁移接口 ---
+    const getLegacyMigrationStatus = () => apiRequest('/v1/migration/legacy-status');
+    const importLegacyServerState = () => apiRequest('/v1/migration/import-server-state', { method: 'POST', body: {}, timeoutMs: 120_000 });
+    const importLegacyClientPayload = (payload) => apiRequest('/v1/migration/import-client-payload', { method: 'POST', body: { payload }, timeoutMs: 120_000 });
+
+    const clearSettingsSecret = async (secretKey) => {
+        const res = await apiRequest('/v1/settings', {
+            method: 'PUT',
+            body: { clearSecrets: [secretKey] }
+        });
+        if (res.secretStatus) cachedSecretStatus = res.secretStatus;
+        if (res.revision) settingsRevision = res.revision;
+        return res;
+    };
+
+    const getSecretStatus = () => cachedSecretStatus;
+    const isProviderKeyConfiguredOnServer = (providerId) => {
+        const pid = String(providerId || '').trim();
+        if (pid && cachedSecretStatus?.apiProviderKeys?.[pid]?.configured) return true;
+        return Boolean(cachedSecretStatus?.top?.apiKey?.configured && !pid);
+    };
+
+    const ensureBundleLoaded = async (force = false) => {
+        if (cachedBundle && !force) return cachedBundle;
+        const bundle = await apiRequest('/v1/settings');
+        cachedBundle = bundle;
+        cachedSecretStatus = bundle.secretStatus || { top: {}, apiProviderKeys: {} };
+        settingsRevision = Number(bundle.revision) || 1;
+        return cachedBundle;
+    };
+
+    const invalidateBundleCache = () => { cachedBundle = null; };
+
+    // --- 服务端细粒度存储适配器（注入 window.RPHubStorage，彻底替代 IndexedDB 主存储与整包同步）---
+    const createServerStorageAdapter = () => {
+        let pendingSettingsPatch = {};
+        let flushTimer = null;
+        let flushResolvers = [];
+
+        const flushSettingsBundle = async () => {
+            const patch = pendingSettingsPatch;
+            pendingSettingsPatch = {};
+            const resolvers = flushResolvers;
+            flushResolvers = [];
+            flushTimer = null;
+            if (!Object.keys(patch).length) {
+                resolvers.forEach(r => r.resolve());
+                return;
+            }
+            try {
+                const res = await apiRequest('/v1/settings', { method: 'PUT', body: patch });
+                if (res.secretStatus) cachedSecretStatus = res.secretStatus;
+                if (res.revision) settingsRevision = res.revision;
+                if (cachedBundle) Object.assign(cachedBundle, patch, { revision: settingsRevision, secretStatus: cachedSecretStatus });
+                resolvers.forEach(r => r.resolve(res));
+            } catch (error) {
+                resolvers.forEach(r => r.reject(error));
+            }
+        };
+
+        const queueSettingsField = (field, value) => new Promise((resolve, reject) => {
+            pendingSettingsPatch[field] = value;
+            flushResolvers.push({ resolve, reject });
+            clearTimeout(flushTimer);
+            flushTimer = setTimeout(flushSettingsBundle, 80);
+        });
+
+        return {
+            getStoredValue: async (name) => {
+                if (SETTINGS_BUNDLE_KEYS.has(name)) {
+                    const b = await ensureBundleLoaded();
+                    if (name === 'settings') return Object.keys(b.settings || {}).length ? b.settings : undefined;
+                    if (name === 'memory_settings') return Object.keys(b.memorySettings || {}).length ? b.memorySettings : undefined;
+                    if (name === 'worldinfo_settings') return Object.keys(b.worldinfoSettings || {}).length ? b.worldinfoSettings : undefined;
+                    if (name === 'user') return Object.keys(b.userPersona || {}).length ? b.userPersona : undefined;
+                    if (name === 'user_profiles') return Array.isArray(b.userProfiles) && b.userProfiles.length ? b.userProfiles : undefined;
+                    if (name === 'active_profile_id') return b.activeProfileId || undefined;
+                    if (name === 'last_active_char') return b.lastActiveCharUuid !== '' ? Number(b.lastActiveCharUuid) : undefined;
+                }
+                if (name === 'characters') {
+                    const res = await apiRequest('/v1/characters');
+                    return Array.isArray(res.characters) && res.characters.length ? res.characters : undefined;
+                }
+                if (COLLECTION_KEYS.has(name)) {
+                    const res = await apiRequest(`/v1/collections/${encodeURIComponent(name)}`);
+                    return res.data ?? undefined;
+                }
+                if (name === 'generated_images_cache') {
+                    const res = await apiRequest('/v1/image-cache');
+                    return res.data && Object.keys(res.data).length ? res.data : undefined;
+                }
+                if (name === 'token_usage_history') {
+                    const res = await apiRequest('/v1/usage');
+                    return Array.isArray(res.data) && res.data.length ? res.data : undefined;
+                }
+                return undefined;
+            },
+            setStoredValue: async (name, value) => {
+                if (name === 'settings') return queueSettingsField('settings', value);
+                if (name === 'memory_settings') return queueSettingsField('memorySettings', value);
+                if (name === 'worldinfo_settings') return queueSettingsField('worldinfoSettings', value);
+                if (name === 'user') return queueSettingsField('userPersona', value);
+                if (name === 'user_profiles') return queueSettingsField('userProfiles', value);
+                if (name === 'active_profile_id') return queueSettingsField('activeProfileId', value);
+                if (name === 'last_active_char') return queueSettingsField('lastActiveCharUuid', String(value ?? ''));
+                if (name === 'characters') {
+                    return apiRequest('/v1/characters', { method: 'PUT', body: { characters: value } });
+                }
+                if (COLLECTION_KEYS.has(name)) {
+                    return apiRequest(`/v1/collections/${encodeURIComponent(name)}`, { method: 'PUT', body: { data: value } });
+                }
+                if (name === 'generated_images_cache') {
+                    return apiRequest('/v1/image-cache', { method: 'PUT', body: { data: value } });
+                }
+                if (name === 'token_usage_history') {
+                    return apiRequest('/v1/usage', { method: 'PUT', body: { data: value } });
+                }
+            },
+            deleteStoredValue: async (name) => {
+                if (COLLECTION_KEYS.has(name)) {
+                    return apiRequest(`/v1/collections/${encodeURIComponent(name)}`, { method: 'PUT', body: { data: null } });
+                }
+            },
+            getScopedStoredValue: async (name, id) => {
+                const res = await apiRequest(`/v1/scoped/${encodeURIComponent(name)}/${encodeURIComponent(id)}`);
+                return res.data ?? undefined;
+            },
+            setScopedStoredValue: async (name, id, value) => {
+                return apiRequest(`/v1/scoped/${encodeURIComponent(name)}/${encodeURIComponent(id)}`, {
+                    method: 'PUT',
+                    body: { data: value }
+                });
+            },
+            deleteScopedStoredValue: async (name, id) => {
+                return apiRequest(`/v1/scoped/${encodeURIComponent(name)}/${encodeURIComponent(id)}`, {
+                    method: 'DELETE'
+                });
+            },
+            listScopedKeys: async () => {
+                const res = await apiRequest('/v1/scoped-keys');
+                return Array.isArray(res.keys) ? res.keys : [];
+            }
+        };
+    };
+
+    // --- SSE 多端实时同步 ---
+    const connectEvents = (onSyncEvent, onStateChange) => {
+        disconnectEvents();
+        if (typeof EventSource === 'undefined') return;
+        const url = `${API_BASE}/v1/events?clientId=${encodeURIComponent(CLIENT_ID)}`;
+        eventSource = new EventSource(url, { withCredentials: true });
+        eventSource.addEventListener('ready', () => onStateChange?.('connected'));
+        eventSource.addEventListener('sync', (evt) => {
+            try {
+                const payload = JSON.parse(evt.data);
+                if (payload?.entity === 'settings') invalidateBundleCache();
+                onSyncEvent?.(payload);
+            } catch { }
+        });
+        eventSource.onerror = () => onStateChange?.('reconnecting');
+    };
+
+    const disconnectEvents = () => {
+        if (eventSource) {
+            try { eventSource.close(); } catch { }
+            eventSource = null;
+        }
+    };
+
+    // --- 加密密钥服务端代理（浏览器无需接触明文 API Key）---
+    const fetchProxyModels = ({ apiUrl, providerId, apiKey }) => apiRequest('/v1/proxy/models', {
+        method: 'POST',
+        body: { apiUrl, providerId, apiKey },
+        timeoutMs: 30_000
+    });
+
+    window.RPHubServer = Object.freeze({
+        apiBase: API_BASE,
+        clientId: CLIENT_ID,
+        detectServerMode,
+        bootstrap,
+        fetchMe,
+        login,
+        register,
+        logout,
+        changePassword,
+        revokeSession,
+        adminListUsers,
+        adminCreateUser,
+        adminUpdateUser,
+        adminResetPassword,
+        adminUpdateSystem,
+        adminCreateInvite,
+        adminDeleteInvite,
+        getLegacyMigrationStatus,
+        importLegacyServerState,
+        importLegacyClientPayload,
+        clearSettingsSecret,
+        getSecretStatus,
+        isProviderKeyConfiguredOnServer,
+        ensureBundleLoaded,
+        invalidateBundleCache,
+        createServerStorageAdapter,
+        connectEvents,
+        disconnectEvents,
+        fetchProxyModels
+    });
+})();

@@ -108,7 +108,9 @@ export class AcpRuntimeBridge {
                 ? (() => { try { const parsed = JSON.parse(process.env.ACP_LOGIN_ARGS_JSON); return Array.isArray(parsed) ? parsed.map(String) : ['acp', '--login']; } catch { return ['acp', '--login']; } })()
                 : ['acp', '--login']);
         this.dataDir = options.dataDir || process.env.DATA_DIR || os.tmpdir();
+        this.homeDir = options.homeDir ? path.resolve(options.homeDir) : '';
         this.workspaceDir = options.workspaceDir || path.join(this.dataDir, 'acp-workspace');
+        this.probeCooldownMs = Math.max(0, Number(options.probeCooldownMs ?? 60_000));
         this.log = typeof options.log === 'function' ? options.log : (...args) => console.log(new Date().toISOString(), ...args);
         this.enableUsageCli = options.enableUsageCli ?? !process.env.ACP_ARGS_JSON;
 
@@ -129,6 +131,8 @@ export class AcpRuntimeBridge {
         this.cachedConfigOptions = [];
         this.cachedCurrentModelId = '';
         this.lastAuthOkAt = 0;
+        this.lastProbeAt = 0;
+        this.lastActivityAt = Date.now();
 
         // 对话会话缓存：conversationKey -> { sessionId, systemHash, modelId, thoughtLevel, confirmedPrefixCount, confirmedPrefixHash, updatedAt, busy }
         this.sessions = new Map();
@@ -140,7 +144,23 @@ export class AcpRuntimeBridge {
 
     async ensureWorkspaceDir() {
         await fs.mkdir(this.workspaceDir, { recursive: true });
+        if (this.homeDir) {
+            await fs.mkdir(path.join(this.homeDir, '.gemini'), { recursive: true, mode: 0o700 });
+            await fs.mkdir(path.join(this.homeDir, '.config'), { recursive: true, mode: 0o700 });
+            await fs.mkdir(path.join(this.homeDir, '.local', 'share'), { recursive: true, mode: 0o700 });
+        }
         return this.workspaceDir;
+    }
+
+    _buildChildEnv() {
+        if (!this.homeDir) return process.env;
+        return {
+            ...process.env,
+            HOME: this.homeDir,
+            USERPROFILE: this.homeDir,
+            XDG_CONFIG_HOME: path.join(this.homeDir, '.config'),
+            XDG_DATA_HOME: path.join(this.homeDir, '.local', 'share')
+        };
     }
 
     isProcessAlive() {
@@ -148,6 +168,7 @@ export class AcpRuntimeBridge {
     }
 
     async ensureConnected() {
+        this.lastActivityAt = Date.now();
         if (this.disposed) throw new Error('ACP Runtime 已关闭');
         if (this.initialized && this.isProcessAlive()) return;
         if (this.initPromise) return this.initPromise;
@@ -160,6 +181,7 @@ export class AcpRuntimeBridge {
             try {
                 child = spawn(this.binary, this.args, {
                     cwd: this.workspaceDir,
+                    env: this._buildChildEnv(),
                     stdio: ['pipe', 'pipe', 'pipe'],
                     windowsHide: true
                 });
@@ -423,7 +445,7 @@ export class AcpRuntimeBridge {
     async _probeQuotaSummary() {
         if (!this.enableUsageCli) return null;
         return new Promise((resolve) => {
-            execFile(this.binary, ['usage', '--json'], { timeout: 6000, windowsHide: true }, (error, stdout) => {
+            execFile(this.binary, ['usage', '--json'], { timeout: 6000, env: this._buildChildEnv(), windowsHide: true }, (error, stdout) => {
                 if (error || !stdout) return resolve(null);
                 try {
                     const parsed = JSON.parse(String(stdout).trim());
@@ -470,8 +492,10 @@ export class AcpRuntimeBridge {
             };
         }
 
-        const shouldProbeSession = refreshModels || !this.cachedModels.length || !this.lastAuthOkAt;
+        const cooldownExpired = !this.lastProbeAt || (Date.now() - this.lastProbeAt >= this.probeCooldownMs);
+        const shouldProbeSession = refreshModels || (!this.cachedModels.length && !this.lastAuthOkAt) || (!this.lastAuthOkAt && cooldownExpired);
         if (shouldProbeSession) {
+            this.lastProbeAt = Date.now();
             try {
                 const probe = await this._sendRequest('session/new', {
                     cwd: this.workspaceDir,
@@ -568,6 +592,7 @@ export class AcpRuntimeBridge {
         const loginSessionId = crypto.randomUUID();
         const child = spawn(this.binary, this.loginArgs, {
             cwd: this.workspaceDir,
+            env: this._buildChildEnv(),
             stdio: ['pipe', 'pipe', 'pipe'],
             windowsHide: true
         });

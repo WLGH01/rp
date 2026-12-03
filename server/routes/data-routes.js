@@ -1,0 +1,275 @@
+// 核心业务 CRUD、媒体文件隔离访问、Tag 代理与旧版数据迁移路由（全部强制绑定 req.user.id）。
+import fs from 'node:fs';
+import { buildCorsHeaders, getClientIp } from '../config.js';
+import { readJsonBody, sendJson } from '../http-utils.js';
+
+const DANBOORU_TAGS_ENDPOINT = process.env.TAG_LOOKUP_DANBOORU_URL || 'https://danbooru.donmai.us/tags.json';
+const SAFEBOORU_TAGS_ENDPOINT = process.env.TAG_LOOKUP_FALLBACK_URL || 'https://safebooru.org/index.php';
+const DANBOORU_CATEGORY_NAMES = { 0: 'general', 1: 'artist', 3: 'copyright', 4: 'character', 5: 'meta' };
+
+const fetchTagLookup = async (body) => {
+    const query = String(body?.query || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+    if (!query) throw Object.assign(new Error('缺少 query'), { statusCode: 400 });
+    const limit = Math.max(1, Math.min(20, Number(body?.limit) || 8));
+
+    const fetchWithTimeout = async (targetUrl, headers) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15_000);
+        try {
+            return await fetch(targetUrl, { headers, signal: controller.signal });
+        } finally {
+            clearTimeout(timer);
+        }
+    };
+
+    try {
+        const u = new URL(DANBOORU_TAGS_ENDPOINT);
+        u.searchParams.set('search[name_matches]', `*${query.replace(/\s+/g, '_')}*`);
+        u.searchParams.set('search[order]', 'count');
+        u.searchParams.set('limit', String(limit));
+        const res = await fetchWithTimeout(u.href, { Accept: 'application/json', 'User-Agent': 'RP-Hub/2.0' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = JSON.parse(await res.text());
+        return {
+            source: 'danbooru',
+            items: (Array.isArray(data) ? data : []).filter(i => i?.name).slice(0, limit).map((item, idx) => ({
+                index: idx + 1,
+                tag: String(item.name).replace(/_/g, ' '),
+                category: DANBOORU_CATEGORY_NAMES[item.category] || String(item.category ?? ''),
+                post_count: Number(item.post_count) || 0,
+                sourceType: 'tag'
+            }))
+        };
+    } catch {
+        const u = new URL(SAFEBOORU_TAGS_ENDPOINT);
+        u.searchParams.set('page', 'dapi');
+        u.searchParams.set('s', 'tag');
+        u.searchParams.set('q', 'index');
+        u.searchParams.set('limit', String(limit));
+        u.searchParams.set('name_pattern', `%${query.replace(/\s+/g, '_')}%`);
+        const res = await fetchWithTimeout(u.href, { Accept: 'text/xml, application/xml', 'User-Agent': 'RP-Hub/2.0' });
+        if (!res.ok) throw new Error(`Safebooru HTTP ${res.status}`);
+        const xml = await res.text();
+        const items = [];
+        for (const match of xml.matchAll(/<tag\b([^>]*?)\/?>/g)) {
+            const attrs = match[1] || '';
+            const name = /\bname="([^"]*)"/.exec(attrs)?.[1] || '';
+            if (!name) continue;
+            items.push({
+                index: items.length + 1,
+                tag: name.replace(/_/g, ' '),
+                category: DANBOORU_CATEGORY_NAMES[/\btype="(\d+)"/.exec(attrs)?.[1] || ''] || '',
+                post_count: Number(/\bcount="(\d+)"/.exec(attrs)?.[1]) || 0,
+                sourceType: 'tag'
+            });
+            if (items.length >= limit) break;
+        }
+        return { source: 'safebooru', items };
+    }
+};
+
+export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus }) => {
+    const clientIdOf = (req) => String(req.headers['x-rphub-client-id'] || '').trim().slice(0, 80);
+
+    return async (req, res, url, auth) => {
+        const uid = auth.user.id;
+        const clientId = clientIdOf(req);
+        const p = url.pathname;
+
+        // --- 1. 设置与脱敏凭据状态 ---
+        if (p === '/v1/settings') {
+            if (req.method === 'GET') {
+                return sendJson(req, res, config, 200, { ok: true, ...dataRepo.getSettingsBundle(uid) });
+            }
+            if (req.method === 'PUT') {
+                const body = await readJsonBody(req, config.maxJsonBodyBytes);
+                const expectedRev = req.headers['if-match'] ?? body?.expectedRevision ?? null;
+                const saved = dataRepo.saveSettingsBundle(uid, body || {}, { expectedRevision: expectedRev });
+                eventBus.publish(uid, { entity: 'settings', revision: saved.revision }, { excludeClientId: clientId });
+                return sendJson(req, res, config, 200, { ok: true, ...saved });
+            }
+        }
+
+        // --- 2. 角色卡 ---
+        if (p === '/v1/characters') {
+            if (req.method === 'GET') {
+                return sendJson(req, res, config, 200, { ok: true, characters: dataRepo.listCharacters(uid) });
+            }
+            if (req.method === 'PUT') {
+                const body = await readJsonBody(req, config.maxJsonBodyBytes);
+                const saved = dataRepo.replaceCharacters(uid, body?.characters ?? body);
+                eventBus.publish(uid, { entity: 'characters', count: saved.count }, { excludeClientId: clientId });
+                return sendJson(req, res, config, 200, { ok: true, ...saved, characters: dataRepo.listCharacters(uid) });
+            }
+            if (req.method === 'POST') {
+                const body = await readJsonBody(req, config.maxJsonBodyBytes);
+                const card = dataRepo.upsertCharacter(uid, body?.character ?? body);
+                eventBus.publish(uid, { entity: 'characters', uuid: card.uuid }, { excludeClientId: clientId });
+                return sendJson(req, res, config, 201, { ok: true, character: card });
+            }
+        }
+        const charDeleteMatch = /^\/v1\/characters\/([^/]+)$/.exec(p);
+        if (charDeleteMatch && req.method === 'DELETE') {
+            const uuid = decodeURIComponent(charDeleteMatch[1]);
+            const deleted = dataRepo.deleteCharacter(uid, uuid);
+            eventBus.publish(uid, { entity: 'characters', deletedUuid: uuid }, { excludeClientId: clientId });
+            return sendJson(req, res, config, 200, { ok: true, deleted });
+        }
+
+        // --- 3. 作用域数据（chat / classic_memories / branches）---
+        if (req.method === 'GET' && p === '/v1/scoped-keys') {
+            return sendJson(req, res, config, 200, { ok: true, keys: dataRepo.listScopedKeys(uid) });
+        }
+        const scopedMatch = /^\/v1\/scoped\/(chat|classic_memories|branches)\/(.+)$/.exec(p);
+        if (scopedMatch) {
+            const name = scopedMatch[1];
+            const scopeId = decodeURIComponent(scopedMatch[2]);
+            if (req.method === 'GET') {
+                if (name === 'chat') return sendJson(req, res, config, 200, { ok: true, data: dataRepo.getChatMessages(uid, scopeId) });
+                if (name === 'classic_memories') return sendJson(req, res, config, 200, { ok: true, data: dataRepo.getMemories(uid, scopeId) });
+                const state = dataRepo.getBranchesState(uid, scopeId);
+                return sendJson(req, res, config, 200, { ok: true, data: state?.data ?? null, revision: state?.revision || 0 });
+            }
+            if (req.method === 'PUT') {
+                const body = await readJsonBody(req, config.maxJsonBodyBytes);
+                let resMeta;
+                if (name === 'chat') resMeta = dataRepo.saveChatMessages(uid, scopeId, body?.data ?? body);
+                else if (name === 'classic_memories') resMeta = dataRepo.saveMemories(uid, scopeId, body?.data ?? body);
+                else resMeta = dataRepo.saveBranchesState(uid, scopeId, body?.data ?? body);
+                eventBus.publish(uid, { entity: name, scopeId }, { excludeClientId: clientId });
+                return sendJson(req, res, config, 200, { ok: true, ...resMeta });
+            }
+            if (req.method === 'DELETE') {
+                dataRepo.deleteScopeData(uid, name, scopeId);
+                eventBus.publish(uid, { entity: name, scopeId, deleted: true }, { excludeClientId: clientId });
+                return sendJson(req, res, config, 200, { ok: true });
+            }
+        }
+
+        // --- 4. 集合类资产（世界书 / 正则 / UI 模板 / 活动工具 / 工坊）---
+        const colMatch = /^\/v1\/collections\/([a-z_]+)$/.exec(p);
+        if (colMatch) {
+            const key = colMatch[1];
+            if (req.method === 'GET') {
+                return sendJson(req, res, config, 200, { ok: true, ...dataRepo.getCollection(uid, key) });
+            }
+            if (req.method === 'PUT') {
+                const body = await readJsonBody(req, config.maxJsonBodyBytes);
+                const expectedRev = req.headers['if-match'] ?? body?.expectedRevision ?? null;
+                const saved = dataRepo.saveCollection(uid, key, body?.data, { expectedRevision: expectedRev });
+                eventBus.publish(uid, { entity: 'collection', key, revision: saved.revision }, { excludeClientId: clientId });
+                return sendJson(req, res, config, 200, { ok: true, ...saved });
+            }
+        }
+
+        // --- 5. 生图缓存 & Token 用量 ---
+        if (p === '/v1/image-cache') {
+            if (req.method === 'GET') return sendJson(req, res, config, 200, { ok: true, data: dataRepo.getImageCache(uid) });
+            if (req.method === 'PUT') {
+                const body = await readJsonBody(req, config.maxJsonBodyBytes);
+                const saved = dataRepo.saveImageCache(uid, body?.data ?? body);
+                eventBus.publish(uid, { entity: 'image_cache' }, { excludeClientId: clientId });
+                return sendJson(req, res, config, 200, { ok: true, ...saved });
+            }
+        }
+
+        if (p === '/v1/usage') {
+            if (req.method === 'GET') return sendJson(req, res, config, 200, { ok: true, data: dataRepo.getTokenUsageHistory(uid) });
+            if (req.method === 'PUT') {
+                const body = await readJsonBody(req, config.maxJsonBodyBytes);
+                const saved = dataRepo.saveTokenUsageHistory(uid, body?.data ?? body);
+                return sendJson(req, res, config, 200, { ok: true, ...saved });
+            }
+        }
+
+        // --- 6. 媒体文件归档与按 user_id 强鉴权读取 ---
+        if ((p === '/v1/files/images' || p === '/v1/images') && req.method === 'POST') {
+            const body = await readJsonBody(req, config.maxJsonBodyBytes);
+            const saved = dataRepo.storeMediaFromDataUrl(uid, {
+                kind: body?.kind === 'avatar' ? 'avatar' : 'generated_image',
+                data: body?.data,
+                meta: {
+                    character: String(body?.character || '').slice(0, 200),
+                    prompt: String(body?.prompt || '').slice(0, 2000),
+                    model: String(body?.model || '').slice(0, 100),
+                    size: String(body?.size || '').slice(0, 50)
+                }
+            });
+            return sendJson(req, res, config, 200, { ok: true, ...saved, apiUrl: saved.url });
+        }
+        if ((p === '/v1/files/stats' || p === '/v1/images') && req.method === 'GET') {
+            return sendJson(req, res, config, 200, { ok: true, ...dataRepo.getMediaStats(uid) });
+        }
+        const fileMatch = /^\/v1\/files\/([^/]+)$/.exec(p);
+        if (fileMatch && req.method === 'GET') {
+            const fileId = decodeURIComponent(fileMatch[1]);
+            const file = dataRepo.getMediaFileForUser(uid, fileId);
+            if (!file || !fs.existsSync(file.absPath)) {
+                return sendJson(req, res, config, 404, { ok: false, error: '文件不存在或无权访问' });
+            }
+            const stat = fs.statSync(file.absPath);
+            res.writeHead(200, {
+                'Content-Type': file.mime || 'application/octet-stream',
+                'Content-Length': stat.size,
+                'Cache-Control': 'private, max-age=604800, immutable',
+                ...buildCorsHeaders(req, config)
+            });
+            fs.createReadStream(file.absPath).pipe(res);
+            return true;
+        }
+
+        // --- 7. Tag 查询代理（需登录）---
+        if (p === '/v1/tag-lookup' && req.method === 'POST') {
+            const body = await readJsonBody(req, 32 * 1024);
+            const result = await fetchTagLookup(body);
+            return sendJson(req, res, config, 200, { ok: true, ...result });
+        }
+
+        // --- 8. 旧版数据平滑迁移 ---
+        if (p === '/v1/migration/legacy-status' && req.method === 'GET') {
+            const canImportServer = auth.user.role === 'admin' && fs.existsSync(config.legacyStateFile);
+            const sizeBytes = canImportServer ? fs.statSync(config.legacyStateFile).size : 0;
+            return sendJson(req, res, config, 200, {
+                ok: true,
+                hasLegacyServerState: canImportServer,
+                sizeBytes
+            });
+        }
+
+        if (p === '/v1/migration/import-server-state' && req.method === 'POST') {
+            if (auth.user.role !== 'admin') {
+                return sendJson(req, res, config, 403, { ok: false, error: '仅超级管理员可导入服务端旧版 state.json' });
+            }
+            if (!fs.existsSync(config.legacyStateFile)) {
+                return sendJson(req, res, config, 404, { ok: false, error: '未在数据目录找到旧版 state.json' });
+            }
+            const raw = JSON.parse(fs.readFileSync(config.legacyStateFile, 'utf8'));
+            const stats = dataRepo.importLegacyPayload(uid, raw?.payload || raw);
+            usersRepo.writeAuditLog({
+                actorUserId: uid,
+                targetUserId: uid,
+                action: 'migration_import_server_state',
+                detail: stats,
+                ipAddress: getClientIp(req, config)
+            });
+            eventBus.publish(uid, { entity: 'full_reload', reason: 'migration' });
+            return sendJson(req, res, config, 200, { ok: true, stats });
+        }
+
+        if (p === '/v1/migration/import-client-payload' && req.method === 'POST') {
+            const body = await readJsonBody(req, config.maxMigrationBodyBytes);
+            const stats = dataRepo.importLegacyPayload(uid, body?.payload || body);
+            usersRepo.writeAuditLog({
+                actorUserId: uid,
+                targetUserId: uid,
+                action: 'migration_import_client_payload',
+                detail: stats,
+                ipAddress: getClientIp(req, config)
+            });
+            eventBus.publish(uid, { entity: 'full_reload', reason: 'migration' }, { excludeClientId: clientId });
+            return sendJson(req, res, config, 200, { ok: true, stats });
+        }
+
+        return false;
+    };
+};

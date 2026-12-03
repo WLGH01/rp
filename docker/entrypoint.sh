@@ -10,24 +10,14 @@ SYNC_PORT="${SYNC_PORT:-3000}"
 DATA_DIR="${DATA_DIR:-/data}"
 
 echo "[entrypoint] 数据目录: ${DATA_DIR}"
-mkdir -p "${DATA_DIR}" "${DATA_DIR}/backups" \
-    "${DATA_DIR}/acp-home/.gemini" \
-    "${DATA_DIR}/acp-home/.config" \
-    "${DATA_DIR}/acp-home/.local/share"
-chmod 700 "${DATA_DIR}/acp-home" "${DATA_DIR}/acp-home/.gemini" 2>/dev/null || true
+mkdir -p "${DATA_DIR}" "${DATA_DIR}/users" "${DATA_DIR}/logs" "${DATA_DIR}/backups"
 
-# 将容器内 /root/.gemini 软链到 /data/acp-home/.gemini（若用户已单独挂载则不覆盖），
-# 使 Unraid 容器更新重建后官方 agy 登录态自动持久化保留。
-if [ ! -e /root/.gemini ] && [ ! -L /root/.gemini ]; then
-    ln -s "${DATA_DIR}/acp-home/.gemini" /root/.gemini
-fi
-
-# 后台守护同步服务：只监听回环地址，由 nginx 反代 /api 访问，不对外暴露端口。
+# 后台守护多租户 C/S 服务端：只监听回环地址，由 nginx 反代 /api 访问，不对外暴露端口。
 (
     while true; do
-        echo "[entrypoint] 启动同步服务 (127.0.0.1:${SYNC_PORT})"
-        PORT="${SYNC_PORT}" HOST=127.0.0.1 DATA_DIR="${DATA_DIR}" node /app/server.js || {
-            echo "[entrypoint] 同步服务退出（code $?），3 秒后重启" >&2
+        echo "[entrypoint] 启动 RP-Hub 多租户服务端 (127.0.0.1:${SYNC_PORT})"
+        PORT="${SYNC_PORT}" HOST=127.0.0.1 DATA_DIR="${DATA_DIR}" node /app/server/index.js || {
+            echo "[entrypoint] 服务端退出（code $?），3 秒后重启" >&2
         }
         sleep 3
     done

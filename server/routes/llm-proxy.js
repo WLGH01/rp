@@ -1,0 +1,156 @@
+// 服务端加密凭据代理转发（SSE 流式透传 + 禁止前端持有明文 API Key）。
+//
+// 作用：
+//   各用户的第三方 API Key 以 AES-256-GCM 静态加密存储在服务端数据库中，
+//   前端接口只获取脱敏状态（如 sk-••••1234），绝不向浏览器下发明文密钥。
+//   当用户发起 LLM 聊天、模型列表、向量或辅助请求时，服务端按 req.user.id 解密对应
+//   providerId 的密钥并直接流式透传上游响应（显式关闭输出缓冲）。
+
+import { Readable } from 'node:stream';
+import { buildCorsHeaders } from '../config.js';
+import { readJsonBody, sendJson } from '../http-utils.js';
+
+const PROXY_BODY_LIMIT = 32 * 1024 * 1024;
+const DEFAULT_TIMEOUT_MS = 180_000;
+
+const buildApiEndpoint = (baseUrl, subPath) => {
+    const root = String(baseUrl || '').trim().replace(/\/+$/, '');
+    const apiRoot = /\/v1$/i.test(root) ? root : `${root}/v1`;
+    return `${apiRoot}/${String(subPath || '').replace(/^\/+/, '')}`;
+};
+
+const validateTargetUrl = (rawUrl) => {
+    let parsed;
+    try {
+        parsed = new URL(String(rawUrl || '').trim());
+    } catch {
+        throw Object.assign(new Error('API 地址格式不合法'), { statusCode: 400 });
+    }
+    if (!/^https?:$/.test(parsed.protocol)) {
+        throw Object.assign(new Error('仅支持 http/https 目标地址'), { statusCode: 400 });
+    }
+    return parsed.href;
+};
+
+export const createLlmProxyHandler = ({ config, dataRepo }) => {
+    const resolveUserProviderKey = (userId, { providerId = '', explicitApiKey = '' } = {}) => {
+        const cleanExplicit = String(explicitApiKey || '').trim();
+        if (cleanExplicit && !cleanExplicit.includes('••••')) return cleanExplicit;
+        const secrets = dataRepo.getDecryptedSecrets(userId);
+        const pid = String(providerId || '').trim();
+        if (pid && secrets?.apiProviderKeys?.[pid]) return String(secrets.apiProviderKeys[pid]).trim();
+        if (secrets?.top?.apiKey) return String(secrets.top.apiKey).trim();
+        return '';
+    };
+
+    return async (req, res, url, auth) => {
+        if (req.method !== 'POST' || !url.pathname.startsWith('/v1/proxy/')) return false;
+
+        const body = await readJsonBody(req, PROXY_BODY_LIMIT);
+        const uid = auth.user.id;
+        const corsHeaders = buildCorsHeaders(req, config);
+
+        if (url.pathname === '/v1/proxy/models') {
+            const targetUrl = validateTargetUrl(buildApiEndpoint(body?.apiUrl, 'models'));
+            const apiKey = resolveUserProviderKey(uid, { providerId: body?.providerId, explicitApiKey: body?.apiKey });
+            if (!apiKey) return sendJson(req, res, config, 400, { ok: false, error: '当前提供商未配置 API Key' });
+
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 25_000);
+            try {
+                const upstream = await fetch(targetUrl, {
+                    method: 'GET',
+                    headers: { Accept: 'application/json', Authorization: `Bearer ${apiKey}` },
+                    signal: controller.signal
+                });
+                const text = await upstream.text();
+                res.writeHead(upstream.status, {
+                    'Content-Type': upstream.headers.get('content-type') || 'application/json; charset=utf-8',
+                    'Cache-Control': 'no-store',
+                    ...corsHeaders
+                });
+                res.end(text);
+                return true;
+            } catch (error) {
+                return sendJson(req, res, config, 502, { ok: false, error: `拉取模型列表失败：${error.message}` });
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+
+        if (url.pathname === '/v1/proxy/chat/completions' || url.pathname === '/v1/proxy/embeddings') {
+            const subPath = url.pathname.endsWith('/embeddings') ? 'embeddings' : 'chat/completions';
+            const targetUrl = validateTargetUrl(buildApiEndpoint(body?.apiUrl, subPath));
+            const apiKey = resolveUserProviderKey(uid, { providerId: body?.providerId, explicitApiKey: body?.apiKey });
+            if (!apiKey) return sendJson(req, res, config, 400, { ok: false, error: '当前提供商未配置 API Key' });
+
+            const upstreamPayload = body?.payload && typeof body.payload === 'object' ? body.payload : {};
+            const isStream = Boolean(upstreamPayload.stream);
+            const controller = new AbortController();
+            const onClientClose = () => {
+                if (!res.writableEnded) controller.abort();
+            };
+            res.on('close', onClientClose);
+
+            let timer = setTimeout(() => controller.abort(), Math.max(15_000, Number(body?.timeoutMs) || DEFAULT_TIMEOUT_MS));
+            const touch = () => {
+                clearTimeout(timer);
+                timer = setTimeout(() => controller.abort(), Math.max(15_000, Number(body?.timeoutMs) || DEFAULT_TIMEOUT_MS));
+            };
+
+            try {
+                const upstream = await fetch(targetUrl, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Accept: isStream ? 'text/event-stream, application/json' : 'application/json',
+                        Authorization: `Bearer ${apiKey}`
+                    },
+                    body: JSON.stringify(upstreamPayload),
+                    signal: controller.signal
+                });
+                touch();
+
+                const contentType = upstream.headers.get('content-type') || (isStream ? 'text/event-stream; charset=utf-8' : 'application/json; charset=utf-8');
+                res.writeHead(upstream.status, {
+                    'Content-Type': contentType,
+                    'Cache-Control': 'no-cache, no-store, must-revalidate',
+                    ...(isStream ? { Connection: 'keep-alive', 'X-Accel-Buffering': 'no' } : {}),
+                    ...corsHeaders
+                });
+                res.flushHeaders?.();
+
+                if (!upstream.body) {
+                    res.end();
+                    return true;
+                }
+                const nodeStream = Readable.fromWeb(upstream.body);
+                nodeStream.on('data', (chunk) => {
+                    touch();
+                    if (!res.writableEnded && !res.destroyed) res.write(chunk);
+                });
+                await new Promise((resolve, reject) => {
+                    nodeStream.on('end', resolve);
+                    nodeStream.on('error', reject);
+                });
+                if (!res.writableEnded) res.end();
+                return true;
+            } catch (error) {
+                if (controller.signal.aborted) {
+                    if (!res.writableEnded) res.end();
+                    return true;
+                }
+                if (!res.headersSent) {
+                    return sendJson(req, res, config, 502, { ok: false, error: `上游接口请求失败：${error.message}` });
+                }
+                if (!res.writableEnded) res.end();
+                return true;
+            } finally {
+                clearTimeout(timer);
+                res.off('close', onClientClose);
+            }
+        }
+
+        return false;
+    };
+};

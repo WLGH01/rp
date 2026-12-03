@@ -5,6 +5,7 @@ const { AppNavigation } = window.RPHubLayoutComponents;
 const { requestChatCompletion, requestJson } = window.RPHubApiClient;
 const { buildApiEndpoint, buildUserInputToolMessages } = window.RPHubApiUtils;
 const acpProvider = window.RPHubAcpProvider;
+const serverClient = window.RPHubServer;
 const {
     ActionConfirmModal,
     ActiveToolEditorModal,
@@ -116,6 +117,7 @@ const {
     deleteScopedStoredValue,
     deleteStorageKeys,
     deleteStoredValue,
+    enableServerStorage,
     getLegacyDb,
     getMainDb,
     getScopedStoredValue,
@@ -123,6 +125,7 @@ const {
     getStorageLogicalKey,
     initDB,
     isDatabaseClosingError,
+    isServerStorageEnabled,
     readStorageKeys,
     scanStorageEntries,
     setScopedStoredValue,
@@ -1157,6 +1160,283 @@ let removedProviderConfigCleared = false;
                 || { id: '', name: '未选择地址', apiUrl: String(settings.apiUrl || ''), icon: '', builtin: false };
         });
         const isCustomApiProvider = computed(() => isCustomApiProviderId(selectedApiProvider.value.id));
+        // --- C/S 服务端多租户认证、管理与实时同步状态 ---
+        const serverAuth = reactive({
+            enabled: false,
+            checked: false,
+            showAuthGate: false,
+            mode: 'login', // 'login' | 'register'
+            needsFirstAdmin: false,
+            allowRegistration: false,
+            user: null,
+            currentSessionId: '',
+            sessions: [],
+            sseStatus: 'disconnected', // 'connected' | 'reconnecting' | 'disconnected'
+            busy: false,
+            error: '',
+            form: { username: '', displayName: '', password: '', confirmPassword: '', inviteCode: '' },
+            passwordForm: { currentPassword: '', newPassword: '', confirmPassword: '' },
+            secretStatus: { top: {}, apiProviderKeys: {} },
+            legacyStatus: { hasLegacyServerState: false, sizeBytes: 0, busy: false, result: '' }
+        });
+        const adminState = reactive({
+            loading: false,
+            users: [],
+            invites: [],
+            allowRegistration: false,
+            activeAcpUsers: 0,
+            newUser: { username: '', displayName: '', password: '', role: 'user', acpEnabled: false, storageQuotaMb: 1024 },
+            newInviteNote: ''
+        });
+        let _bootstrappedAppData = false;
+        const syncSecretStatusFromServer = () => {
+            const st = serverClient?.getSecretStatus?.();
+            if (st) serverAuth.secretStatus = JSON.parse(JSON.stringify(st));
+        };
+        const currentProviderMaskedKey = computed(() => {
+            if (!serverAuth.enabled) return '';
+            const pid = String(settings.apiProviderId || selectedApiProvider.value?.id || '').trim();
+            const entry = serverAuth.secretStatus?.apiProviderKeys?.[pid];
+            return entry?.configured ? entry.masked : '';
+        });
+        const clearCurrentProviderSecret = async () => {
+            const pid = String(settings.apiProviderId || selectedApiProvider.value?.id || '').trim();
+            if (!pid || !serverAuth.enabled) return;
+            try {
+                await serverClient.clearSettingsSecret(`apiProviderKeys.${pid}`);
+                syncSecretStatusFromServer();
+                settings.apiKey = '';
+                if (settings.apiProviderKeys) settings.apiProviderKeys[pid] = '';
+                showToast('已清除该提供商的服务端加密密钥', 'success');
+            } catch (error) {
+                showToast(error?.message || '清除密钥失败', 'error');
+            }
+        };
+        const refreshAdminPanel = async () => {
+            if (serverAuth.user?.role !== 'admin') return;
+            adminState.loading = true;
+            try {
+                const res = await serverClient.adminListUsers();
+                adminState.users = Array.isArray(res.users) ? res.users : [];
+                adminState.invites = Array.isArray(res.invites) ? res.invites : [];
+                adminState.allowRegistration = Boolean(res.system?.allowRegistration);
+                adminState.activeAcpUsers = Number(res.system?.activeAcpUsers) || 0;
+            } catch (error) {
+                showToast(error?.message || '加载管理员列表失败', 'error');
+            } finally {
+                adminState.loading = false;
+            }
+        };
+        const refreshServerAccountInfo = async () => {
+            if (!serverAuth.enabled || !serverAuth.user) return;
+            try {
+                const me = await serverClient.fetchMe();
+                serverAuth.user = me.user;
+                serverAuth.currentSessionId = me.currentSessionId || '';
+                serverAuth.sessions = Array.isArray(me.sessions) ? me.sessions : [];
+                serverAuth.allowRegistration = Boolean(me.system?.allowRegistration);
+                const legacy = await serverClient.getLegacyMigrationStatus().catch(() => null);
+                if (legacy?.ok) {
+                    serverAuth.legacyStatus.hasLegacyServerState = Boolean(legacy.hasLegacyServerState);
+                    serverAuth.legacyStatus.sizeBytes = Number(legacy.sizeBytes) || 0;
+                }
+                if (me.user?.role === 'admin') await refreshAdminPanel();
+            } catch (error) {
+                if (error?.status === 401) {
+                    serverAuth.user = null;
+                    serverAuth.showAuthGate = true;
+                    serverClient.disconnectEvents();
+                }
+            }
+        };
+        const handleRemoteSyncEvent = async (evt) => {
+            if (!evt || !_initComplete) return;
+            if (evt.entity === 'full_reload') {
+                showToast('另一台设备已导入数据，正在刷新页面...', 'info');
+                setTimeout(() => window.location.reload(), 600);
+                return;
+            }
+            if (evt.entity === 'chat' && !isGenerating.value && currentCharacter.value?.uuid) {
+                const activeScope = getStoryBranchScopeId(currentCharacter.value.uuid);
+                if (evt.scopeId === activeScope) {
+                    try {
+                        chatHistory.value = await loadStoredChatHistory(currentCharacter.value, currentCharacterIndex.value, activeScope);
+                        await scrollChatToBottom();
+                    } catch { }
+                }
+            } else if (evt.entity === 'settings') {
+                serverClient.ensureBundleLoaded(true).then(syncSecretStatusFromServer).catch(() => {});
+            }
+        };
+        const submitServerAuth = async () => {
+            if (serverAuth.busy) return;
+            const { username, displayName, password, confirmPassword, inviteCode } = serverAuth.form;
+            if (!String(username || '').trim() || !String(password || '')) {
+                serverAuth.error = '请填写用户名和密码';
+                return;
+            }
+            const isRegister = serverAuth.mode === 'register' || serverAuth.needsFirstAdmin;
+            if (isRegister && password !== confirmPassword) {
+                serverAuth.error = '两次输入的密码不一致';
+                return;
+            }
+            serverAuth.busy = true;
+            serverAuth.error = '';
+            try {
+                const res = isRegister
+                    ? await serverClient.register({ username, displayName, password, inviteCode })
+                    : await serverClient.login({ username, password });
+                serverAuth.user = res.user;
+                serverAuth.needsFirstAdmin = false;
+                serverAuth.showAuthGate = false;
+                serverAuth.form.password = '';
+                serverAuth.form.confirmPassword = '';
+                serverAuth.form.inviteCode = '';
+                await activateServerSessionAndLoad();
+                showToast(isRegister ? `欢迎，${res.user.displayName || res.user.username}！` : `已登录：${res.user.displayName || res.user.username}`, 'success');
+            } catch (error) {
+                serverAuth.error = error?.message || '认证失败';
+            } finally {
+                serverAuth.busy = false;
+            }
+        };
+        const logoutServerAccount = async () => {
+            try { await serverClient.logout(); } catch { }
+            serverClient.disconnectEvents();
+            enableServerStorage(null);
+            window.location.reload();
+        };
+        const submitChangePassword = async () => {
+            const { currentPassword, newPassword, confirmPassword } = serverAuth.passwordForm;
+            if (!currentPassword || !newPassword) {
+                showToast('请填写当前密码和新密码', 'warning');
+                return;
+            }
+            if (newPassword !== confirmPassword) {
+                showToast('两次输入的新密码不一致', 'warning');
+                return;
+            }
+            try {
+                await serverClient.changePassword({ currentPassword, newPassword });
+                serverAuth.passwordForm.currentPassword = '';
+                serverAuth.passwordForm.newPassword = '';
+                serverAuth.passwordForm.confirmPassword = '';
+                showToast('密码已修改，其它设备已自动下线', 'success');
+                await refreshServerAccountInfo();
+            } catch (error) {
+                showToast(error?.message || '修改密码失败', 'error');
+            }
+        };
+        const revokeServerSession = async (sid) => {
+            try {
+                await serverClient.revokeSession(sid);
+                showToast('已将该设备下线', 'success');
+                await refreshServerAccountInfo();
+            } catch (error) {
+                showToast(error?.message || '操作失败', 'error');
+            }
+        };
+        const adminToggleRegistration = async () => {
+            try {
+                const res = await serverClient.adminUpdateSystem({ allowRegistration: !adminState.allowRegistration });
+                adminState.allowRegistration = Boolean(res.system?.allowRegistration);
+                serverAuth.allowRegistration = adminState.allowRegistration;
+                showToast(adminState.allowRegistration ? '已开启公开注册' : '已关闭公开注册', 'success');
+            } catch (error) {
+                showToast(error?.message || '更新注册开关失败', 'error');
+            }
+        };
+        const adminCreateUserAccount = async () => {
+            const u = adminState.newUser;
+            if (!u.username.trim() || !u.password) {
+                showToast('请填写新账号的用户名和初始密码', 'warning');
+                return;
+            }
+            try {
+                await serverClient.adminCreateUser({ ...u });
+                adminState.newUser.username = '';
+                adminState.newUser.displayName = '';
+                adminState.newUser.password = '';
+                showToast('账号创建成功', 'success');
+                await refreshAdminPanel();
+            } catch (error) {
+                showToast(error?.message || '创建账号失败', 'error');
+            }
+        };
+        const adminPatchUser = async (targetUser, patch) => {
+            try {
+                await serverClient.adminUpdateUser(targetUser.id, patch);
+                showToast('账号状态已更新', 'success');
+                await refreshAdminPanel();
+                if (targetUser.id === serverAuth.user?.id) await refreshServerAccountInfo();
+            } catch (error) {
+                showToast(error?.message || '更新账号失败', 'error');
+            }
+        };
+        const adminResetUserPassword = async (targetUser) => {
+            const nextPwd = window.prompt(`为账号「${targetUser.username}」设置新密码（至少 6 位）：`);
+            if (!nextPwd) return;
+            try {
+                await serverClient.adminResetPassword(targetUser.id, nextPwd);
+                showToast(`已重置 ${targetUser.username} 的密码并强制下线`, 'success');
+            } catch (error) {
+                showToast(error?.message || '重置密码失败', 'error');
+            }
+        };
+        const adminGenerateInvite = async () => {
+            try {
+                const res = await serverClient.adminCreateInvite({ note: adminState.newInviteNote, expiresInHours: 72 });
+                adminState.newInviteNote = '';
+                if (res?.invite?.code) {
+                    try { await navigator.clipboard.writeText(res.invite.code); } catch { }
+                    showToast(`邀请码已生成并复制：${res.invite.code}`, 'success');
+                }
+                await refreshAdminPanel();
+            } catch (error) {
+                showToast(error?.message || '生成邀请码失败', 'error');
+            }
+        };
+        const adminRevokeInvite = async (code) => {
+            try {
+                await serverClient.adminDeleteInvite(code);
+                await refreshAdminPanel();
+            } catch (error) {
+                showToast(error?.message || '删除邀请码失败', 'error');
+            }
+        };
+        const importLegacyServerData = async () => {
+            confirmAction('将把服务端数据目录中的旧版 state.json 导入并绑定到当前账号（头像自动剥离、API 密钥自动加密），是否继续？', async () => {
+                serverAuth.legacyStatus.busy = true;
+                try {
+                    const res = await serverClient.importLegacyServerState();
+                    serverAuth.legacyStatus.result = `迁移完成：角色 ${res.stats?.characters || 0} 个、对话 ${res.stats?.chats || 0} 条、记忆 ${res.stats?.memories || 0} 组`;
+                    showToast(serverAuth.legacyStatus.result, 'success');
+                    setTimeout(() => window.location.reload(), 900);
+                } catch (error) {
+                    showToast(error?.message || '迁移失败', 'error');
+                } finally {
+                    serverAuth.legacyStatus.busy = false;
+                }
+            });
+        };
+        const importLegacyBrowserData = async () => {
+            confirmAction('将把当前浏览器本地 IndexedDB 中的历史角色卡、聊天记录与设置导入到当前服务端账号，是否继续？', async () => {
+                serverAuth.legacyStatus.busy = true;
+                try {
+                    const state = await window.RPHubSync?.collectState?.();
+                    if (!state?.payload) throw new Error('当前浏览器没有可导入的旧版本地数据');
+                    const res = await serverClient.importLegacyClientPayload(state.payload);
+                    serverAuth.legacyStatus.result = `本机导入完成：角色 ${res.stats?.characters || 0} 个、对话 ${res.stats?.chats || 0} 条、记忆 ${res.stats?.memories || 0} 组`;
+                    showToast(serverAuth.legacyStatus.result, 'success');
+                    setTimeout(() => window.location.reload(), 900);
+                } catch (error) {
+                    showToast(error?.message || '导入本机数据失败', 'error');
+                } finally {
+                    serverAuth.legacyStatus.busy = false;
+                }
+            });
+        };
+
         const isAcpApiProvider = computed(() => selectedApiProvider.value?.kind === 'acp' || acpProvider.isAcpProviderId(selectedApiProvider.value?.id));
         const resolveAcpConnectionConfig = () => acpProvider.resolveAcpConnection({
             mode: settings.acpConnectionMode,
@@ -1493,10 +1773,17 @@ let removedProviderConfigCleared = false;
             }
             return { providerId: '', kind: 'openai', url: String(settings.apiUrl || ''), apiKey: String(settings.apiKey || '') };
         };
-        const isProviderTargetReady = (target) => (
-            target?.kind === 'acp'
-                ? Boolean(String(target?.url || '').trim())
-                : Boolean(String(target?.url || '').trim() && String(target?.apiKey || '').trim())
+        const isProviderTargetReady = (target) => {
+            if (target?.kind === 'acp') return Boolean(String(target?.url || '').trim());
+            const hasUrl = Boolean(String(target?.url || '').trim());
+            if (!hasUrl) return false;
+            if (String(target?.apiKey || '').trim()) return true;
+            return Boolean(serverAuth.enabled && serverClient?.isProviderKeyConfiguredOnServer?.(target?.providerId));
+        };
+        const shouldUseServerLlmProxy = (target) => Boolean(
+            serverAuth.enabled
+            && target?.kind !== 'acp'
+            && (serverClient?.isProviderKeyConfiguredOnServer?.(target?.providerId) || !String(target?.apiKey || '').trim())
         );
 
         const syncSettingsToGenerator = () => {
@@ -2347,12 +2634,18 @@ let removedProviderConfigCleared = false;
             // 「默认」这一档对 Gemini 补 medium：缺省时该网关不回传思考（见 core-utils 的
             // resolveRequestReasoningEffort）。用户显式选的档位原样透传。
             const reasoningEffort = resolveRequestReasoningEffort(rest.model, rest.reasoningEffort);
+            const useProxy = shouldUseServerLlmProxy(target);
             const request = {
-                url: buildApiEndpoint(target.url, 'chat/completions'), apiKey: target.apiKey, ...rest,
+                url: useProxy
+                    ? `${serverClient.apiBase}/v1/proxy/chat/completions`
+                    : buildApiEndpoint(target.url, 'chat/completions'),
+                apiKey: useProxy ? '' : target.apiKey,
+                ...(useProxy ? { useServerProxy: true, upstreamApiUrl: target.url, upstreamProviderId: target.providerId } : {}),
+                ...rest,
                 ...(reasoningEffort ? { reasoningEffort } : {})
             };
             return requestChatCompletion({ ...request, onUsage: (usage, metrics) => recordApiUsage(usage, {
-                type, model: request.model, apiUrl: target.url, apiKey: target.apiKey, ...metrics
+                type, model: request.model, apiUrl: target.url, apiKey: useProxy ? '' : target.apiKey, ...metrics
             }) });
         };
         const {
@@ -7272,7 +7565,8 @@ let removedProviderConfigCleared = false;
             const httpTargets = allApiProviders.value.filter(provider => (
                 provider.kind !== 'acp'
                 && String(provider.apiUrl || '').trim()
-                && String(getApiProviderKey(provider) || '').trim()
+                && (String(getApiProviderKey(provider) || '').trim()
+                    || (serverAuth.enabled && serverClient?.isProviderKeyConfiguredOnServer?.(provider.id)))
             ));
             const acpEntry = allApiProviders.value.find(provider => provider.kind === 'acp') || null;
             const acpInUse = Boolean(
@@ -7320,10 +7614,13 @@ let removedProviderConfigCleared = false;
                     }
                 }
                 try {
-                    const data = await requestJson({
-                        url: buildApiEndpoint(provider.apiUrl, 'models'),
-                        apiKey: getApiProviderKey(provider)
-                    });
+                    const useProxy = serverAuth.enabled && serverClient?.isProviderKeyConfiguredOnServer?.(provider.id);
+                    const data = useProxy
+                        ? await serverClient.fetchProxyModels({ apiUrl: provider.apiUrl, providerId: provider.id, apiKey: getApiProviderKey(provider) })
+                        : await requestJson({
+                            url: buildApiEndpoint(provider.apiUrl, 'models'),
+                            apiKey: getApiProviderKey(provider)
+                        });
                     return { provider, models: Array.isArray(data?.data) ? data.data : [], error: null, silentSkip: false };
                 } catch (error) {
                     return { provider, models: null, error, silentSkip: false };
@@ -7508,12 +7805,15 @@ let removedProviderConfigCleared = false;
                 }, payload => Boolean(payload?.ok && payload?.authenticated));
                 return;
             }
-            if (!settings.apiUrl || !settings.apiKey) {
+            const useProxy = serverAuth.enabled && serverClient?.isProviderKeyConfiguredOnServer?.(settings.apiProviderId);
+            if (!settings.apiUrl || (!settings.apiKey && !useProxy)) {
                 apiStatus.value = 'error';
                 return;
             }
             await checkConnectionStatus(apiStatus, apiLatency, 'API', signal => (
-                requestJson({ url: buildApiEndpoint(settings.apiUrl, 'models'), apiKey: settings.apiKey, signal })
+                useProxy
+                    ? serverClient.fetchProxyModels({ apiUrl: settings.apiUrl, providerId: settings.apiProviderId, apiKey: settings.apiKey })
+                    : requestJson({ url: buildApiEndpoint(settings.apiUrl, 'models'), apiKey: settings.apiKey, signal })
             ), () => true);
         };
 
@@ -12978,15 +13278,18 @@ let removedProviderConfigCleared = false;
         };
 
         // Lifecycle
-        onMounted(async () => {
-            document.addEventListener('fullscreenchange', syncChatFullscreenState);
-            document.addEventListener('webkitfullscreenchange', syncChatFullscreenState);
+        const bootstrapAppData = async () => {
+            if (_bootstrappedAppData) return;
+            _bootstrappedAppData = true;
 
             await loadData();
+            if (serverAuth.enabled) syncSecretStatusFromServer();
             fetchQuota(); // Fetch quota after saved settings are loaded
 
-            // 同步状态探测放在最后，失败不影响主流程。
-            initSync().catch(error => console.warn('同步服务探测失败:', error));
+            // 仅在非 C/S 服务端模式下保留旧同步服务探测；C/S 服务端模式已由实时 API + SSE 替代。
+            if (!serverAuth.enabled) {
+                initSync().catch(error => console.warn('同步服务探测失败:', error));
+            }
 
             updateModalRef.value?.check(); // 必须在 loadData 之后检查，否则同步存储尚未加载
 
@@ -13347,9 +13650,52 @@ let removedProviderConfigCleared = false;
                     showApiProviderSelector.value = false;
                 }
             });
+        };
+
+        const activateServerSessionAndLoad = async () => {
+            enableServerStorage(serverClient.createServerStorageAdapter());
+            serverClient.invalidateBundleCache();
+            await refreshServerAccountInfo();
+            serverClient.connectEvents(handleRemoteSyncEvent, (status) => {
+                serverAuth.sseStatus = status;
+            });
+            await bootstrapAppData();
+        };
+
+        onMounted(async () => {
+            document.addEventListener('fullscreenchange', syncChatFullscreenState);
+            document.addEventListener('webkitfullscreenchange', syncChatFullscreenState);
+
+            const modeInfo = await serverClient?.detectServerMode?.().catch(() => ({ available: false, multitenant: false }));
+            if (modeInfo?.multitenant) {
+                serverAuth.enabled = true;
+                try {
+                    const boot = await serverClient.bootstrap();
+                    serverAuth.needsFirstAdmin = Boolean(boot.needsFirstAdmin);
+                    serverAuth.allowRegistration = Boolean(boot.allowRegistration);
+                    if (serverAuth.needsFirstAdmin) serverAuth.mode = 'register';
+                } catch { }
+                try {
+                    const me = await serverClient.fetchMe();
+                    serverAuth.user = me.user;
+                    serverAuth.showAuthGate = false;
+                    serverAuth.checked = true;
+                    await activateServerSessionAndLoad();
+                } catch {
+                    serverAuth.user = null;
+                    serverAuth.showAuthGate = true;
+                    serverAuth.checked = true;
+                }
+                return;
+            }
+
+            serverAuth.enabled = false;
+            serverAuth.checked = true;
+            await bootstrapAppData();
         });
 
         onBeforeUnmount(() => {
+            serverClient?.disconnectEvents?.();
             activeSortable?.destroy();
             generatedImageObserver?.disconnect();
             generatedImageTasks.clear();
@@ -13594,6 +13940,11 @@ let removedProviderConfigCleared = false;
             // 历史图缓存条数（设置页「高级设置 → 历史图缓存」显示用）
             imageCacheEntryCount,
             syncState, initSync, refreshSyncStatus, syncNow, syncPull, syncPush, syncPushForce,
+            serverAuth, adminState, currentProviderMaskedKey, clearCurrentProviderSecret,
+            submitServerAuth, logoutServerAccount, submitChangePassword, revokeServerSession,
+            refreshServerAccountInfo, refreshAdminPanel, adminToggleRegistration,
+            adminCreateUserAccount, adminPatchUser, adminResetUserPassword,
+            adminGenerateInvite, adminRevokeInvite, importLegacyServerData, importLegacyBrowserData,
             showCharacterExportModal, openCharacterExportModal, confirmCharacterExport, // Character Export Modal
             updateModalRef, latestUpdateConfig,
             showConfirmModal, confirmMessage, modelMode, isGeminiModel, isTruncationEnabled, isPresetEnabled, chatModelSlots, selectChatModelSlot, reasoningEffortSlider, reasoningEffortLabel, showNoMemoryNeededModal, // Export for template

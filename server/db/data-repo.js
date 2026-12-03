@@ -1,0 +1,686 @@
+// 多租户核心业务数据访问层（严格按 user_id 隔离，杜绝 IDOR 越权）。
+// 覆盖：用户设置（敏感凭据 AES-256-GCM 静态加密）、角色卡与头像文件剥离、
+// 剧情分支/聊天消息/记忆总结、世界书/正则/模板/活动工具、生图归档与缓存、Token 用量与旧数据迁移。
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { runTransaction } from './database.js';
+import {
+    applyClearSecrets,
+    buildMaskedSecretSummary,
+    decryptJson,
+    encryptJson,
+    splitSettingsAndSecrets
+} from '../security/crypto.js';
+
+const DATA_URL_RE = /^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=\s]+)$/i;
+const EXT_BY_MIME = {
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+    'image/avif': 'avif',
+    'image/svg+xml': 'svg'
+};
+
+const safeJsonParse = (raw, fallback) => {
+    try { return JSON.parse(raw); } catch { return fallback; }
+};
+
+export const ALLOWED_COLLECTIONS = new Set([
+    'worldinfo',
+    'global_worldinfo',
+    'regex',
+    'global_regex',
+    'global_ui_templates',
+    'active_tools',
+    'chargen',
+    'local_prefs'
+]);
+
+export const createDataRepo = (db, config) => {
+    const userDir = (userId) => path.join(config.usersDir, String(userId));
+
+    const getUserMediaUsageBytes = (userId) => {
+        const row = db.prepare('SELECT COALESCE(SUM(bytes), 0) AS total FROM media_files WHERE user_id = ?').get(String(userId));
+        return Number(row?.total) || 0;
+    };
+
+    const getUserQuotaBytes = (userId) => {
+        const row = db.prepare('SELECT storage_quota_mb FROM users WHERE id = ?').get(String(userId));
+        const mb = Number(row?.storage_quota_mb) || config.defaultStorageQuotaMb;
+        return mb * 1024 * 1024;
+    };
+
+    /**
+     * 将 base64 / data URL 落盘到 `<DATA_DIR>/users/<userId>/<kind>/`，并按内容 SHA-256 去重。
+     * 返回 `{ id, url, sha256, mime, bytes, deduplicated }`。
+     */
+    const storeMediaFromDataUrl = (userId, { kind = 'generated_image', data, meta = {}, maxBytes = 32 * 1024 * 1024 }) => {
+        const uid = String(userId || '');
+        const raw = String(data || '').trim();
+        let mime = 'image/png';
+        let b64 = raw;
+        const match = DATA_URL_RE.exec(raw);
+        if (match) {
+            mime = match[1].toLowerCase();
+            b64 = match[2].replace(/\s+/g, '');
+        } else {
+            b64 = raw.replace(/\s+/g, '');
+        }
+        const buf = Buffer.from(b64, 'base64');
+        if (!buf.length) throw Object.assign(new Error('图片数据为空'), { statusCode: 400 });
+        if (buf.length > maxBytes) throw Object.assign(new Error('单张图片超过体积上限'), { statusCode: 413 });
+
+        const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+        const existing = db.prepare('SELECT * FROM media_files WHERE user_id = ? AND kind = ? AND sha256 = ?')
+            .get(uid, kind, sha256);
+        if (existing) {
+            return {
+                id: existing.id,
+                url: `/api/v1/files/${existing.id}`,
+                sha256: existing.sha256,
+                mime: existing.mime,
+                bytes: Number(existing.bytes),
+                deduplicated: true
+            };
+        }
+
+        const currentUsage = getUserMediaUsageBytes(uid);
+        const quotaBytes = getUserQuotaBytes(uid);
+        if (currentUsage + buf.length > quotaBytes) {
+            throw Object.assign(new Error(`超出账号存储配额（${Math.round(quotaBytes / 1048576)}MB）`), { statusCode: 413 });
+        }
+
+        const ext = EXT_BY_MIME[mime] || 'png';
+        const subFolder = kind === 'avatar' ? 'avatars' : path.join('images', new Date().toISOString().slice(0, 10));
+        const absDir = path.join(userDir(uid), subFolder);
+        fs.mkdirSync(absDir, { recursive: true });
+        const fileName = `${sha256.slice(0, 20)}.${ext}`;
+        const absPath = path.join(absDir, fileName);
+        if (!fs.existsSync(absPath)) fs.writeFileSync(absPath, buf);
+
+        const relPath = path.relative(config.dataDir, absPath).replaceAll('\\', '/');
+        const id = crypto.randomUUID();
+        const now = Date.now();
+        db.prepare(`
+            INSERT INTO media_files (id, user_id, kind, sha256, rel_path, mime, bytes, meta_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(id, uid, kind, sha256, relPath, mime, buf.length, JSON.stringify(meta || {}), now);
+
+        return {
+            id,
+            url: `/api/v1/files/${id}`,
+            sha256,
+            mime,
+            bytes: buf.length,
+            deduplicated: false
+        };
+    };
+
+    const getMediaFileForUser = (userId, fileId) => {
+        const row = db.prepare('SELECT * FROM media_files WHERE id = ? AND user_id = ?')
+            .get(String(fileId || ''), String(userId || ''));
+        if (!row) return null;
+        const absPath = path.resolve(config.dataDir, row.rel_path);
+        const safeRoot = path.resolve(userDir(userId));
+        if (!absPath.startsWith(safeRoot + path.sep) && absPath !== safeRoot) return null;
+        return { ...row, absPath };
+    };
+
+    const getMediaStats = (userId) => {
+        const row = db.prepare(`
+            SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes, MAX(created_at) AS latest
+            FROM media_files WHERE user_id = ? AND kind = 'generated_image'
+        `).get(String(userId));
+        const totalBytes = getUserMediaUsageBytes(userId);
+        const quotaBytes = getUserQuotaBytes(userId);
+        return {
+            count: Number(row?.count) || 0,
+            bytes: Number(row?.bytes) || 0,
+            totalBytes,
+            quotaBytes,
+            latest: row?.latest ? new Date(Number(row.latest)).toISOString() : null
+        };
+    };
+
+    // --- 1. 设置与加密凭据 ---
+    const ensureSettingsRow = (userId) => {
+        const uid = String(userId);
+        let row = db.prepare('SELECT * FROM user_settings WHERE user_id = ?').get(uid);
+        if (!row) {
+            const now = Date.now();
+            db.prepare("INSERT OR IGNORE INTO user_settings (user_id, settings_json, secrets_encrypted, updated_at) VALUES (?, '{}', '', ?)").run(uid, now);
+            row = db.prepare('SELECT * FROM user_settings WHERE user_id = ?').get(uid);
+        }
+        return row;
+    };
+
+    const getDecryptedSecrets = (userId) => {
+        const row = ensureSettingsRow(userId);
+        return decryptJson(row.secrets_encrypted, config.secretKey);
+    };
+
+    const getSettingsBundle = (userId) => {
+        const row = ensureSettingsRow(userId);
+        const secrets = decryptJson(row.secrets_encrypted, config.secretKey);
+        return {
+            settings: safeJsonParse(row.settings_json, {}),
+            secretStatus: buildMaskedSecretSummary(secrets),
+            memorySettings: safeJsonParse(row.memory_settings_json, {}),
+            worldinfoSettings: safeJsonParse(row.worldinfo_settings_json, {}),
+            userPersona: safeJsonParse(row.user_persona_json, {}),
+            userProfiles: safeJsonParse(row.user_profiles_json, []),
+            activeProfileId: row.active_profile_id || '',
+            lastActiveCharUuid: row.last_active_char_uuid || '',
+            revision: Number(row.revision) || 1,
+            updatedAt: Number(row.updated_at) || 0
+        };
+    };
+
+    const saveSettingsBundle = (userId, payload = {}, { expectedRevision = null } = {}) => {
+        const uid = String(userId);
+        return runTransaction(db, () => {
+            const row = ensureSettingsRow(uid);
+            const currentRev = Number(row.revision) || 1;
+            if (expectedRevision !== null && Number.isFinite(Number(expectedRevision)) && Number(expectedRevision) !== currentRev) {
+                throw Object.assign(new Error('设置已被另一台设备更新，请刷新后重试'), {
+                    statusCode: 409,
+                    currentRevision: currentRev
+                });
+            }
+
+            const existingSecrets = decryptJson(row.secrets_encrypted, config.secretKey);
+            let nextSettingsJson = row.settings_json;
+            let nextSecrets = existingSecrets;
+
+            if (payload.settings !== undefined) {
+                const { publicSettings, secrets } = splitSettingsAndSecrets(payload.settings, existingSecrets);
+                nextSettingsJson = JSON.stringify(publicSettings);
+                nextSecrets = secrets;
+            }
+            if (Array.isArray(payload.clearSecrets) && payload.clearSecrets.length) {
+                nextSecrets = applyClearSecrets(nextSecrets, payload.clearSecrets);
+            }
+
+            const nextEncrypted = encryptJson(nextSecrets, config.secretKey);
+            const nextMemory = payload.memorySettings !== undefined ? JSON.stringify(payload.memorySettings || {}) : row.memory_settings_json;
+            const nextWi = payload.worldinfoSettings !== undefined ? JSON.stringify(payload.worldinfoSettings || {}) : row.worldinfo_settings_json;
+            const nextPersona = payload.userPersona !== undefined ? JSON.stringify(payload.userPersona || {}) : row.user_persona_json;
+            const nextProfiles = payload.userProfiles !== undefined ? JSON.stringify(Array.isArray(payload.userProfiles) ? payload.userProfiles : []) : row.user_profiles_json;
+            const nextActiveProfile = payload.activeProfileId !== undefined ? String(payload.activeProfileId || '') : row.active_profile_id;
+            const nextLastChar = payload.lastActiveCharUuid !== undefined ? String(payload.lastActiveCharUuid || '') : row.last_active_char_uuid;
+            const nextRev = currentRev + 1;
+            const now = Date.now();
+
+            db.prepare(`
+                UPDATE user_settings
+                SET settings_json = ?, secrets_encrypted = ?, memory_settings_json = ?,
+                    worldinfo_settings_json = ?, user_persona_json = ?, user_profiles_json = ?,
+                    active_profile_id = ?, last_active_char_uuid = ?, revision = ?, updated_at = ?
+                WHERE user_id = ?
+            `).run(nextSettingsJson, nextEncrypted, nextMemory, nextWi, nextPersona, nextProfiles, nextActiveProfile, nextLastChar, nextRev, now, uid);
+
+            return {
+                revision: nextRev,
+                updatedAt: now,
+                secretStatus: buildMaskedSecretSummary(nextSecrets)
+            };
+        });
+    };
+
+    // --- 2. 角色卡（自动剥离 base64 头像到用户目录）---
+    const extractAvatarForCard = (userId, card) => {
+        if (!card || typeof card !== 'object') return { card: {}, avatarFile: '' };
+        const copy = JSON.parse(JSON.stringify(card));
+        const rawAvatar = String(copy.avatar || '');
+        if (DATA_URL_RE.test(rawAvatar)) {
+            try {
+                const stored = storeMediaFromDataUrl(userId, {
+                    kind: 'avatar',
+                    data: rawAvatar,
+                    meta: { character: String(copy.name || '').slice(0, 120) },
+                    maxBytes: 12 * 1024 * 1024
+                });
+                copy.avatar = stored.url;
+                return { card: copy, avatarFile: stored.id };
+            } catch {
+                // 配额满或异常时降级保留
+            }
+        }
+        return { card: copy, avatarFile: String(copy.avatar || '') };
+    };
+
+    const listCharacters = (userId) => db.prepare(`
+        SELECT uuid, name, avatar_file, card_json, is_favorite, sort_order, updated_at
+        FROM characters WHERE user_id = ? ORDER BY sort_order ASC, created_at ASC
+    `).all(String(userId)).map(row => {
+        const card = safeJsonParse(row.card_json, {});
+        return { ...card, uuid: row.uuid, name: card.name || row.name };
+    });
+
+    const replaceCharacters = (userId, list = []) => {
+        const uid = String(userId);
+        const items = Array.isArray(list) ? list : [];
+        const now = Date.now();
+        return runTransaction(db, () => {
+            const incomingUuids = new Set();
+            items.forEach((rawCard, idx) => {
+                if (!rawCard || typeof rawCard !== 'object') return;
+                const uuid = String(rawCard.uuid || crypto.randomUUID()).trim();
+                incomingUuids.add(uuid);
+                const { card, avatarFile } = extractAvatarForCard(uid, { ...rawCard, uuid });
+                const name = String(card.name || '未命名角色').slice(0, 120);
+                const isFav = card.isFavorite || card.favorite ? 1 : 0;
+                const existing = db.prepare('SELECT id FROM characters WHERE user_id = ? AND uuid = ?').get(uid, uuid);
+                if (existing) {
+                    db.prepare(`
+                        UPDATE characters SET name = ?, avatar_file = ?, card_json = ?, is_favorite = ?, sort_order = ?, updated_at = ?
+                        WHERE id = ? AND user_id = ?
+                    `).run(name, avatarFile, JSON.stringify(card), isFav, idx, now, existing.id, uid);
+                } else {
+                    db.prepare(`
+                        INSERT INTO characters (id, user_id, uuid, name, avatar_file, card_json, is_favorite, sort_order, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    `).run(crypto.randomUUID(), uid, uuid, name, avatarFile, JSON.stringify(card), isFav, idx, now, now);
+                }
+            });
+
+            // 删除已从列表中移除的角色卡
+            const existingRows = db.prepare('SELECT id, uuid FROM characters WHERE user_id = ?').all(uid);
+            for (const row of existingRows) {
+                if (!incomingUuids.has(row.uuid)) {
+                    db.prepare('DELETE FROM characters WHERE id = ? AND user_id = ?').run(row.id, uid);
+                }
+            }
+            return { count: incomingUuids.size, updatedAt: now };
+        });
+    };
+
+    const upsertCharacter = (userId, rawCard) => {
+        const uid = String(userId);
+        const uuid = String(rawCard?.uuid || crypto.randomUUID()).trim();
+        const { card, avatarFile } = extractAvatarForCard(uid, { ...(rawCard || {}), uuid });
+        const name = String(card.name || '未命名角色').slice(0, 120);
+        const isFav = card.isFavorite || card.favorite ? 1 : 0;
+        const now = Date.now();
+        const existing = db.prepare('SELECT id, sort_order FROM characters WHERE user_id = ? AND uuid = ?').get(uid, uuid);
+        if (existing) {
+            db.prepare(`
+                UPDATE characters SET name = ?, avatar_file = ?, card_json = ?, is_favorite = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?
+            `).run(name, avatarFile, JSON.stringify(card), isFav, now, existing.id, uid);
+        } else {
+            const maxSort = Number(db.prepare('SELECT COALESCE(MAX(sort_order), -1) AS m FROM characters WHERE user_id = ?').get(uid)?.m);
+            db.prepare(`
+                INSERT INTO characters (id, user_id, uuid, name, avatar_file, card_json, is_favorite, sort_order, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(crypto.randomUUID(), uid, uuid, name, avatarFile, JSON.stringify(card), isFav, maxSort + 1, now, now);
+        }
+        return card;
+    };
+
+    const deleteCharacter = (userId, charUuid) => {
+        const uid = String(userId);
+        const uuid = String(charUuid || '');
+        return runTransaction(db, () => {
+            const res = db.prepare('DELETE FROM characters WHERE user_id = ? AND uuid = ?').run(uid, uuid);
+            db.prepare('DELETE FROM story_branches WHERE user_id = ? AND character_uuid = ?').run(uid, uuid);
+            db.prepare('DELETE FROM chat_messages WHERE user_id = ? AND character_uuid = ?').run(uid, uuid);
+            db.prepare('DELETE FROM memories WHERE user_id = ? AND character_uuid = ?').run(uid, uuid);
+            return Number(res.changes) > 0;
+        });
+    };
+
+    // --- 3. 剧情分支 / 聊天消息 / 记忆 ---
+    const getBranchesState = (userId, characterUuid) => {
+        const row = db.prepare(`
+            SELECT meta_json, revision, updated_at FROM story_branches
+            WHERE user_id = ? AND character_uuid = ? AND branch_id = '__state__'
+        `).get(String(userId), String(characterUuid));
+        if (!row) return null;
+        return { data: safeJsonParse(row.meta_json, null), revision: Number(row.revision) || 1, updatedAt: Number(row.updated_at) || 0 };
+    };
+
+    const saveBranchesState = (userId, characterUuid, stateData) => {
+        const uid = String(userId);
+        const cid = String(characterUuid);
+        const now = Date.now();
+        const existing = db.prepare(`
+            SELECT id, revision FROM story_branches
+            WHERE user_id = ? AND character_uuid = ? AND branch_id = '__state__'
+        `).get(uid, cid);
+        if (existing) {
+            const nextRev = (Number(existing.revision) || 1) + 1;
+            db.prepare('UPDATE story_branches SET meta_json = ?, revision = ?, updated_at = ? WHERE id = ? AND user_id = ?')
+                .run(JSON.stringify(stateData ?? null), nextRev, now, existing.id, uid);
+            return { revision: nextRev, updatedAt: now };
+        }
+        db.prepare(`
+            INSERT INTO story_branches (id, user_id, character_uuid, branch_id, parent_id, name, meta_json, is_active, revision, created_at, updated_at)
+            VALUES (?, ?, ?, '__state__', '', 'state', ?, 1, 1, ?, ?)
+        `).run(crypto.randomUUID(), uid, cid, JSON.stringify(stateData ?? null), now, now);
+        return { revision: 1, updatedAt: now };
+    };
+
+    const getChatMessages = (userId, scopeId) => {
+        const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
+        const rows = db.prepare(`
+            SELECT id, role, name, content, reasoning, meta_json, created_at
+            FROM chat_messages
+            WHERE user_id = ? AND character_uuid = ? AND branch_id = ?
+            ORDER BY seq ASC
+        `).all(String(userId), charUuid, branchId);
+        return rows.map(row => {
+            const meta = safeJsonParse(row.meta_json, {});
+            return {
+                ...meta,
+                id: meta.id || row.id,
+                role: row.role,
+                name: row.name || undefined,
+                content: row.content,
+                ...(row.reasoning ? { reasoning: row.reasoning } : {})
+            };
+        });
+    };
+
+    const saveChatMessages = (userId, scopeId, messages = []) => {
+        const uid = String(userId);
+        const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
+        const list = Array.isArray(messages) ? messages : [];
+        const now = Date.now();
+
+        return runTransaction(db, () => {
+            db.prepare('DELETE FROM chat_messages WHERE user_id = ? AND character_uuid = ? AND branch_id = ?')
+                .run(uid, charUuid, branchId);
+            const stmt = db.prepare(`
+                INSERT INTO chat_messages (id, user_id, character_uuid, branch_id, seq, role, name, content, reasoning, meta_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `);
+            list.forEach((msg, index) => {
+                if (!msg || typeof msg !== 'object') return;
+                const { role, name, content, reasoning, ...rest } = msg;
+                const rowId = `${uid.slice(0, 8)}:${crypto.randomUUID()}`;
+                stmt.run(
+                    rowId,
+                    uid,
+                    charUuid,
+                    branchId,
+                    index,
+                    String(role || 'user'),
+                    String(name || ''),
+                    typeof content === 'string' ? content : JSON.stringify(content ?? ''),
+                    String(reasoning || ''),
+                    JSON.stringify(rest),
+                    now,
+                    now
+                );
+            });
+            return { count: list.length, updatedAt: now };
+        });
+    };
+
+    const deleteScopeData = (userId, name, scopeId) => {
+        const uid = String(userId);
+        const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
+        if (name === 'chat') {
+            db.prepare('DELETE FROM chat_messages WHERE user_id = ? AND character_uuid = ? AND branch_id = ?').run(uid, charUuid, branchId);
+        } else if (name === 'classic_memories') {
+            db.prepare('DELETE FROM memories WHERE user_id = ? AND character_uuid = ? AND branch_id = ?').run(uid, charUuid, branchId);
+        } else if (name === 'branches') {
+            db.prepare('DELETE FROM story_branches WHERE user_id = ? AND character_uuid = ?').run(uid, charUuid);
+        }
+    };
+
+    const getMemories = (userId, scopeId) => {
+        const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
+        return db.prepare(`
+            SELECT id, turn, summary, enabled, embedding_json, meta_json
+            FROM memories
+            WHERE user_id = ? AND character_uuid = ? AND branch_id = ?
+            ORDER BY turn ASC, created_at ASC
+        `).all(String(userId), charUuid, branchId).map(row => {
+            const meta = safeJsonParse(row.meta_json, {});
+            const emb = row.embedding_json ? safeJsonParse(row.embedding_json, null) : null;
+            return {
+                ...meta,
+                ...(emb && typeof emb === 'object' ? emb : {}),
+                id: meta.id || row.id,
+                turn: Number(row.turn) || 0,
+                summary: row.summary,
+                enabled: Boolean(row.enabled)
+            };
+        });
+    };
+
+    const saveMemories = (userId, scopeId, list = []) => {
+        const uid = String(userId);
+        const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
+        const items = Array.isArray(list) ? list : [];
+        const now = Date.now();
+        return runTransaction(db, () => {
+            db.prepare('DELETE FROM memories WHERE user_id = ? AND character_uuid = ? AND branch_id = ?').run(uid, charUuid, branchId);
+            const stmt = db.prepare(`
+                INSERT INTO memories (id, user_id, character_uuid, branch_id, turn, summary, enabled, embedding_json, meta_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `);
+            items.forEach((item) => {
+                if (!item || typeof item !== 'object') return;
+                const { turn, summary, enabled, embeddingQ, embeddingScale, embeddingDims, embeddingEncoding, embeddingModel, embeddingApiUrl, ...rest } = item;
+                const emb = embeddingQ ? { embeddingQ, embeddingScale, embeddingDims, embeddingEncoding, embeddingModel, embeddingApiUrl } : null;
+                stmt.run(
+                    `${uid.slice(0, 8)}:${crypto.randomUUID()}`,
+                    uid,
+                    charUuid,
+                    branchId,
+                    Number(turn) || 0,
+                    String(summary || ''),
+                    enabled === false ? 0 : 1,
+                    emb ? JSON.stringify(emb) : '',
+                    JSON.stringify(rest),
+                    now,
+                    now
+                );
+            });
+            return { count: items.length, updatedAt: now };
+        });
+    };
+
+    // --- 4. 集合类资产（世界书/正则/UI模板/活动工具/工坊）---
+    const getCollection = (userId, key) => {
+        if (!ALLOWED_COLLECTIONS.has(key)) throw Object.assign(new Error(`未知集合：${key}`), { statusCode: 400 });
+        const row = db.prepare('SELECT data_json, revision, updated_at FROM user_collections WHERE user_id = ? AND collection_key = ?')
+            .get(String(userId), key);
+        if (!row) return { data: null, revision: 0, updatedAt: 0 };
+        return { data: safeJsonParse(row.data_json, null), revision: Number(row.revision) || 1, updatedAt: Number(row.updated_at) || 0 };
+    };
+
+    const saveCollection = (userId, key, data, { expectedRevision = null } = {}) => {
+        if (!ALLOWED_COLLECTIONS.has(key)) throw Object.assign(new Error(`未知集合：${key}`), { statusCode: 400 });
+        const uid = String(userId);
+        const now = Date.now();
+        return runTransaction(db, () => {
+            const existing = db.prepare('SELECT revision FROM user_collections WHERE user_id = ? AND collection_key = ?').get(uid, key);
+            const currentRev = Number(existing?.revision) || 0;
+            if (expectedRevision !== null && Number.isFinite(Number(expectedRevision)) && Number(expectedRevision) !== currentRev) {
+                throw Object.assign(new Error('数据已被另一台设备更新'), { statusCode: 409, currentRevision: currentRev });
+            }
+            const nextRev = currentRev + 1;
+            db.prepare(`
+                INSERT INTO user_collections (user_id, collection_key, data_json, revision, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, collection_key) DO UPDATE SET data_json = excluded.data_json, revision = excluded.revision, updated_at = excluded.updated_at
+            `).run(uid, key, JSON.stringify(data ?? null), nextRev, now);
+            return { revision: nextRev, updatedAt: now };
+        });
+    };
+
+    // --- 5. 生图缓存 ---
+    const getImageCache = (userId) => {
+        const rows = db.prepare('SELECT tag_key, entry_json FROM image_cache_entries WHERE user_id = ? ORDER BY last_used_at DESC LIMIT 25000')
+            .all(String(userId));
+        const out = {};
+        for (const row of rows) out[row.tag_key] = safeJsonParse(row.entry_json, null);
+        return out;
+    };
+
+    const saveImageCache = (userId, entriesObj = {}) => {
+        const uid = String(userId);
+        const entries = entriesObj && typeof entriesObj === 'object' ? Object.entries(entriesObj) : [];
+        const now = Date.now();
+        return runTransaction(db, () => {
+            db.prepare('DELETE FROM image_cache_entries WHERE user_id = ?').run(uid);
+            const stmt = db.prepare('INSERT INTO image_cache_entries (user_id, tag_key, entry_json, last_used_at) VALUES (?, ?, ?, ?)');
+            for (const [tagKey, val] of entries) {
+                if (!val || typeof val !== 'object') continue;
+                // 过滤未归档的超大 base64，只留短地址或小缓存项
+                if (typeof val.imageUrl === 'string' && val.imageUrl.startsWith('data:') && val.imageUrl.length > 200_000) continue;
+                stmt.run(uid, String(tagKey), JSON.stringify(val), Number(val.lastUsedAt || val.updatedAt || now));
+            }
+            return { count: entries.length, updatedAt: now };
+        });
+    };
+
+    // --- 6. Token 用量 ---
+    const getTokenUsageHistory = (userId, limit = 500) => db.prepare(`
+        SELECT meta_json FROM token_usage_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT ?
+    `).all(String(userId), Math.max(1, Math.min(2000, Number(limit) || 500))).map(r => safeJsonParse(r.meta_json, {}));
+
+    const saveTokenUsageHistory = (userId, records = []) => {
+        const uid = String(userId);
+        const list = Array.isArray(records) ? records.slice(-1000) : [];
+        const now = Date.now();
+        return runTransaction(db, () => {
+            db.prepare('DELETE FROM token_usage_logs WHERE user_id = ?').run(uid);
+            const stmt = db.prepare(`
+                INSERT INTO token_usage_logs (id, user_id, type, model, provider_id, prompt_tokens, completion_tokens, cached_tokens, duration_ms, meta_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `);
+            list.forEach(rec => {
+                if (!rec || typeof rec !== 'object') return;
+                stmt.run(
+                    crypto.randomUUID(),
+                    uid,
+                    String(rec.type || 'chat'),
+                    String(rec.model || ''),
+                    String(rec.providerId || ''),
+                    Number(rec.promptTokens || rec.prompt_tokens || 0) || 0,
+                    Number(rec.completionTokens || rec.completion_tokens || 0) || 0,
+                    Number(rec.cachedTokens || rec.cached_tokens || 0) || 0,
+                    Number(rec.durationMs || 0) || 0,
+                    JSON.stringify(rec),
+                    Number(rec.timestamp || now) || now
+                );
+            });
+            return { count: list.length };
+        });
+    };
+
+    // --- 7. 旧版数据（state.json 或浏览器 IndexedDB 快照）平滑迁移至指定 user_id ---
+    const importLegacyPayload = (userId, payload = {}) => {
+        const uid = String(userId);
+        const main = payload?.main && typeof payload.main === 'object' ? payload.main : payload;
+        const stats = { characters: 0, chats: 0, memories: 0, branches: 0, collections: 0, settingsImported: false };
+
+        const stripPrefix = (k) => String(k || '').replace(/^(?:rp_hub_|silly_tavern_)/, '');
+        const normalized = {};
+        for (const [rawKey, value] of Object.entries(main || {})) {
+            normalized[stripPrefix(rawKey)] = value;
+        }
+
+        // 1) 设置 + 凭据（自动加密落盘）
+        const settingsPatch = {};
+        if (normalized.settings && typeof normalized.settings === 'object') {
+            settingsPatch.settings = normalized.settings;
+            stats.settingsImported = true;
+        }
+        if (normalized.memory_settings) settingsPatch.memorySettings = normalized.memory_settings;
+        if (normalized.worldinfo_settings) settingsPatch.worldinfoSettings = normalized.worldinfo_settings;
+        if (normalized.user) settingsPatch.userPersona = normalized.user;
+        if (Array.isArray(normalized.user_profiles)) settingsPatch.userProfiles = normalized.user_profiles;
+        if (normalized.active_profile_id) settingsPatch.activeProfileId = normalized.active_profile_id;
+        if (Object.keys(settingsPatch).length) saveSettingsBundle(uid, settingsPatch);
+
+        // 2) 角色卡（自动剥离 base64 头像到用户目录）
+        if (Array.isArray(normalized.characters)) {
+            const res = replaceCharacters(uid, normalized.characters);
+            stats.characters = res.count;
+        }
+
+        // 3) 全局集合
+        for (const colKey of ['worldinfo', 'global_worldinfo', 'regex', 'global_regex', 'global_ui_templates', 'active_tools']) {
+            if (normalized[colKey] !== undefined) {
+                saveCollection(uid, colKey, normalized[colKey]);
+                stats.collections += 1;
+            }
+        }
+        if (payload?.chargen) {
+            saveCollection(uid, 'chargen', payload.chargen);
+            stats.collections += 1;
+        }
+
+        // 4) 图片缓存 & Token 历史
+        if (normalized.generated_images_cache && typeof normalized.generated_images_cache === 'object') {
+            saveImageCache(uid, normalized.generated_images_cache);
+        }
+        if (Array.isArray(normalized.token_usage_history)) {
+            saveTokenUsageHistory(uid, normalized.token_usage_history);
+        }
+
+        // 5) 作用域化的聊天 / 记忆 / 分支
+        for (const [key, val] of Object.entries(normalized)) {
+            if (key.startsWith('chat_') && Array.isArray(val)) {
+                saveChatMessages(uid, key.slice('chat_'.length), val);
+                stats.chats += 1;
+            } else if (key.startsWith('classic_memories_') && Array.isArray(val)) {
+                saveMemories(uid, key.slice('classic_memories_'.length), val);
+                stats.memories += 1;
+            } else if (key.startsWith('branches_') && val && typeof val === 'object') {
+                saveBranchesState(uid, key.slice('branches_'.length), val);
+                stats.branches += 1;
+            }
+        }
+
+        return stats;
+    };
+
+    const listScopedKeys = (userId) => {
+        const uid = String(userId);
+        const chatScopes = db.prepare('SELECT DISTINCT character_uuid, branch_id FROM chat_messages WHERE user_id = ?').all(uid)
+            .map(r => r.branch_id === 'main' ? `chat_${r.character_uuid}` : `chat_${r.character_uuid}::branch::${r.branch_id}`);
+        const memScopes = db.prepare('SELECT DISTINCT character_uuid, branch_id FROM memories WHERE user_id = ?').all(uid)
+            .map(r => r.branch_id === 'main' ? `classic_memories_${r.character_uuid}` : `classic_memories_${r.character_uuid}::branch::${r.branch_id}`);
+        const branchScopes = db.prepare("SELECT DISTINCT character_uuid FROM story_branches WHERE user_id = ? AND branch_id = '__state__'").all(uid)
+            .map(r => `branches_${r.character_uuid}`);
+        return [...chatScopes, ...memScopes, ...branchScopes];
+    };
+
+    return {
+        storeMediaFromDataUrl,
+        getMediaFileForUser,
+        getMediaStats,
+        getDecryptedSecrets,
+        getSettingsBundle,
+        saveSettingsBundle,
+        listCharacters,
+        replaceCharacters,
+        upsertCharacter,
+        deleteCharacter,
+        getBranchesState,
+        saveBranchesState,
+        getChatMessages,
+        saveChatMessages,
+        deleteScopeData,
+        getMemories,
+        saveMemories,
+        getCollection,
+        saveCollection,
+        getImageCache,
+        saveImageCache,
+        getTokenUsageHistory,
+        saveTokenUsageHistory,
+        importLegacyPayload,
+        listScopedKeys
+    };
+};

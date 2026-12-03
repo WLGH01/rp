@@ -1,0 +1,60 @@
+[English](./README.md) | **简体中文**
+
+# RP-Hub 多租户 C/S 服务端（`server/`）
+
+基于 Node.js 22+ 原生 **`node:sqlite`（WAL 模式）** 构建的零外部依赖后端服务，全面替代旧版整包快照同步服务，提供细粒度多租户数据持久化、AES-256-GCM 凭据加密、SSE 流式透传与按用户隔离的官方 Google Antigravity ACP 运行时管理。
+
+---
+
+## 目录结构
+
+| 文件 | 职责 |
+| --- | --- |
+| `server/index.js` | HTTP 服务装配、强制鉴权边界、SSE `/v1/events`、按用户 ACP 分发与优雅退出 |
+| `server/config.js` | 环境变量加载、`CORS_ORIGINS`、`TRUST_PROXY`（`X-Forwarded-For` / `X-Forwarded-Proto`）与自动密钥生成 |
+| `server/security/crypto.js` | `scrypt` 密码加盐哈希、HS256 JWT、**AES-256-GCM** 静态加密与脱敏状态生成 |
+| `server/db/database.js` | SQLite WAL 初始化与全量多租户表结构 DDL |
+| `server/db/users-repo.js` | 用户、活跃会话、一次性邀请码、系统开关与审计日志仓库 |
+| `server/db/data-repo.js` | 强制绑定 `user_id` 的业务读写层（设置与加密凭据、角色卡与头像自动剥离、分支/消息/记忆、全局资产集合、媒体文件配额与鉴权、生图缓存、用量统计与旧数据迁移） |
+| `server/acp/acp-pool.js` | 按 `user_id` 严格隔离的 `AcpRuntimeBridge` 进程池（`<DATA_DIR>/users/<uid>/acp-home`），带空闲回收与权限门控 |
+| `server/services/event-bus.js` | 按 `user_id` 隔离的 SSE 多端实时同步广播总线（显式设置 `X-Accel-Buffering: no`） |
+| `server/routes/auth-admin.js` | 首账号初始化、注册/登录/登出、改密、设备踢下线与超级管理员后台接口 |
+| `server/routes/llm-proxy.js` | 服务端解密用户 API Key 并零缓冲透传上游 SSE 流式响应 |
+| `server/routes/data-routes.js` | 业务 CRUD、鉴权媒体读取、Tag 查询代理与旧版数据迁移接口 |
+
+---
+
+## 核心接口一览
+
+### 公开接口
+- `GET /v1/health` — 健康检查与多租户模式探测
+- `GET /v1/auth/bootstrap` — 探测是否需要初始化首个超级管理员及公开注册开关
+- `POST /v1/auth/register` — 首个注册账号自动成为 `admin`（默认开启内置 ACP）；后续账号需开启公开注册或提供有效邀请码
+- `POST /v1/auth/login` — 登录并签发 `HttpOnly; SameSite=Lax` Cookie（HTTPS 或 `X-Forwarded-Proto: https` 时自动附加 `Secure`）
+
+### 登录态接口（全部强制限定 `req.user.id`，杜绝 IDOR）
+- `GET /v1/auth/me`、`POST /v1/auth/logout`、`POST /v1/auth/password`、`DELETE /v1/auth/sessions/:id`
+- `GET|PUT /v1/settings` — 支持乐观锁（`If-Match`），密钥加密落盘且仅返回脱敏掩码
+- `GET|PUT|POST /v1/characters`、`DELETE /v1/characters/:uuid`
+- `GET|PUT|DELETE /v1/scoped/:name/:scopeId`（`chat` / `classic_memories` / `branches`）
+- `GET|PUT /v1/collections/:key`（`worldinfo` / `global_worldinfo` / `regex` / `global_regex` / `global_ui_templates` / `active_tools` / `chargen`）
+- `GET|PUT /v1/image-cache`、`GET|PUT /v1/usage`
+- `POST /v1/files/images`、`GET /v1/files/stats`、`GET /v1/files/:id`（强校验文件归属）
+- `POST /v1/proxy/chat/completions`、`POST /v1/proxy/models`、`POST /v1/proxy/embeddings`（服务端加密密钥代理）
+- `GET /v1/events` — 按用户隔离的多端实时变更 SSE
+- `/v1/acp/*` — 按用户隔离的原生 Google Antigravity ACP（需管理员开启 `acpEnabled`）
+- `GET /v1/migration/legacy-status`、`POST /v1/migration/import-server-state`（管理员）、`POST /v1/migration/import-client-payload`
+
+### 管理员接口（需 `role === 'admin'`）
+- `GET|POST /v1/admin/users`、`PATCH /v1/admin/users/:id`、`POST /v1/admin/users/:id/reset-password`
+- `PATCH /v1/admin/system`（切换 `allowRegistration`）
+- `POST /v1/admin/invites`、`DELETE /v1/admin/invites/:code`
+
+---
+
+## 本地启动与测试
+
+```bash
+PORT=8791 HOST=127.0.0.1 DATA_DIR=./data node server/index.js
+node tools/test-server-multitenant.mjs
+```

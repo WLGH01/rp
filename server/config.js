@@ -1,0 +1,105 @@
+// RPHub 服务端集中配置与反向代理/CORS 辅助模块（零外部依赖）。
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const parseBool = (value, fallback = false) => {
+    if (value === undefined || value === null || value === '') return fallback;
+    const normalized = String(value).trim().toLowerCase();
+    if (['1', 'true', 'yes', 'on'].includes(normalized)) return true;
+    if (['0', 'false', 'no', 'off'].includes(normalized)) return false;
+    return fallback;
+};
+
+const parseOrigins = (raw) => String(raw || '')
+    .split(',')
+    .map(item => item.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
+const ensureSecretKey = (dataDir) => {
+    const envSecret = String(process.env.APP_SECRET_KEY || '').trim();
+    if (envSecret && envSecret.length >= 16) return envSecret;
+
+    fs.mkdirSync(dataDir, { recursive: true });
+    const secretFile = path.join(dataDir, '.secret.key');
+    try {
+        const existing = fs.readFileSync(secretFile, 'utf8').trim();
+        if (existing.length >= 32) return existing;
+    } catch { }
+
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretFile, `${generated}\n`, { mode: 0o600 });
+    try { fs.chmodSync(secretFile, 0o600); } catch { }
+    return generated;
+};
+
+export const loadConfig = (overrides = {}) => {
+    const dataDir = path.resolve(overrides.dataDir || process.env.DATA_DIR || '/data');
+    const port = Number(overrides.port ?? process.env.PORT) || 3000;
+    const host = String(overrides.host ?? process.env.HOST ?? '127.0.0.1').trim() || '127.0.0.1';
+    const secretKey = overrides.secretKey || ensureSecretKey(dataDir);
+    const corsOrigins = parseOrigins(overrides.corsOrigins ?? process.env.CORS_ORIGINS ?? '');
+    const trustProxy = parseBool(overrides.trustProxy ?? process.env.TRUST_PROXY, true);
+    const allowRegistration = parseBool(overrides.allowRegistration ?? process.env.ALLOW_REGISTRATION, false);
+    const sessionTtlDays = Math.max(1, Math.min(365, Number(overrides.sessionTtlDays ?? process.env.SESSION_TTL_DAYS) || 30));
+    const defaultStorageQuotaMb = Math.max(16, Number(overrides.defaultStorageQuotaMb ?? process.env.DEFAULT_STORAGE_QUOTA_MB) || 1024);
+    const acpIdleTimeoutMs = Math.max(60_000, Number(overrides.acpIdleTimeoutMs ?? process.env.ACP_IDLE_TIMEOUT_MS) || 15 * 60 * 1000);
+    const acpProbeCooldownMs = Math.max(5_000, Number(overrides.acpProbeCooldownMs ?? process.env.ACP_PROBE_COOLDOWN_MS) || 60 * 1000);
+
+    return Object.freeze({
+        port,
+        host,
+        dataDir,
+        dbPath: path.join(dataDir, 'rphub.db'),
+        usersDir: path.join(dataDir, 'users'),
+        logsDir: path.join(dataDir, 'logs'),
+        legacyStateFile: path.join(dataDir, 'state.json'),
+        legacyImagesDir: path.join(dataDir, 'images'),
+        secretKey,
+        corsOrigins,
+        trustProxy,
+        allowRegistration,
+        sessionTtlMs: sessionTtlDays * 24 * 60 * 60 * 1000,
+        defaultStorageQuotaMb,
+        acpIdleTimeoutMs,
+        acpProbeCooldownMs,
+        cookieName: 'rphub_session',
+        maxJsonBodyBytes: 64 * 1024 * 1024,
+        maxMigrationBodyBytes: 128 * 1024 * 1024
+    });
+};
+
+export const getClientIp = (req, config) => {
+    if (config.trustProxy) {
+        const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0]?.trim();
+        if (forwarded) return forwarded.slice(0, 64);
+        const realIp = String(req.headers['x-real-ip'] || '').trim();
+        if (realIp) return realIp.slice(0, 64);
+    }
+    return String(req.socket?.remoteAddress || '').slice(0, 64);
+};
+
+export const isSecureRequest = (req, config) => {
+    if (req.socket?.encrypted) return true;
+    if (config.trustProxy) {
+        const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0]?.trim().toLowerCase();
+        if (proto === 'https') return true;
+    }
+    return false;
+};
+
+export const buildCorsHeaders = (req, config) => {
+    const origin = String(req.headers.origin || '').trim().replace(/\/+$/, '');
+    if (!origin) return {};
+    const allowed = config.corsOrigins.includes('*')
+        ? origin
+        : (config.corsOrigins.includes(origin) ? origin : '');
+    if (!allowed) return {};
+    return {
+        'Access-Control-Allow-Origin': allowed,
+        'Access-Control-Allow-Credentials': 'true',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-RPHub-Client-Id, If-Match',
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+        Vary: 'Origin'
+    };
+};

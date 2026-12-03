@@ -28,23 +28,21 @@ COPY character /usr/share/nginx/html/character
 COPY novel /usr/share/nginx/html/novel
 COPY docker/default.conf /etc/nginx/conf.d/default.conf
 
-COPY sync-server/server.js /app/server.js
-COPY sync-server/acp-runtime.js /app/acp-runtime.js
-COPY sync-server/acp-http-handler.js /app/acp-http-handler.js
-COPY sync-server/acp-message-adapter.js /app/acp-message-adapter.js
-COPY sync-server/json-scan.js /app/json-scan.js
-COPY sync-server/base64-stream.js /app/base64-stream.js
-COPY sync-server/stream-store.js /app/stream-store.js
+# 多租户 C/S 服务端（含共享 ACP 协议核心模块）
+COPY server /app/server
+COPY sync-server/acp-runtime.js /app/sync-server/acp-runtime.js
+COPY sync-server/acp-http-handler.js /app/sync-server/acp-http-handler.js
+COPY sync-server/acp-message-adapter.js /app/sync-server/acp-message-adapter.js
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-# 同步服务只监听容器内的 127.0.0.1，端口不对外发布；
-# ACP 官方 CLI 路径与配置目录指向 /data/acp-home，保证容器重建/更新后登录态不丢失。
+# 服务端仅监听容器内的 127.0.0.1，由 nginx 统一反代 /api；
+# 数据库 rphub.db、按用户隔离的媒体文件与独立 ACP 目录统一落在 DATA_DIR。
 ENV SYNC_PORT=3000 \
     DATA_DIR=/data \
     ACP_BINARY=/usr/local/bin/agy \
-    XDG_CONFIG_HOME=/data/acp-home/.config \
-    XDG_DATA_HOME=/data/acp-home/.local/share \
+    ALLOW_REGISTRATION=false \
+    TRUST_PROXY=true \
     NODE_ENV=production
 
 VOLUME ["/data"]

@@ -91,9 +91,14 @@
         else options.signal?.addEventListener('abort', abort, { once: true });
         touch();
         try {
+            const headers = { 'Content-Type': 'application/json' };
+            if (!options.useServerProxy && options.apiKey) {
+                headers.Authorization = `Bearer ${options.apiKey}`;
+            }
             const response = await fetch(options.url, {
                 method: options.body === undefined ? 'GET' : 'POST',
-                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${options.apiKey}` },
+                ...(options.useServerProxy ? { credentials: 'same-origin' } : {}),
+                headers,
                 ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
                 signal: controller.signal
             });
@@ -300,9 +305,7 @@
             if (Number.isFinite(options.frequencyPenalty)) sampling.frequency_penalty = options.frequencyPenalty;
             if (Number.isFinite(options.presencePenalty)) sampling.presence_penalty = options.presencePenalty;
             if (Number.isFinite(options.maxTokens) && options.maxTokens > 0) sampling.max_tokens = options.maxTokens;
-            return await withApiResponse({ ...options, onErrorResponse: text => {
-                if (logResponse) rawResponse = text;
-            }, body: {
+            const requestPayload = {
                 model: options.model, messages: options.messages, temperature: options.temperature,
                 ...sampling,
                 ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
@@ -314,7 +317,19 @@
                 } : {}),
                 stream: !!options.stream,
                 ...(options.stream ? { stream_options: { include_usage: true } } : {})
-            } }, async (response, touch) => {
+            };
+            const wireBody = options.useServerProxy
+                ? {
+                    apiUrl: options.upstreamApiUrl || '',
+                    providerId: options.upstreamProviderId || '',
+                    apiKey: options.apiKey || '',
+                    timeoutMs: options.timeoutMs,
+                    payload: requestPayload
+                }
+                : requestPayload;
+            return await withApiResponse({ ...options, onErrorResponse: text => {
+                if (logResponse) rawResponse = text;
+            }, body: wireBody }, async (response, touch) => {
                 const eventStream = response.headers.get('content-type')?.includes('text/event-stream');
                 let rawText;
                 if (!eventStream) {

@@ -56,6 +56,16 @@
         };
     };
 
+    const isSameOriginUrl = (targetUrl) => {
+        const raw = String(targetUrl || '').trim();
+        if (raw.startsWith('/')) return true;
+        try {
+            return typeof window !== 'undefined' && new URL(raw, window.location?.href).origin === window.location?.origin;
+        } catch {
+            return false;
+        }
+    };
+
     const buildBridgeHeaders = (baseHeaders = {}, bridgeToken = '') => {
         const headers = { ...baseHeaders };
         const token = String(bridgeToken || '').trim();
@@ -124,6 +134,7 @@
             );
             const response = await fetch(url, {
                 method,
+                ...(isSameOriginUrl(url) ? { credentials: 'same-origin' } : {}),
                 headers,
                 ...(body === undefined ? {} : { body: JSON.stringify(body) }),
                 signal: controller.signal
@@ -245,8 +256,10 @@
 
     const sendCancel = (base, turnId, bridgeToken = '') => {
         if (!turnId) return;
-        fetch(`${base}/cancel`, {
+        const cancelUrl = `${base}/cancel`;
+        fetch(cancelUrl, {
             method: 'POST',
+            ...(isSameOriginUrl(cancelUrl) ? { credentials: 'same-origin' } : {}),
             headers: buildBridgeHeaders({ 'Content-Type': 'application/json' }, bridgeToken),
             body: JSON.stringify({ turnId })
         }).catch(() => {});
@@ -306,8 +319,10 @@
 
         let receivedPayload = false;
         try {
-            const response = await fetch(`${base}/chat`, {
+            const chatUrl = `${base}/chat`;
+            const response = await fetch(chatUrl, {
                 method: 'POST',
+                ...(isSameOriginUrl(chatUrl) ? { credentials: 'same-origin' } : {}),
                 headers: buildBridgeHeaders({
                     'Content-Type': 'application/json',
                     Accept: stream ? 'text/event-stream, application/json' : 'application/json'

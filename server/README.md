@@ -1,0 +1,65 @@
+**English** | [简体中文](./README_CN.md)
+
+# RP-Hub Multi-Tenant Backend (`server/`)
+
+Zero-dependency Node.js 22+ backend powered by native **`node:sqlite` (WAL mode)**, replacing the legacy whole-snapshot sync server with fine-grained multi-tenant persistence, encrypted credential storage, streaming proxies, and per-user isolated Google Antigravity ACP runtimes.
+
+---
+
+## Module Layout
+
+| Path | Responsibility |
+| --- | --- |
+| `server/index.js` | HTTP server assembly, auth boundary, SSE `/v1/events`, per-user ACP dispatch, graceful shutdown |
+| `server/config.js` | Env configuration, `CORS_ORIGINS`, `TRUST_PROXY` (`X-Forwarded-For` / `X-Forwarded-Proto`), auto-generated `.secret.key` |
+| `server/security/crypto.js` | `scrypt` password hashing, HS256 JWT, **AES-256-GCM** secret encryption, masked key summaries |
+| `server/db/database.js` | SQLite WAL connection & multi-tenant schema DDL |
+| `server/db/users-repo.js` | Users, sessions, single-use invite codes, system options, audit logs |
+| `server/db/data-repo.js` | Strictly `user_id`-scoped CRUD for settings, characters (auto-extracting base64 avatars), branches, messages, memories, collections, media files, image cache, token usage, and legacy migration |
+| `server/acp/acp-pool.js` | Per-user isolated `AcpRuntimeBridge` process pool (`<DATA_DIR>/users/<uid>/acp-home`) with idle eviction & permission gating |
+| `server/services/event-bus.js` | Per-user SSE real-time multi-device broadcast hub (`X-Accel-Buffering: no`) |
+| `server/routes/auth-admin.js` | Bootstrap, register, login/logout, password change, session revocation, admin user/invite management |
+| `server/routes/llm-proxy.js` | Server-side decrypted API key proxy with zero-buffer SSE streaming pass-through |
+| `server/routes/data-routes.js` | Business CRUD, authenticated media delivery, Tag lookup proxy, legacy migration |
+
+---
+
+## API Overview
+
+### Public Endpoints
+- `GET /v1/health` — Liveness & multi-tenant mode check
+- `GET /v1/auth/bootstrap` — Check whether first admin setup is required & public registration status
+- `POST /v1/auth/register` — First account becomes `admin` (`acpEnabled=true`); subsequent accounts require open registration or a valid invite code
+- `POST /v1/auth/login` — Authenticates and sets `HttpOnly; SameSite=Lax` cookie (`Secure` when HTTPS / `X-Forwarded-Proto: https`)
+
+### Authenticated Endpoints (All Scoped to `req.user.id`)
+- `GET /v1/auth/me`, `POST /v1/auth/logout`, `POST /v1/auth/password`, `DELETE /v1/auth/sessions/:id`
+- `GET|PUT /v1/settings` — Optimistic locking (`If-Match`), AES-256-GCM secret storage, masked responses only
+- `GET|PUT|POST /v1/characters`, `DELETE /v1/characters/:uuid`
+- `GET|PUT|DELETE /v1/scoped/:name/:scopeId` (`chat` / `classic_memories` / `branches`)
+- `GET|PUT /v1/collections/:key` (`worldinfo`, `global_worldinfo`, `regex`, `global_regex`, `global_ui_templates`, `active_tools`, `chargen`)
+- `GET|PUT /v1/image-cache`, `GET|PUT /v1/usage`
+- `POST /v1/files/images`, `GET /v1/files/stats`, `GET /v1/files/:id` (ownership enforced)
+- `POST /v1/proxy/chat/completions`, `POST /v1/proxy/models`, `POST /v1/proxy/embeddings` (encrypted-key streaming relay)
+- `GET /v1/events` — Real-time SSE sync stream per `user_id`
+- `/v1/acp/*` — Per-user isolated native Google Antigravity ACP runtime (requires `user.acp_enabled = 1`)
+- `GET /v1/migration/legacy-status`, `POST /v1/migration/import-server-state` (admin), `POST /v1/migration/import-client-payload`
+
+### Admin Endpoints (`role === 'admin'`)
+- `GET|POST /v1/admin/users`, `PATCH /v1/admin/users/:id`, `POST /v1/admin/users/:id/reset-password`
+- `PATCH /v1/admin/system` (`{ allowRegistration }`)
+- `POST /v1/admin/invites`, `DELETE /v1/admin/invites/:code`
+
+---
+
+## Running Standalone
+
+```bash
+PORT=8791 HOST=127.0.0.1 DATA_DIR=./data node server/index.js
+```
+
+Run tests:
+
+```bash
+node tools/test-server-multitenant.mjs
+```
