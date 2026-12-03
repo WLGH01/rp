@@ -111,46 +111,15 @@ const normalizeRole = (role) => {
 };
 
 /**
- * 抽离插在对话历史中按深度滑动的内置常驻世界书块（自动生图 / 生图Tag词典 / 自动语音）。
- * 目的：
- *   1. 这些世界书位于 at_depth(4)，对话超过 4 条后每轮都会向后滑动 2 条位置，
- *      若留在 dialogueEntries 里会导致 computePrefixHash 每轮失配、ACP 会话无法复用（缓存命中率归零）；
- *   2. 同时它们含显式 NSFW tag，不能塞进顶部的 [Story Guidelines & World Settings]（会触发上游假 429）。
- * 因此在 ACP 适配器层将其抽离：
- *   - 计入 systemHash（开关或切模型时自动重建会话即时生效）；
- *   - 仅在首轮 fresh 会话时注入到对话历史之后、当前用户消息之前（不进系统段，不触发 429）；
- *   - 续聊 reuse 时不再重复下发，最大化 ACP 会话复用与 cachedReadTokens 命中率。
- */
-const FLOATING_BUILTIN_WORLDBOOK_RE = /(?:^|\n)\[(?:自动生图|生图Tag词典|自动语音)\]\n<(auto_image_gen|image_tag_lexicon|auto_voice)>[\s\S]*?<\/\1>(?=\n|$)/g;
-
-const extractFloatingBuiltinWorldbooks = (text) => {
-    const raw = normalizeLineEndings(text);
-    if (!raw) return { text: '', notes: [] };
-    const notes = [];
-    const stripped = raw.replace(FLOATING_BUILTIN_WORLDBOOK_RE, (match) => {
-        const cleaned = match.trim();
-        if (cleaned) notes.push(cleaned);
-        return '\n';
-    });
-    if (!notes.length) return { text: raw, notes: [] };
-    return {
-        text: stripped.replace(/\n{3,}/g, '\n\n').trim(),
-        notes
-    };
-};
-
-/**
  * 将 RPHub messages[] 拆分为：
  *   - systemPrompt: 前置静态系统设定（注入 session/new）
- *   - systemHash: 前置系统设定与常驻滑动世界书指纹
- *   - floatingWorldbookNotes: 抽离出的内置滑动世界书（仅首轮 fresh 注入，不进系统段）
+ *   - systemHash: 前置系统设定指纹
  *   - dialogueEntries: 所有 user/assistant/tool 对话条目（含规范化文本、图片摘要、挂载的动态系统注记）
  *   - trailingSystemNotes: 出现在最后一条对话之后的系统提示/世界书/Post-History Instructions
  */
 export const splitRphubMessages = (messages = []) => {
     const list = Array.isArray(messages) ? messages : [];
     const leadingSystem = [];
-    const floatingWorldbookNotes = [];
     const dialogueEntries = [];
     let pendingDynamicSystem = [];
     let seenDialogue = false;
@@ -162,13 +131,6 @@ export const splitRphubMessages = (messages = []) => {
         const extracted = extractMessageParts(raw.content);
         let text = sanitizeAcpTriggerText(extracted.text);
         const images = extracted.images;
-        if (role === 'user' && text) {
-            const floating = extractFloatingBuiltinWorldbooks(text);
-            if (floating.notes.length) {
-                floatingWorldbookNotes.push(...floating.notes);
-                text = floating.text;
-            }
-        }
         if (role === 'assistant' && Array.isArray(raw.tool_calls) && raw.tool_calls.length) {
             const callBlocks = raw.tool_calls.map((call) => {
                 const fnName = String(call?.function?.name || call?.name || '').trim();
@@ -195,7 +157,7 @@ export const splitRphubMessages = (messages = []) => {
             continue;
         }
 
-        // 跳过完全空白且无图片的占位消息（包含抽离滑动世界书后变空的纯注入消息）
+        // 跳过完全空白且无图片的占位消息
         if (!trimmed && !images.length) continue;
 
         seenDialogue = true;
@@ -214,15 +176,10 @@ export const splitRphubMessages = (messages = []) => {
 
     const trailingSystemNotes = pendingDynamicSystem;
     const systemPrompt = buildRpSystemPrompt(leadingSystem);
-    const systemHash = sha256(
-        floatingWorldbookNotes.length
-            ? `${systemPrompt}\n\n__FLOATING_WB__\n${floatingWorldbookNotes.join('\n\n')}`
-            : systemPrompt
-    );
+    const systemHash = sha256(systemPrompt);
 
     return {
         leadingSystem,
-        floatingWorldbookNotes,
         systemPrompt,
         systemHash,
         dialogueEntries,
@@ -295,13 +252,10 @@ const formatSystemNotesBlock = (notes, title = 'Context & Worldbook Notes') => {
  * - incremental = true 时：只包含本轮新增消息与动态上下文，尽量贴近自然单轮输入。
  * - incremental = false 时：包含完整多轮对话历史，明确标出 User / Assistant 角色边界。
  */
-export const buildAcpPromptBlocks = ({ entries, leadingSystem = [], floatingWorldbookNotes = [], trailingSystemNotes = [], incremental = false }) => {
+export const buildAcpPromptBlocks = ({ entries, leadingSystem = [], trailingSystemNotes = [], incremental = false }) => {
     const blocks = [];
     const textSections = [];
     const list = Array.isArray(entries) ? entries : [];
-    const floatingBlock = !incremental
-        ? formatSystemNotesBlock(floatingWorldbookNotes, 'Context & Worldbook Notes')
-        : '';
 
     if (!incremental && Array.isArray(leadingSystem) && leadingSystem.length) {
         const cleanedLead = leadingSystem.map(s => trimNormalized(sanitizeAcpTriggerText(s))).filter(Boolean);
@@ -328,7 +282,6 @@ export const buildAcpPromptBlocks = ({ entries, leadingSystem = [], floatingWorl
         }
     } else if (list.length === 1 && list[0].role === 'user' && !list[0].precedingSystemNotes.length) {
         const only = list[0];
-        if (floatingBlock) textSections.push(floatingBlock);
         if (only.trimmedText) textSections.push(only.trimmedText);
         for (const img of only.images) {
             blocks.push({ type: 'image', mimeType: img.mimeType, data: img.data });
@@ -336,7 +289,6 @@ export const buildAcpPromptBlocks = ({ entries, leadingSystem = [], floatingWorl
     } else if (list.length > 0) {
         const lastIndex = list.length - 1;
         const historyLines = [];
-        let floatingEmitted = false;
         for (let i = 0; i < list.length; i += 1) {
             const entry = list[i];
             const notesBlock = formatSystemNotesBlock(entry.precedingSystemNotes);
@@ -347,10 +299,6 @@ export const buildAcpPromptBlocks = ({ entries, leadingSystem = [], floatingWorl
                 if (historyLines.length) {
                     textSections.push(`[Conversation History]\n${historyLines.join('\n\n')}`);
                     historyLines.length = 0;
-                }
-                if (floatingBlock && !floatingEmitted) {
-                    textSections.push(floatingBlock);
-                    floatingEmitted = true;
                 }
                 const header = entry.name ? `[Current User Message (${entry.name})]` : '[Current User Message]';
                 textSections.push(entry.trimmedText ? `${header}\n${entry.trimmedText}` : header);
@@ -365,17 +313,11 @@ export const buildAcpPromptBlocks = ({ entries, leadingSystem = [], floatingWorl
         }
         if (historyLines.length) {
             textSections.push(`[Conversation History]\n${historyLines.join('\n\n')}`);
-            if (floatingBlock && !floatingEmitted) {
-                textSections.push(floatingBlock);
-                floatingEmitted = true;
-            }
             // 如果最后一条是 assistant（例如「继续生成」），给出明确续写指令
             if (list[lastIndex]?.role === 'assistant') {
                 textSections.push('[Instruction]\nContinue the roleplay seamlessly from the last assistant message above without repeating it.');
             }
         }
-    } else if (floatingBlock) {
-        textSections.push(floatingBlock);
     }
 
     const trailingBlock = formatSystemNotesBlock(trailingSystemNotes, 'Post-History & Scene Instructions');
@@ -390,7 +332,7 @@ export const buildAcpPromptBlocks = ({ entries, leadingSystem = [], floatingWorl
  */
 export const planAcpTurn = ({ messages, previousSession = null, resetSession = false }) => {
     const parsed = splitRphubMessages(messages);
-    const { leadingSystem, floatingWorldbookNotes, dialogueEntries, trailingSystemNotes, systemPrompt, systemHash } = parsed;
+    const { leadingSystem, dialogueEntries, trailingSystemNotes, systemPrompt, systemHash } = parsed;
     // Google Antigravity 上游会对 _meta.antigravity.systemPrompt.append 做严格风控（遇到 COT/长 RP 设定
     // 容易误返回 HTTP 429 RESOURCE_EXHAUSTED），因此 session/new 仅附带轻量纯引导，
     // 完整预设/世界书/COT 在新建会话的首轮 promptBlocks 中下发，效果一致且不触发假 429。
@@ -428,7 +370,6 @@ export const planAcpTurn = ({ messages, previousSession = null, resetSession = f
     const promptBlocks = buildAcpPromptBlocks({
         entries: dialogueEntries,
         leadingSystem,
-        floatingWorldbookNotes,
         trailingSystemNotes,
         incremental: false
     });
