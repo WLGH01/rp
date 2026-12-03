@@ -1271,28 +1271,13 @@ window.RPHubUtils = {
         };
     };
 
-    // 去掉前缀里的装饰符号/Emoji（如 "🌐丨偏好"、"💞 欢好"），避免同组条目因图标不同被拆成多个 1 条分组。
-    const normalizePrefixGroupTitle = (prefix) => {
-        const raw = String(prefix || '').trim();
-        if (!raw) return '';
-        const pipeIdx = raw.indexOf('丨');
-        if (pipeIdx >= 0 && pipeIdx < raw.length - 1) {
-            const afterPipe = raw.slice(pipeIdx + 1).trim();
-            if (afterPipe) return afterPipe.slice(0, 60);
-        }
-        const stripped = raw
-            .replace(/^[\p{Extended_Pictographic}\uFE0F\u200D\s↓↑▼▽▶▷•·\-—─_=*#]+/gu, '')
-            .trim();
-        return (stripped.length >= 2 ? stripped : raw).slice(0, 60);
-    };
-
     // 当酒馆预设没有使用空分隔条（如 Eclipse 系列用 "📜 规则 · 通用输出设定" 这种 "前缀 · 标题" 格式）时，
     // 自动提取 " · " 之前的部分作为分组名，保持同样清晰的折叠层级。
     const extractPrefixGroupTitle = (name) => {
         const raw = String(name || '').trim();
         const sepIdx = raw.indexOf(' · ');
         if (sepIdx <= 0 || sepIdx > 24) return '';
-        return normalizePrefixGroupTitle(raw.slice(0, sepIdx));
+        return raw.slice(0, sepIdx).trim();
     };
 
     /**
@@ -1393,60 +1378,6 @@ window.RPHubUtils = {
             .replace(/[-─—_=*#━•·\s]+$/, '')
             .trim();
         return cleaned.slice(0, 60);
-    };
-
-    const SILLYTAVERN_SINGLE_SELECT_HINT_RE = /(?:每次只开一个|组内只选一个|下面选一个|只开一个|只选一个|只可选一|单选|任选其一|[二三四五六七八九十\d]+选一)/;
-
-    // 识别酒馆预设中的显式区间折叠标记（仅针对空内容条目，不强行制造原预设不存在的分组）：
-    //   1. 「X开始（...）」/「X · 区间开始」/「X - 始 -」 → 打开分组（若括号内标明单选，追加「（单选）」）
-    //   2. 「X结束」/「X · 区间结束」/「X - 终 -」 → 关闭分组
-    //   3. 「X只可选一」等单选区段头 → 打开单选分组
-    //   4. 传统「--- 标题 ---」分隔条 → 打开分组
-    const parseSillyTavernSectionMarker = (name) => {
-        const raw = String(name || '').trim();
-        if (!raw) return null;
-
-        if (/(?:区间|区域|信息区)?\s*结束(?:\s*[（(][^）)]*[）)])?\s*$/.test(raw)
-            || /[-—─]\s*终\s*[-—─]\s*$/.test(raw)) {
-            return { kind: 'end' };
-        }
-
-        const startMatch = raw.match(/^(.+?)(?:\s*[·•]\s*)?(?:区间|区域|信息区)?\s*开始(?:\s*[（(]([^）)]*)[）)])?\s*$/)
-            || raw.match(/^(.+?)\s*[-—─]\s*始\s*[-—─]\s*$/);
-        if (startMatch) {
-            const baseTitle = String(startMatch[1] || '')
-                .replace(/^[↓↑▼▽▶▷•·\-—─_=*#\s]+/, '')
-                .replace(/[·•\-—─_\s]+$/, '')
-                .trim();
-            const note = String(startMatch[2] || '').trim();
-            if (!baseTitle) return null;
-            const isSingleSelect = SILLYTAVERN_SINGLE_SELECT_HINT_RE.test(note)
-                || SILLYTAVERN_SINGLE_SELECT_HINT_RE.test(baseTitle);
-            const title = (isSingleSelect && !/[（(]\s*单选\s*[）)]/.test(baseTitle)
-                ? `${baseTitle}（单选）`
-                : baseTitle).slice(0, 60);
-            return { kind: 'start', title };
-        }
-
-        if (SILLYTAVERN_SINGLE_SELECT_HINT_RE.test(raw)) {
-            const baseTitle = raw
-                .replace(/^[↓↑▼▽▶▷•·\-—─_=*#\s]+/, '')
-                .replace(/(?:只可选一|只选一个|只开一个|每次只开一个|单选)\s*$/, '')
-                .trim();
-            if (baseTitle) {
-                const iconMatch = baseTitle.match(/^([\p{Extended_Pictographic}\uFE0F\u200D]+)/u);
-                return {
-                    kind: 'start',
-                    title: `${baseTitle}（单选）`.slice(0, 60),
-                    stickyIcon: iconMatch ? iconMatch[1] : '',
-                    paired: false
-                };
-            }
-        }
-
-        const dividerTitle = extractSillyTavernDividerTitle(raw);
-        if (dividerTitle) return { kind: 'start', title: dividerTitle, paired: false };
-        return null;
     };
     // 「代码上一次发出去的条目内容」快照：{ 条目名 → content }。
     // 用途见 syncBuiltinPresetEntries —— 它让「用户改过的条目」与「用户没碰过的条目」分开处理。
@@ -1711,36 +1642,17 @@ window.RPHubUtils = {
         let skippedMarkers = 0;
         let skippedEmpty = 0;
         let currentGroup = '';
-        let currentGroupStickyIcon = '';
         ordered.forEach(({ prompt, orderEnabled }) => {
-            if (prompt.marker) {
-                if (currentGroupStickyIcon) {
-                    currentGroup = '';
-                    currentGroupStickyIcon = '';
-                }
-                skippedMarkers += 1;
-                return;
-            }
+            if (prompt.marker) { skippedMarkers += 1; return; }
             const content = String(prompt.content || '');
             if (!content.trim()) {
-                const section = parseSillyTavernSectionMarker(prompt.name);
-                if (section?.kind === 'end') {
-                    currentGroup = '';
-                    currentGroupStickyIcon = '';
-                } else if (section?.kind === 'start' && section.title) {
-                    currentGroup = section.title;
-                    currentGroupStickyIcon = section.stickyIcon || '';
-                }
+                const dividerTitle = extractSillyTavernDividerTitle(prompt.name);
+                if (dividerTitle) currentGroup = dividerTitle;
                 skippedEmpty += 1;
                 return;
             }
             const entryName = String(prompt.name || '').trim() || '未命名条目';
-            const prefixGroup = extractPrefixGroupTitle(entryName);
-            if (currentGroupStickyIcon && (!entryName.startsWith(currentGroupStickyIcon) || prefixGroup)) {
-                currentGroup = '';
-                currentGroupStickyIcon = '';
-            }
-            const resolvedGroup = currentGroup || prefixGroup;
+            const resolvedGroup = currentGroup || extractPrefixGroupTitle(entryName);
             prompts.push(normalizePresetEntry({
                 name: entryName,
                 content,

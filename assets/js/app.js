@@ -2444,9 +2444,7 @@ let removedProviderConfigCleared = false;
         const showPresetSamplingEditor = ref(false);
         const collapsedPresetGroups = reactive({});
         const PRESET_EXCLUSIVE_RE = /[（(]\s*(?:[二三四五六七八九十\d]*选一)\s*[）)]/;
-        const PRESET_EXCLUSIVE_GROUP_RE = /[（(]\s*(?:单选|只开一个|只选一个|只可选一|[二三四五六七八九十\d]*选一)\s*[）)]/;
-        const isPresetExclusiveOption = (preset) => PRESET_EXCLUSIVE_RE.test(String(preset?.name || ''))
-            || PRESET_EXCLUSIVE_GROUP_RE.test(String(preset?.group || ''));
+        const isPresetExclusiveOption = (preset) => PRESET_EXCLUSIVE_RE.test(String(preset?.name || ''));
         const isHiddenPersonPreset = (preset) => preset?.name === '第二人称' || preset?.name === '第三人称';
         const estimateTextTokens = (text) => {
             const raw = String(text || '');
