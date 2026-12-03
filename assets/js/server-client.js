@@ -213,6 +213,30 @@
         }
     };
 
+    // --- 历史图缓存：服务端按需查询与单条增量写入（不再每次全量拉取/同步几万条）---
+    const getImageCacheStats = () => apiRequest('/v1/image-cache/stats', { timeoutMs: 10_000 });
+    const lookupImageCache = (keys = []) => apiRequest('/v1/image-cache/lookup', {
+        method: 'POST',
+        body: { keys },
+        timeoutMs: 10_000
+    });
+    const upsertImageCacheEntry = (key, entry, maxEntries = 20000) => apiRequest('/v1/image-cache/entry', {
+        method: 'PUT',
+        body: { key, entry, maxEntries },
+        timeoutMs: 15_000
+    });
+    const pruneImageCache = (maxEntries = 20000) => apiRequest('/v1/image-cache/prune', {
+        method: 'POST',
+        body: { maxEntries },
+        timeoutMs: 15_000
+    });
+
+    // --- 角色卡按需详情读取 ---
+    const fetchCharacterDetail = async (uuid) => {
+        const res = await apiRequest(`/v1/characters/${encodeURIComponent(uuid)}`, { timeoutMs: 15_000 });
+        return res?.character || null;
+    };
+
     const clearSettingsSecret = async (secretKey) => {
         const res = await apiRequest('/v1/settings', {
             method: 'PUT',
@@ -299,7 +323,7 @@
                     if (name === 'last_active_char') return b.lastActiveCharUuid !== '' ? Number(b.lastActiveCharUuid) : undefined;
                 }
                 if (name === 'characters') {
-                    const res = await apiRequest('/v1/characters');
+                    const res = await apiRequest('/v1/characters?mode=summary');
                     return Array.isArray(res.characters) && res.characters.length ? res.characters : undefined;
                 }
                 if (COLLECTION_KEYS.has(name)) {
@@ -325,7 +349,7 @@
                 if (name === 'active_profile_id') return queueSettingsField('activeProfileId', value);
                 if (name === 'last_active_char') return queueSettingsField('lastActiveCharUuid', String(value ?? ''));
                 if (name === 'characters') {
-                    return apiRequest('/v1/characters', { method: 'PUT', body: { characters: value } });
+                    return apiRequest('/v1/characters?mode=summary', { method: 'PUT', body: { characters: value } });
                 }
                 if (COLLECTION_KEYS.has(name)) {
                     return apiRequest(`/v1/collections/${encodeURIComponent(name)}`, { method: 'PUT', body: { data: value } });
@@ -422,6 +446,11 @@
         adminDeleteInvite,
         archiveImage,
         imageStats,
+        getImageCacheStats,
+        lookupImageCache,
+        upsertImageCacheEntry,
+        pruneImageCache,
+        fetchCharacterDetail,
         clearSettingsSecret,
         getSecretStatus,
         isProviderKeyConfiguredOnServer,

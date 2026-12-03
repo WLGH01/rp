@@ -264,13 +264,82 @@ export const createDataRepo = (db, config) => {
         return { card: copy, avatarFile: String(copy.avatar || '') };
     };
 
-    const listCharacters = (userId) => db.prepare(`
+    const buildCharacterSummary = (card = {}, row = {}) => {
+        const src = card && typeof card === 'object' ? card : {};
+        const worldInfoCount = Array.isArray(src.worldInfo)
+            ? src.worldInfo.length
+            : (Number(src.worldInfoCount) || 0);
+        const regexCount = Array.isArray(src.regexScripts)
+            ? src.regexScripts.length
+            : (Number(src.regexCount) || 0);
+        const uiTemplateCount = Array.isArray(src.uiTemplates)
+            ? src.uiTemplates.length
+            : (Number(src.uiTemplateCount) || 0);
+        const summary = {
+            uuid: row.uuid || src.uuid,
+            name: src.name || row.name || '未命名角色',
+            avatar: src.avatar || '',
+            createdAt: src.createdAt || row.updated_at || Date.now(),
+            worldInfoCount,
+            regexCount,
+            uiTemplateCount,
+            _summary: true
+        };
+        if (src.isFavorite !== undefined) summary.isFavorite = src.isFavorite;
+        if (src.favorite !== undefined) summary.favorite = src.favorite;
+        if (src.favoriteAt !== undefined) summary.favoriteAt = src.favoriteAt;
+        if (Array.isArray(src.tags) && src.tags.length) summary.tags = src.tags;
+        if (src.creator) summary.creator = src.creator;
+        if (src.characterVersion) summary.characterVersion = src.characterVersion;
+        if (src.category) summary.category = src.category;
+        if (src.pinned !== undefined) summary.pinned = src.pinned;
+        if (Array.isArray(src.recentGenerationTimes) && src.recentGenerationTimes.length) {
+            summary.recentGenerationTimes = src.recentGenerationTimes;
+        }
+        const previewSource = src.descriptionPreview || src.description || '';
+        if (previewSource) summary.descriptionPreview = String(previewSource).slice(0, 200);
+        return summary;
+    };
+
+    const mergeSummaryIntoExistingCard = (existingCard = {}, summaryCard = {}) => {
+        const base = existingCard && typeof existingCard === 'object' ? { ...existingCard } : {};
+        const patchKeys = [
+            'name', 'avatar', 'isFavorite', 'favorite', 'favoriteAt',
+            'createdAt', 'tags', 'creator', 'characterVersion', 'category',
+            'pinned', 'recentGenerationTimes'
+        ];
+        for (const key of patchKeys) {
+            if (summaryCard[key] !== undefined) base[key] = summaryCard[key];
+        }
+        delete base._summary;
+        delete base.descriptionPreview;
+        delete base.worldInfoCount;
+        delete base.regexCount;
+        delete base.uiTemplateCount;
+        return base;
+    };
+
+    const listCharacters = (userId, { summary = false } = {}) => db.prepare(`
         SELECT uuid, name, avatar_file, card_json, is_favorite, sort_order, updated_at
         FROM characters WHERE user_id = ? ORDER BY sort_order ASC, created_at ASC
     `).all(String(userId)).map(row => {
         const card = safeJsonParse(row.card_json, {});
+        if (summary) return buildCharacterSummary(card, row);
         return { ...card, uuid: row.uuid, name: card.name || row.name };
     });
+
+    const getCharacter = (userId, charUuid) => {
+        const uid = String(userId);
+        const uuid = String(charUuid || '').trim();
+        if (!uuid) return null;
+        const row = db.prepare(`
+            SELECT uuid, name, avatar_file, card_json, is_favorite, sort_order, updated_at
+            FROM characters WHERE user_id = ? AND uuid = ?
+        `).get(uid, uuid);
+        if (!row) return null;
+        const card = safeJsonParse(row.card_json, {});
+        return { ...card, uuid: row.uuid, name: card.name || row.name };
+    };
 
     const replaceCharacters = (userId, list = []) => {
         const uid = String(userId);
@@ -282,10 +351,18 @@ export const createDataRepo = (db, config) => {
                 if (!rawCard || typeof rawCard !== 'object') return;
                 const uuid = String(rawCard.uuid || crypto.randomUUID()).trim();
                 incomingUuids.add(uuid);
-                const { card, avatarFile } = extractAvatarForCard(uid, { ...rawCard, uuid });
+                const existing = db.prepare('SELECT id, card_json FROM characters WHERE user_id = ? AND uuid = ?').get(uid, uuid);
+                const candidate = (rawCard._summary && existing)
+                    ? mergeSummaryIntoExistingCard(safeJsonParse(existing.card_json, {}), rawCard)
+                    : { ...rawCard };
+                delete candidate._summary;
+                delete candidate.descriptionPreview;
+                delete candidate.worldInfoCount;
+                delete candidate.regexCount;
+                delete candidate.uiTemplateCount;
+                const { card, avatarFile } = extractAvatarForCard(uid, { ...candidate, uuid });
                 const name = String(card.name || '未命名角色').slice(0, 120);
                 const isFav = card.isFavorite || card.favorite ? 1 : 0;
-                const existing = db.prepare('SELECT id FROM characters WHERE user_id = ? AND uuid = ?').get(uid, uuid);
                 if (existing) {
                     db.prepare(`
                         UPDATE characters SET name = ?, avatar_file = ?, card_json = ?, is_favorite = ?, sort_order = ?, updated_at = ?
@@ -313,11 +390,19 @@ export const createDataRepo = (db, config) => {
     const upsertCharacter = (userId, rawCard) => {
         const uid = String(userId);
         const uuid = String(rawCard?.uuid || crypto.randomUUID()).trim();
-        const { card, avatarFile } = extractAvatarForCard(uid, { ...(rawCard || {}), uuid });
+        const existing = db.prepare('SELECT id, sort_order, card_json FROM characters WHERE user_id = ? AND uuid = ?').get(uid, uuid);
+        const candidate = (rawCard?._summary && existing)
+            ? mergeSummaryIntoExistingCard(safeJsonParse(existing.card_json, {}), rawCard)
+            : { ...(rawCard || {}) };
+        delete candidate._summary;
+        delete candidate.descriptionPreview;
+        delete candidate.worldInfoCount;
+        delete candidate.regexCount;
+        delete candidate.uiTemplateCount;
+        const { card, avatarFile } = extractAvatarForCard(uid, { ...candidate, uuid });
         const name = String(card.name || '未命名角色').slice(0, 120);
         const isFav = card.isFavorite || card.favorite ? 1 : 0;
         const now = Date.now();
-        const existing = db.prepare('SELECT id, sort_order FROM characters WHERE user_id = ? AND uuid = ?').get(uid, uuid);
         if (existing) {
             db.prepare(`
                 UPDATE characters SET name = ?, avatar_file = ?, card_json = ?, is_favorite = ?, updated_at = ?
@@ -607,6 +692,103 @@ export const createDataRepo = (db, config) => {
         return out;
     };
 
+    const getImageCacheStats = (userId) => {
+        const row = db.prepare('SELECT COUNT(*) AS cnt FROM image_cache_entries WHERE user_id = ?')
+            .get(String(userId));
+        return { count: Number(row?.cnt || 0) };
+    };
+
+    const lookupImageCacheEntries = (userId, keys = []) => {
+        const uid = String(userId);
+        const uniqueKeys = [...new Set(
+            (Array.isArray(keys) ? keys : [])
+                .map(k => String(k || '').trim())
+                .filter(Boolean)
+        )].slice(0, 200);
+        if (!uniqueKeys.length) return {};
+        const placeholders = uniqueKeys.map(() => '?').join(', ');
+        const rows = db.prepare(
+            `SELECT tag_key, entry_json, last_used_at FROM image_cache_entries WHERE user_id = ? AND tag_key IN (${placeholders})`
+        ).all(uid, ...uniqueKeys);
+        const out = {};
+        const now = Date.now();
+        const staleKeys = [];
+        for (const row of rows) {
+            const parsed = safeJsonParse(row.entry_json, null);
+            if (!parsed || typeof parsed !== 'object') continue;
+            out[row.tag_key] = parsed;
+            if (!row.last_used_at || now - Number(row.last_used_at) > 3600_000) {
+                staleKeys.push(row.tag_key);
+            }
+        }
+        // 超过 1 小时未刷新过使用时间的命中条目在服务端顺手更新 LRU 时间戳，免去前端再回写
+        if (staleKeys.length) {
+            runTransaction(db, () => {
+                const touchStmt = prep('UPDATE image_cache_entries SET last_used_at = ? WHERE user_id = ? AND tag_key = ?');
+                for (const k of staleKeys) touchStmt.run(now, uid, k);
+            });
+        }
+        return out;
+    };
+
+    const pruneImageCache = (userId, maxEntries = 20000) => {
+        const uid = String(userId);
+        const cap = Math.max(100, Math.min(200000, Math.round(Number(maxEntries) || 20000)));
+        return runTransaction(db, () => {
+            const total = Number(prep('SELECT COUNT(*) AS cnt FROM image_cache_entries WHERE user_id = ?').get(uid)?.cnt || 0);
+            if (total <= cap) return { count: total, dropped: 0 };
+            const excess = total - cap;
+            const res = prep(`
+                DELETE FROM image_cache_entries
+                WHERE rowid IN (
+                    SELECT rowid FROM image_cache_entries
+                    WHERE user_id = ?
+                    ORDER BY last_used_at ASC
+                    LIMIT ?
+                )
+            `).run(uid, excess);
+            const dropped = Number(res.changes || 0);
+            return { count: Math.max(0, total - dropped), dropped };
+        });
+    };
+
+    const upsertImageCacheEntry = (userId, tagKey, val, { maxEntries = 20000 } = {}) => {
+        const uid = String(userId);
+        const keyStr = String(tagKey || '').trim();
+        if (!keyStr || !val || typeof val !== 'object') {
+            return { ...getImageCacheStats(uid), updatedAt: Date.now(), skipped: true };
+        }
+        if (typeof val.imageUrl === 'string' && val.imageUrl.startsWith('data:') && val.imageUrl.length > 200_000) {
+            return { ...getImageCacheStats(uid), updatedAt: Date.now(), skipped: true };
+        }
+        const now = Date.now();
+        const cap = Math.max(100, Math.min(200000, Math.round(Number(maxEntries) || 20000)));
+        return runTransaction(db, () => {
+            prep(`
+                INSERT INTO image_cache_entries (user_id, tag_key, entry_json, last_used_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, tag_key) DO UPDATE SET
+                    entry_json = excluded.entry_json,
+                    last_used_at = excluded.last_used_at
+            `).run(uid, keyStr, JSON.stringify(val), Number(val.lastUsedAt || val.updatedAt || now));
+            const total = Number(prep('SELECT COUNT(*) AS cnt FROM image_cache_entries WHERE user_id = ?').get(uid)?.cnt || 0);
+            let dropped = 0;
+            if (total > cap) {
+                const res = prep(`
+                    DELETE FROM image_cache_entries
+                    WHERE rowid IN (
+                        SELECT rowid FROM image_cache_entries
+                        WHERE user_id = ?
+                        ORDER BY last_used_at ASC
+                        LIMIT ?
+                    )
+                `).run(uid, total - cap);
+                dropped = Number(res.changes || 0);
+            }
+            return { count: Math.max(0, total - dropped), dropped, updatedAt: now };
+        });
+    };
+
     // 合并读取单个角色的分支、当前分支聊天记录与记忆（将切卡网络往返从 3~4 次压缩为 1 次）
     const getCharacterSession = (userId, characterUuid) => {
         const uid = String(userId);
@@ -716,6 +898,7 @@ export const createDataRepo = (db, config) => {
         getSettingsBundle,
         saveSettingsBundle,
         listCharacters,
+        getCharacter,
         replaceCharacters,
         upsertCharacter,
         deleteCharacter,
@@ -730,6 +913,10 @@ export const createDataRepo = (db, config) => {
         getCollection,
         saveCollection,
         getImageCache,
+        getImageCacheStats,
+        lookupImageCacheEntries,
+        upsertImageCacheEntry,
+        pruneImageCache,
         getCharacterSession,
         saveImageCache,
         getTokenUsageHistory,

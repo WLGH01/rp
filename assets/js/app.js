@@ -3578,29 +3578,60 @@ let removedProviderConfigCleared = false;
                         console.error('Failed to persist image endpoint profiles', error);
                     }
                 }
+                // 恢复上次选中的生图预设：
+                // 1) 如果已保存的 activeImageEndpointId 仍存在，直接保留；
+                // 2) 若曾被旧版 watch 清空为空，则按当前生图地址 + 方式自动匹配回对应预设，避免每次打开掉回「未选择预设」。
+                {
+                    const endpoints = Array.isArray(settings.savedImageEndpoints) ? settings.savedImageEndpoints : [];
+                    const currentId = String(settings.activeImageEndpointId || '').trim();
+                    const hasSavedActive = currentId && endpoints.some(ep => ep && ep.id === currentId);
+                    if (!hasSavedActive) {
+                        const matched = endpoints.find(ep => (
+                            ep
+                            && String(ep.url || '') === String(settings.imageGenBaseUrl || '')
+                            && String(ep.provider || 'novelai') === String(settings.imageProvider || 'novelai')
+                        ));
+                        settings.activeImageEndpointId = matched ? matched.id : '';
+                    }
+                }
+                // 校验 TTS 方式合法性，保留上次配置而不被重置
+                if (tts?.PROVIDERS && !tts.PROVIDERS.some(item => item.value === settings.ttsProvider)) {
+                    settings.ttsProvider = tts.DEFAULTS?.ttsProvider || 'minimax';
+                }
                 // 历史图缓存条数上限：老存档没有这个键，默认 2 万条。
                 // 范围收在 100 ~ 200000（下界保证还能用，上界避免手滑输入把快照顶爆）。
                 settings.imageCacheMaxEntries = Math.max(100, Math.min(200000,
                     Math.round(Number(settings.imageCacheMaxEntries) || 20000)));
-                // 后台异步加载历史生图缓存，不阻塞登录与首屏渲染
-                getStoredValue('generated_images_cache').then((savedImageCache) => {
-                    if (savedImageCache && typeof savedImageCache === 'object') {
-                        let pruned = false;
-                        Object.entries(savedImageCache).forEach(([k, v]) => {
-                            if (!imageUtils.isRenderableImageJob(v)) return;
-                            const entry = { ...v };
-                            if (entry.resolvedUrl && entry.resolvedUrl === entry.imageUrl) {
-                                delete entry.resolvedUrl;
-                                pruned = true;
-                            }
-                            completedImageJobsByTag.set(k, entry);
-                        });
-                        imageCacheEntryCount.value = completedImageJobsByTag.size;
-                        if (pruned) persistCompletedImageJob();
-                    }
-                }).catch((e) => {
-                    console.warn('加载已存生图缓存失败:', e);
-                });
+                // 服务端模式下历史图缓存由服务端 SQLite 托管、按需查询，启动时只拉条数统计（几十字节），不再全量同步几万条进内存。
+                if (serverClient && serverAuth.enabled && serverAuth.authenticated && typeof serverClient.getImageCacheStats === 'function') {
+                    completedImageJobsByTag.clear();
+                    missingServerImageTagKeys.clear();
+                    serverClient.getImageCacheStats().then((stats) => {
+                        imageCacheEntryCount.value = Number(stats?.count || 0);
+                    }).catch((e) => {
+                        console.warn('获取服务端历史图缓存统计失败:', e);
+                    });
+                } else {
+                    // 纯本地离线模式回退：后台异步加载历史生图缓存，不阻塞首屏渲染
+                    getStoredValue('generated_images_cache').then((savedImageCache) => {
+                        if (savedImageCache && typeof savedImageCache === 'object') {
+                            let pruned = false;
+                            Object.entries(savedImageCache).forEach(([k, v]) => {
+                                if (!imageUtils.isRenderableImageJob(v)) return;
+                                const entry = { ...v };
+                                if (entry.resolvedUrl && entry.resolvedUrl === entry.imageUrl) {
+                                    delete entry.resolvedUrl;
+                                    pruned = true;
+                                }
+                                completedImageJobsByTag.set(k, entry);
+                            });
+                            imageCacheEntryCount.value = completedImageJobsByTag.size;
+                            if (pruned) persistCompletedImageJob();
+                        }
+                    }).catch((e) => {
+                        console.warn('加载已存生图缓存失败:', e);
+                    });
+                }
                 if (!imageSizeOptions.some(option => option.value === settings.imageSize)) {
                     const legacySize = String(settings.imageSize || '');
                     settings.imageSize = legacySize.includes('横') ? '横图' : legacySize.includes('方') ? '方图' : '竖图';
@@ -4650,8 +4681,72 @@ let removedProviderConfigCleared = false;
         const generatedImageTasks = new Map();
         // 已完成生图的结果缓存（以规范化 Prompt Tag 为 key）：
         // 防止切换生图地址、服务节点或重新渲染时，历史已生成的图片全部重新发起网络请求浪费算力与额度。
+        // 服务端模式下仅作内存热缓存（最多留 300 条 LRU），完整 2 万条索引留在服务端 SQLite 按需查询。
         const completedImageJobsByTag = new Map();
+        const LOCAL_HOT_IMAGE_CACHE_MAX = 300;
+        const missingServerImageTagKeys = new Set();
         const normalizeImageTagKey = (tag) => String(tag || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        const isServerImageCacheEnabled = () => Boolean(
+            serverClient
+            && serverAuth.enabled
+            && serverAuth.authenticated
+            && typeof serverClient.lookupImageCache === 'function'
+            && typeof serverClient.upsertImageCacheEntry === 'function'
+        );
+        const setLocalImageCacheEntry = (cacheKey, entry) => {
+            if (!cacheKey || !entry) return;
+            missingServerImageTagKeys.delete(cacheKey);
+            if (completedImageJobsByTag.has(cacheKey)) completedImageJobsByTag.delete(cacheKey);
+            completedImageJobsByTag.set(cacheKey, entry);
+            if (isServerImageCacheEnabled() && completedImageJobsByTag.size > LOCAL_HOT_IMAGE_CACHE_MAX) {
+                const oldestKey = completedImageJobsByTag.keys().next().value;
+                if (oldestKey !== undefined) completedImageJobsByTag.delete(oldestKey);
+            }
+        };
+
+        // 合并同一帧内多张图片卡片的服务端缓存查询，减少网络往返
+        let pendingImageLookupBatch = new Map();
+        let pendingImageLookupTimer = null;
+        const lookupServerImageCacheEntry = (tagKey) => {
+            if (!tagKey || !isServerImageCacheEnabled()) return Promise.resolve(null);
+            if (completedImageJobsByTag.has(tagKey)) return Promise.resolve(completedImageJobsByTag.get(tagKey));
+            if (missingServerImageTagKeys.has(tagKey)) return Promise.resolve(null);
+            return new Promise((resolve) => {
+                let waiters = pendingImageLookupBatch.get(tagKey);
+                if (!waiters) {
+                    waiters = [];
+                    pendingImageLookupBatch.set(tagKey, waiters);
+                }
+                waiters.push(resolve);
+                if (!pendingImageLookupTimer) {
+                    pendingImageLookupTimer = setTimeout(async () => {
+                        const batch = pendingImageLookupBatch;
+                        pendingImageLookupBatch = new Map();
+                        pendingImageLookupTimer = null;
+                        const keys = [...batch.keys()];
+                        try {
+                            const res = await serverClient.lookupImageCache(keys);
+                            const entries = (res && typeof res.entries === 'object' && res.entries) ? res.entries : {};
+                            for (const [k, resolvers] of batch.entries()) {
+                                const raw = entries[k];
+                                if (raw && imageUtils.isRenderableImageJob(raw)) {
+                                    const entry = { ...raw };
+                                    if (entry.resolvedUrl && entry.resolvedUrl === entry.imageUrl) delete entry.resolvedUrl;
+                                    setLocalImageCacheEntry(k, entry);
+                                    resolvers.forEach(fn => fn(entry));
+                                } else {
+                                    missingServerImageTagKeys.add(k);
+                                    resolvers.forEach(fn => fn(null));
+                                }
+                            }
+                        } catch (error) {
+                            console.warn('按需查询服务端历史图缓存失败:', error);
+                            for (const resolvers of batch.values()) resolvers.forEach(fn => fn(null));
+                        }
+                    }, 16);
+                }
+            });
+        };
 
         // ===== 「哪些图允许自动生成」 =====
         //
@@ -4679,7 +4774,20 @@ let removedProviderConfigCleared = false;
 
 
         let imageCacheSaveTimer = null;
+        const persistSingleImageCacheEntry = (tagKey, entry) => {
+            if (!tagKey || !entry) return;
+            if (isServerImageCacheEnabled()) {
+                serverClient.upsertImageCacheEntry(tagKey, entry, settings.imageCacheMaxEntries).then((res) => {
+                    if (typeof res?.count === 'number') imageCacheEntryCount.value = res.count;
+                }).catch((e) => {
+                    console.warn('写入服务端历史图缓存失败:', e);
+                });
+                return;
+            }
+            persistCompletedImageJob();
+        };
         const persistCompletedImageJob = () => {
+            if (isServerImageCacheEnabled()) return;
             clearTimeout(imageCacheSaveTimer);
             imageCacheSaveTimer = setTimeout(async () => {
                 try {
@@ -4741,8 +4849,9 @@ let removedProviderConfigCleared = false;
             // SD 的 imageUrl 本身就是 base64 data URL，resolvedUrl 与它完全一致，
             // 再存一遍等于把几十 MB 的图片在缓存里翻倍（同步体积就是这么被顶爆的）。
             if (resolvedUrl !== job.imageUrl) entry.resolvedUrl = resolvedUrl;
-            completedImageJobsByTag.set(normalizeImageTagKey(tags), entry);
-            persistCompletedImageJob();
+            const tagKey = normalizeImageTagKey(tags);
+            setLocalImageCacheEntry(tagKey, entry);
+            persistSingleImageCacheEntry(tagKey, entry);
         };
 
         const renderGeneratedImageJob = (card, task, job, isCached = false) => {
@@ -4849,8 +4958,8 @@ let removedProviderConfigCleared = false;
             if (!entry) return;
             const promoted = imageUtils.promoteImageJobToServer(entry, archive);
             if (promoted === entry) return;
-            completedImageJobsByTag.set(tagKey, promoted);
-            persistCompletedImageJob();
+            setLocalImageCacheEntry(tagKey, promoted);
+            persistSingleImageCacheEntry(tagKey, promoted);
         };
 
         // 从任务地址里取回 prompt tag，作为缓存条目的 key（与 cacheCompletedImageJob 一致）。
@@ -5129,7 +5238,11 @@ let removedProviderConfigCleared = false;
         })));
 
         // --- 多生图地址管理 ---
-        const activeImageEndpointId = ref(settings.activeImageEndpointId || '');
+        // 直接映射 settings.activeImageEndpointId，彻底避免 loadData() 后独立 ref 与 settings 漂移导致刷新重置。
+        const activeImageEndpointId = computed({
+            get: () => settings.activeImageEndpointId || '',
+            set: (val) => { settings.activeImageEndpointId = val || ''; }
+        });
 
         // 每个生图预设自带一套「出图参数」。
         // 背景：预设原来只保存地址/方式/鉴权，而风格、比例、SD 参数是全局单份，
@@ -5257,11 +5370,29 @@ let removedProviderConfigCleared = false;
         };
 
         watch(() => [settings.imageGenBaseUrl, settings.imageProvider], () => {
+            if (!_initComplete) return;
             const active = (settings.savedImageEndpoints || []).find(e => e.id === activeImageEndpointId.value);
             if (active && (active.url !== settings.imageGenBaseUrl || active.provider !== settings.imageProvider)) {
                 activeImageEndpointId.value = '';
                 settings.activeImageEndpointId = '';
             }
+        });
+
+        // 切换生图预设/生图方式或 TTS 方式/开关/模型时立即落盘，不等 1 秒防抖，防止切换后马上刷新丢失配置。
+        watch(() => [
+            settings.activeImageEndpointId,
+            settings.imageProvider,
+            settings.ttsEnabled,
+            settings.ttsProvider,
+            settings.ttsMinimaxModel,
+            settings.ttsMinimaxHost,
+            settings.ttsMimoBaseUrl,
+            settings.ttsMimoVoice,
+            settings.ttsNovelVoice,
+            settings.ttsGsvEndpoint
+        ], () => {
+            if (!_initComplete) return;
+            saveData({ saveMemories: false, saveCharacters: false });
         });
 
         // ===== 生图风格预设：保存 / 删除 =====
@@ -6548,8 +6679,8 @@ let removedProviderConfigCleared = false;
             applyGeneratedImageCardAspect(card, { requestUrl, job: null });
         };
 
-        const loadGeneratedImageCard = (card, requestUrl = card?.dataset.imageRequest, options = {}) => {
-            if (!card || !requestUrl) return Promise.resolve({ status: 'failed' });
+        const loadGeneratedImageCard = async (card, requestUrl = card?.dataset.imageRequest, options = {}) => {
+            if (!card || !requestUrl) return { status: 'failed' };
 
             const parsedUrl = new URL(requestUrl, window.location.href);
             const tag = parsedUrl.searchParams.get('tag') || '';
@@ -6559,29 +6690,38 @@ let removedProviderConfigCleared = false;
             // 这里的「复用」是无条件的：换生图地址、换生图预设/方式、改出图参数之后重新渲染消息或
             // 重新进入会话，历史图一律原样回显，绝不自动重跑（官方 API 一张图就是一次 Anlas 消耗）。
             // 参数变过的那些卡片只挂一个「按旧参数出的」提示，想按新参数重出由用户点 ↻（走 fresh）。
-            if (!options.fresh && tagKey && completedImageJobsByTag.has(tagKey)) {
-                const cachedJob = completedImageJobsByTag.get(tagKey);
-                // 老条目没有指纹，一律不算过期（升级兼容）。
-                const outdated = imageUtils.isCachedImageJobOutdated(cachedJob, imageUtils.resolveImageCacheFingerprint({
-                    settings,
-                    requestUrl: requestUrl || ''
-                }));
-                markGeneratedImageOutdated(card, outdated);
-                // 记一次「这条缓存还在被用」：淘汰时按它排优先级，久未露面的图才先走。
-                // 一小时内的重复命中不重写（否则每渲染一条消息都要落一次盘）。
-                const now = Date.now();
-                if (!cachedJob.lastUsedAt || now - cachedJob.lastUsedAt > 3600000) {
-                    cachedJob.lastUsedAt = now;
-                    persistCompletedImageJob();
+            if (!options.fresh && tagKey) {
+                let cachedJob = completedImageJobsByTag.get(tagKey);
+                let fromServerLookup = false;
+                if (!cachedJob && isServerImageCacheEnabled() && !missingServerImageTagKeys.has(tagKey)) {
+                    cachedJob = await lookupServerImageCacheEntry(tagKey);
+                    fromServerLookup = Boolean(cachedJob);
+                    if (!card.isConnected) return cachedJob || { status: 'detached' };
                 }
-                card.dataset.imageRequest = requestUrl;
-                card.dataset.imageJobState = cachedJob.status;
-                // 宽高比取自缓存里记下的真实尺寸，而不是当前地址的 URL 参数。
-                applyGeneratedImageCardAspect(card, { requestUrl, job: cachedJob });
-                renderGeneratedImageJob(card, { baseUrl: parsedUrl.origin }, cachedJob, true);
-                // 老条目（升级前生成的）里还存着整张 base64：按需补传到服务端并换回短地址。
-                upgradeLegacyCachedImage(tagKey, cachedJob, card);
-                return Promise.resolve(cachedJob);
+                if (cachedJob) {
+                    // 老条目没有指纹，一律不算过期（升级兼容）。
+                    const outdated = imageUtils.isCachedImageJobOutdated(cachedJob, imageUtils.resolveImageCacheFingerprint({
+                        settings,
+                        requestUrl: requestUrl || ''
+                    }));
+                    markGeneratedImageOutdated(card, outdated);
+                    // 记一次「这条缓存还在被用」：淘汰时按它排优先级，久未露面的图才先走。
+                    // 服务端按需查询命中时已由服务端顺手刷新 last_used_at，避免多余写请求；
+                    // 仅对本机热缓存里超过 1 小时未刷新过的条目做轻量更新。
+                    const now = Date.now();
+                    if (!fromServerLookup && (!cachedJob.lastUsedAt || now - cachedJob.lastUsedAt > 3600000)) {
+                        cachedJob.lastUsedAt = now;
+                        persistSingleImageCacheEntry(tagKey, cachedJob);
+                    }
+                    card.dataset.imageRequest = requestUrl;
+                    card.dataset.imageJobState = cachedJob.status;
+                    // 宽高比取自缓存里记下的真实尺寸，而不是当前地址的 URL 参数。
+                    applyGeneratedImageCardAspect(card, { requestUrl, job: cachedJob });
+                    renderGeneratedImageJob(card, { baseUrl: parsedUrl.origin }, cachedJob, true);
+                    // 老条目（升级前生成的）里还存着整张 base64：按需补传到服务端并换回短地址。
+                    upgradeLegacyCachedImage(tagKey, cachedJob, card);
+                    return cachedJob;
+                }
             }
 
             // 缓存里没有这张图。三种情况要分开处理：
@@ -7828,6 +7968,8 @@ let removedProviderConfigCleared = false;
         });
 
         const getCharacterWICount = (char) => {
+            if (!char) return 0;
+            if (char._summary) return Number(char.worldInfoCount) || 0;
             if (!char.worldInfo) return 0;
             return char.worldInfo.reduce((count, entry) => (
                 count + (systemWorldInfoNames.includes(entry.comment) ? 0 : 1)
@@ -7835,10 +7977,112 @@ let removedProviderConfigCleared = false;
         };
 
         const getCharacterRegexCount = (char) => {
+            if (!char) return 0;
+            if (char._summary) return Number(char.regexCount) || 0;
             if (!char.regexScripts) return 0;
             return char.regexScripts.reduce((count, script) => (
                 count + (systemRegexNames.includes(script.name || script.scriptName) ? 0 : 1)
             ), 0);
+        };
+
+        // 角色卡按需详情加载 + 非活跃卡内存回收（最多在内存中保留最近 3 张完整角色卡，其余保持轻量摘要）
+        const MAX_LOADED_FULL_CHARACTERS = 3;
+        const loadedCharacterLru = [];
+        const characterDetailFetchPromises = new Map();
+
+        const compactCharacterToSummary = (char) => {
+            if (!char || char._summary) return char;
+            const summary = {
+                uuid: char.uuid,
+                name: char.name || '未命名角色',
+                avatar: char.avatar || '',
+                createdAt: char.createdAt || Date.now(),
+                worldInfoCount: getCharacterWICount(char),
+                regexCount: getCharacterRegexCount(char),
+                uiTemplateCount: Array.isArray(char.uiTemplates) ? char.uiTemplates.length : (Number(char.uiTemplateCount) || 0),
+                _summary: true
+            };
+            if (char.isFavorite !== undefined) summary.isFavorite = char.isFavorite;
+            if (char.favorite !== undefined) summary.favorite = char.favorite;
+            if (char.favoriteAt !== undefined) summary.favoriteAt = char.favoriteAt;
+            if (Array.isArray(char.tags) && char.tags.length) summary.tags = char.tags;
+            if (char.creator) summary.creator = char.creator;
+            if (char.characterVersion) summary.characterVersion = char.characterVersion;
+            if (char.category) summary.category = char.category;
+            if (char.pinned !== undefined) summary.pinned = char.pinned;
+            if (Array.isArray(char.recentGenerationTimes) && char.recentGenerationTimes.length) {
+                summary.recentGenerationTimes = char.recentGenerationTimes;
+            }
+            const previewSource = char.descriptionPreview || char.description || '';
+            if (previewSource) summary.descriptionPreview = String(previewSource).slice(0, 200);
+            return summary;
+        };
+
+        const touchLoadedCharacterLru = (uuid) => {
+            if (!uuid) return;
+            const existingIdx = loadedCharacterLru.indexOf(uuid);
+            if (existingIdx !== -1) loadedCharacterLru.splice(existingIdx, 1);
+            loadedCharacterLru.push(uuid);
+        };
+
+        const evictInactiveFullCharacters = (keepUuid = '') => {
+            if (!(serverClient && serverAuth.enabled && serverAuth.authenticated && typeof serverClient.fetchCharacterDetail === 'function')) {
+                return;
+            }
+            const activeUuid = characters.value[currentCharacterIndex.value]?.uuid || '';
+            const editingUuid = showCharacterEditor.value ? (editingCharacter.data?.uuid || '') : '';
+            const protectedUuids = new Set([keepUuid, activeUuid, editingUuid].filter(Boolean));
+            const prevSuspend = suspendCharacterAutoSave;
+            suspendCharacterAutoSave = true;
+            try {
+                while (loadedCharacterLru.length > MAX_LOADED_FULL_CHARACTERS) {
+                    const candidateIdx = loadedCharacterLru.findIndex(u => !protectedUuids.has(u));
+                    if (candidateIdx === -1) break;
+                    const evictUuid = loadedCharacterLru.splice(candidateIdx, 1)[0];
+                    const idx = characters.value.findIndex(c => c && c.uuid === evictUuid);
+                    if (idx !== -1 && characters.value[idx] && !characters.value[idx]._summary) {
+                        characters.value[idx] = compactCharacterToSummary(characters.value[idx]);
+                    }
+                }
+            } finally {
+                nextTick(() => { suspendCharacterAutoSave = prevSuspend; });
+            }
+        };
+
+        const ensureCharacterDetailLoaded = async (index) => {
+            const current = characters.value[index];
+            if (!current) return null;
+            if (!current._summary) {
+                touchLoadedCharacterLru(current.uuid);
+                return current;
+            }
+            if (!(serverClient && serverAuth.enabled && serverAuth.authenticated && typeof serverClient.fetchCharacterDetail === 'function')) {
+                return current;
+            }
+            const uuid = current.uuid;
+            if (!uuid) return current;
+            let pending = characterDetailFetchPromises.get(uuid);
+            if (!pending) {
+                pending = serverClient.fetchCharacterDetail(uuid).finally(() => {
+                    characterDetailFetchPromises.delete(uuid);
+                });
+                characterDetailFetchPromises.set(uuid, pending);
+            }
+            const full = await pending;
+            if (!full) return characters.value[index] || current;
+            const liveIdx = characters.value.findIndex(c => c && c.uuid === uuid);
+            if (liveIdx !== -1) {
+                const prevSuspend = suspendCharacterAutoSave;
+                suspendCharacterAutoSave = true;
+                try {
+                    characters.value[liveIdx] = full;
+                } finally {
+                    nextTick(() => { suspendCharacterAutoSave = prevSuspend; });
+                }
+            }
+            touchLoadedCharacterLru(uuid);
+            evictInactiveFullCharacters(uuid);
+            return full;
         };
 
         // --- Methods ---
@@ -11938,8 +12182,8 @@ let removedProviderConfigCleared = false;
             showCharacterEditor.value = true;
         };
 
-        const editCharacter = (index) => {
-            const char = characters.value[index];
+        const editCharacter = async (index) => {
+            const char = await ensureCharacterDetailLoaded(index);
             if (!char) {
                 console.error('Invalid character index:', index);
                 return;
@@ -12652,6 +12896,15 @@ let removedProviderConfigCleared = false;
         // 改了「历史图缓存保留条数」立刻按新上限整理一次：
         // 调小就会按「最久没用过」淘汰，调大则什么都不做（后面新生成的会陆续补进来）。
         watch(() => settings.imageCacheMaxEntries, () => {
+            if (!_initComplete) return;
+            if (isServerImageCacheEnabled() && typeof serverClient.pruneImageCache === 'function') {
+                serverClient.pruneImageCache(settings.imageCacheMaxEntries).then((res) => {
+                    if (typeof res?.count === 'number') imageCacheEntryCount.value = res.count;
+                }).catch((e) => {
+                    console.warn('裁剪服务端历史图缓存失败:', e);
+                });
+                return;
+            }
             persistCompletedImageJob();
         });
 
@@ -13127,10 +13380,16 @@ let removedProviderConfigCleared = false;
         };
 
         const selectCharacter = async (index, isNewImport = false, { silent = false } = {}) => {
-            const char = characters.value[index];
+            let char = characters.value[index];
             if (!char) {
                 showToast('角色不存在，无法读取聊天记录', 'error');
                 return;
+            }
+            if (char._summary) {
+                char = await ensureCharacterDetailLoaded(index) || characters.value[index];
+            } else {
+                touchLoadedCharacterLru(char.uuid);
+                evictInactiveFullCharacters(char.uuid);
             }
             if (!isNewImport && currentCharacterIndex.value === index) {
                 if (!silent) {
@@ -13738,8 +13997,8 @@ let removedProviderConfigCleared = false;
             regexScriptMapper: (script) => toRegexExportEntry({ ...script, scope: 'character' }, 'character')
         });
 
-        const exportCharacterJson = (index) => {
-            const char = characters.value[index];
+        const exportCharacterJson = async (index) => {
+            const char = await ensureCharacterDetailLoaded(index);
             if (!char) return;
 
             try {
@@ -13821,7 +14080,7 @@ let removedProviderConfigCleared = false;
         };
 
         const exportCharacterPng = async (index) => {
-            const char = characters.value[index];
+            const char = await ensureCharacterDetailLoaded(index);
             if (!char) return;
 
             try {

@@ -3526,10 +3526,10 @@
                                             历史图缓存
                                         </h4>
                                         <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                            每张生成过的图在本地只留一条记录（提示词 → 已归档图片的短地址，一条几百字节）。
+                                            每张生成过的图在服务端 SQLite 中保留一条轻量索引（提示词 → 已归档图片短地址），打开页面时按需查询、无需全量同步进浏览器内存。
                                             它是历史图<span class="font-bold text-gray-600">唯一的凭证</span>：
                                             记录被淘汰之后，那张图就只能重新生成 —— 既花额度，画面也会变（种子不同）。
-                                            所以上限给得很宽，默认 2 万条（约 5–6MB）。
+                                            所以上限给得很宽，默认 2 万条。
                                         </p>
                                     </div>
                                     <div class="flex items-center gap-3 flex-shrink-0">

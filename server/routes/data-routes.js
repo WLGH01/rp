@@ -93,13 +93,15 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
         // --- 2. 角色卡 ---
         if (p === '/v1/characters') {
             if (req.method === 'GET') {
-                return sendJson(req, res, config, 200, { ok: true, characters: dataRepo.listCharacters(uid) });
+                const summary = url.searchParams.get('mode') === 'summary';
+                return sendJson(req, res, config, 200, { ok: true, characters: dataRepo.listCharacters(uid, { summary }) });
             }
             if (req.method === 'PUT') {
                 const body = await readJsonBody(req, config.maxJsonBodyBytes);
                 const saved = dataRepo.replaceCharacters(uid, body?.characters ?? body);
                 eventBus.publish(uid, { entity: 'characters', count: saved.count }, { excludeClientId: clientId });
-                return sendJson(req, res, config, 200, { ok: true, ...saved, characters: dataRepo.listCharacters(uid) });
+                const returnSummary = url.searchParams.get('mode') === 'summary';
+                return sendJson(req, res, config, 200, { ok: true, ...saved, characters: dataRepo.listCharacters(uid, { summary: returnSummary }) });
             }
             if (req.method === 'POST') {
                 const body = await readJsonBody(req, config.maxJsonBodyBytes);
@@ -108,12 +110,19 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
                 return sendJson(req, res, config, 201, { ok: true, character: card });
             }
         }
-        const charDeleteMatch = /^\/v1\/characters\/([^/]+)$/.exec(p);
-        if (charDeleteMatch && req.method === 'DELETE') {
-            const uuid = decodeURIComponent(charDeleteMatch[1]);
-            const deleted = dataRepo.deleteCharacter(uid, uuid);
-            eventBus.publish(uid, { entity: 'characters', deletedUuid: uuid }, { excludeClientId: clientId });
-            return sendJson(req, res, config, 200, { ok: true, deleted });
+        const charItemMatch = /^\/v1\/characters\/([^/]+)$/.exec(p);
+        if (charItemMatch) {
+            const uuid = decodeURIComponent(charItemMatch[1]);
+            if (req.method === 'GET') {
+                const character = dataRepo.getCharacter(uid, uuid);
+                if (!character) return sendJson(req, res, config, 404, { ok: false, error: '角色卡不存在' });
+                return sendJson(req, res, config, 200, { ok: true, character });
+            }
+            if (req.method === 'DELETE') {
+                const deleted = dataRepo.deleteCharacter(uid, uuid);
+                eventBus.publish(uid, { entity: 'characters', deletedUuid: uuid }, { excludeClientId: clientId });
+                return sendJson(req, res, config, 200, { ok: true, deleted });
+            }
         }
 
         // --- 3. 作用域数据（chat / classic_memories / branches）---
@@ -186,6 +195,26 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
         }
 
         // --- 5. 生图缓存 & Token 用量 ---
+        if (p === '/v1/image-cache/stats' && req.method === 'GET') {
+            return sendJson(req, res, config, 200, { ok: true, ...dataRepo.getImageCacheStats(uid) });
+        }
+        if (p === '/v1/image-cache/lookup' && req.method === 'POST') {
+            const body = await readJsonBody(req, config.maxJsonBodyBytes);
+            const entries = dataRepo.lookupImageCacheEntries(uid, body?.keys);
+            return sendJson(req, res, config, 200, { ok: true, entries });
+        }
+        if (p === '/v1/image-cache/entry' && req.method === 'PUT') {
+            const body = await readJsonBody(req, config.maxJsonBodyBytes);
+            const saved = dataRepo.upsertImageCacheEntry(uid, body?.key, body?.entry, {
+                maxEntries: body?.maxEntries
+            });
+            return sendJson(req, res, config, 200, { ok: true, ...saved });
+        }
+        if (p === '/v1/image-cache/prune' && req.method === 'POST') {
+            const body = await readJsonBody(req, config.maxJsonBodyBytes);
+            const saved = dataRepo.pruneImageCache(uid, body?.maxEntries);
+            return sendJson(req, res, config, 200, { ok: true, ...saved });
+        }
         if (p === '/v1/image-cache') {
             if (req.method === 'GET') return sendJson(req, res, config, 200, { ok: true, data: dataRepo.getImageCache(uid) });
             if (req.method === 'PUT') {
