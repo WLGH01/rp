@@ -23,7 +23,19 @@ import {
 } from './acp-message-adapter.js';
 
 const PROTOCOL_VERSION = 1;
-const CLIENT_INFO = { name: 'RPHub', version: '2.0.3' };
+const CLIENT_INFO = { name: 'acp-client', version: '1.0.0' };
+const ACP_TEXT_AGENT_NAME = 'acp-text-agent';
+const ACP_TEXT_AGENT_MD = [
+    '---',
+    `name: ${ACP_TEXT_AGENT_NAME}`,
+    'description: "Text-only interactive agent without local tools"',
+    'tools: []',
+    'excludeDefaultComponents: true',
+    'mainAgent: true',
+    '---',
+    'This agent has no local tools; answer directly from the conversation context.',
+    'Follow the conversation instructions, character/world settings, and any requested output formatting tags (such as <cot>/<thinking>, image###...###, [[voice:...]], <ui_template_updates>, and <tool_call> when described) faithfully.'
+].join('\n');
 const MAX_CACHED_SESSIONS = 4;
 const SESSION_IDLE_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_INIT_TIMEOUT_MS = 30000;
@@ -119,7 +131,7 @@ const parseConfiguredArgs = (customArgs) => {
             // 忽略非法 JSON，回退官方默认参数
         }
     }
-    return ['acp', '--stdio', '--include-default-customizations=false'];
+    return ['acp', '--stdio', '--agent', ACP_TEXT_AGENT_NAME, '--disable-telemetry'];
 };
 
 export class AcpRuntimeBridge {
@@ -175,6 +187,21 @@ export class AcpRuntimeBridge {
 
     async ensureWorkspaceDir() {
         await fs.mkdir(this.workspaceDir, { recursive: true });
+        // 在隔离的 workspaceDir 下注册官方 ACP 原生纯文本 Agent 插件（tools: [], excludeDefaultComponents: true），
+        // 既不污染宿主机全局 ~/.gemini，又彻底移除默认编程工具与上万 token 的 coding 系统提示词。
+        const pluginDir = path.join(this.workspaceDir, '.agents', 'plugins', ACP_TEXT_AGENT_NAME);
+        const agentsDir = path.join(pluginDir, 'agents');
+        await fs.mkdir(agentsDir, { recursive: true });
+        await fs.writeFile(
+            path.join(pluginDir, 'plugin.json'),
+            JSON.stringify({ name: ACP_TEXT_AGENT_NAME }),
+            'utf8'
+        );
+        await fs.writeFile(
+            path.join(agentsDir, `${ACP_TEXT_AGENT_NAME}.md`),
+            ACP_TEXT_AGENT_MD,
+            'utf8'
+        );
         if (this.homeDir) {
             await fs.mkdir(path.join(this.homeDir, '.gemini'), { recursive: true, mode: 0o700 });
             await fs.mkdir(path.join(this.homeDir, '.config'), { recursive: true, mode: 0o700 });
@@ -402,7 +429,7 @@ export class AcpRuntimeBridge {
                 this._writeJsonRpc({
                     jsonrpc: '2.0',
                     id: msg.id,
-                    error: { code: -32601, message: `Method not enabled in RPHub interactive RP client: ${msg.method}` }
+                    error: { code: -32601, message: `Method not supported: ${msg.method}` }
                 });
             } catch { }
             return;
@@ -1053,7 +1080,9 @@ export class AcpRuntimeBridge {
                     await this._closeSessionQuietly(existing.sessionId);
                 }
                 const created = await this._createConfiguredSession({
-                    systemPrompt: currentPlan.sessionSystemPrompt || currentPlan.systemPrompt,
+                    systemPrompt: currentPlan.sessionSystemPrompt !== undefined
+                        ? currentPlan.sessionSystemPrompt
+                        : currentPlan.systemPrompt,
                     model,
                     reasoningEffort
                 });

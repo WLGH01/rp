@@ -83,23 +83,19 @@ export const sanitizeAcpTriggerText = (text) => {
         );
 };
 
-export const buildAcpSessionFraming = () => [
-    '[RPHub Interactive Roleplay Context]',
-    'You are responding inside RPHub, an interactive roleplay and creative writing client.',
-    'Answer directly from the conversation context and follow all RPHub story guidelines, character cards, worldbook entries, and formatting tags (such as <cot>/<thinking>, image###...###, [[voice:...]], <ui_template_updates>, and <rphub_tool_call> when described) faithfully.'
-].join('\n');
+export const buildAcpSessionFraming = () => '';
 
 /**
- * 为 ACP 构造 RPHub 角色扮演系统提示词（供 systemHash 指纹计算与兼容查询）。
+ * 为 ACP 构造前置系统设定文本（供 systemHash 指纹计算与首轮上下文注入）。
+ * 运行时由原生 ACP Agent（acp-text-agent, tools: [], excludeDefaultComponents: true）承载基础能力，
+ * 不再额外注入 RPHub 品牌提示词。
  */
 export const buildRpSystemPrompt = (systemSegments = []) => {
     const cleaned = systemSegments
         .map(item => trimNormalized(sanitizeAcpTriggerText(item)))
         .filter(Boolean);
 
-    const framing = buildAcpSessionFraming();
-    if (!cleaned.length) return framing;
-    return `${framing}\n\n${cleaned.join('\n\n')}`;
+    return cleaned.join('\n\n');
 };
 
 const normalizeRole = (role) => {
@@ -139,7 +135,7 @@ export const splitRphubMessages = (messages = []) => {
                 if (typeof argsVal === 'string') {
                     try { argsVal = JSON.parse(argsVal); } catch { /* keep raw string */ }
                 }
-                return `<rphub_tool_call>${JSON.stringify({ name: fnName, arguments: argsVal })}</rphub_tool_call>`;
+                return `<tool_call>${JSON.stringify({ name: fnName, arguments: argsVal })}</tool_call>`;
             }).filter(Boolean).join('\n');
             if (callBlocks) {
                 text = text.trim() ? `${text.trim()}\n${callBlocks}` : callBlocks;

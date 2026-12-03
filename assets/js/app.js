@@ -8742,11 +8742,12 @@ let removedProviderConfigCleared = false;
                 isAcp
             });
         };
-        const ACP_TOOL_CALL_BLOCK_RE = /<rphub_tool_call>\s*([\s\S]*?)\s*<\/rphub_tool_call>/gi;
+        const ACP_TOOL_CALL_BLOCK_RE = /<(?:tool_call|rphub_tool_call)>\s*([\s\S]*?)\s*<\/(?:tool_call|rphub_tool_call)>/gi;
         const stripAcpToolCallTags = (text, isGeneratingState = false) => {
             let out = String(text || '').replace(ACP_TOOL_CALL_BLOCK_RE, '');
             if (isGeneratingState) {
-                const openIdx = out.toLowerCase().lastIndexOf('<rphub_tool_call');
+                const lower = out.toLowerCase();
+                const openIdx = Math.max(lower.lastIndexOf('<tool_call'), lower.lastIndexOf('<rphub_tool_call'));
                 if (openIdx !== -1) out = out.slice(0, openIdx);
             }
             return out;

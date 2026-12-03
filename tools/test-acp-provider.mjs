@@ -82,7 +82,7 @@ check('拆分前置 System Prompt、角色卡、动态世界书与后置提示�
         { role: 'user', name: '旅人', content: '有星辉药水吗？' },
         { role: 'system', content: '【后置指令】保持中文沉浸式叙述。' }
     ]);
-    assert.ok(parsed.systemPrompt.includes('RPHub Interactive Roleplay Context'));
+    assert.ok(!parsed.systemPrompt.includes('RPHub Interactive Roleplay Context'));
     assert.ok(parsed.systemPrompt.includes('预设系统提示词'));
     assert.ok(parsed.systemPrompt.includes('角色卡：艾莉丝'));
     assert.equal(parsed.dialogueEntries.length, 3);
