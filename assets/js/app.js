@@ -12885,12 +12885,11 @@ let removedProviderConfigCleared = false;
                 constant: true,
                 enabled: false, // Default closed
                 scope: 'global',
-                // 放在系统提示词层（global_note）而非 at_depth(4)：
-                // 1) 避免在 ACP 模式下混入 [Conversation History] 被历史对话淹没；
-                // 2) 保持前序对话前缀稳定，不每轮破坏 ACP 会话复用与 KV-Cache；
-                // 3) 开关切换或换模型时 systemHash 变化会自动刷新 ACP 会话，即时生效。
-                position: 'global_note',
-                depth: 0,
+                // 保持在 at_depth(4) 而非 system/global_note：
+                // 生图规则与词典含显式 NSFW tag，放入前置系统设定段（[Story Guidelines & World Settings]）
+                // 会触发 Google Antigravity ACP 上游假 429 风控。
+                position: 'at_depth',
+                depth: 4,
                 order: 100,
                 useProbability: false,
                 probability: 100
@@ -12927,8 +12926,8 @@ let removedProviderConfigCleared = false;
                     // 默认跟着「自动生图」的开关走：老存档保留用户自己的选择。
                     enabled: lexiconWasEnabled === null ? autoImageGenWIContent.enabled : lexiconWasEnabled,
                     scope: 'global',
-                    position: 'global_note',
-                    depth: 0,
+                    position: 'at_depth',
+                    depth: 4,
                     order: 101,
                     useProbability: false,
                     probability: 100
