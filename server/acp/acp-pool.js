@@ -8,6 +8,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { buildCorsHeaders } from '../config.js';
 import { AcpRuntimeBridge } from '../../sync-server/acp-runtime.js';
 import { createAcpHttpHandler } from '../../sync-server/acp-http-handler.js';
 
@@ -38,6 +39,7 @@ export const createUserAcpPool = ({ config, log }) => {
         const handler = createAcpHttpHandler({
             acpBridge: bridge,
             log: (...args) => log(`[user:${uid.slice(0, 8)}]`, ...args),
+            getCorsHeaders: (req) => buildCorsHeaders(req, config),
             mode: 'per-user-server'
         });
 
@@ -58,7 +60,10 @@ export const createUserAcpPool = ({ config, log }) => {
     const reaper = setInterval(() => {
         const now = Date.now();
         for (const [uid, entry] of pool.entries()) {
-            const busy = entry.bridge.activeTurnsById.size > 0 || Boolean(entry.bridge.pendingLogin);
+            const busy = entry.bridge.activeTurnsById.size > 0
+                || entry.bridge._pendingTurns > 0
+                || Boolean(entry.bridge.initPromise)
+                || Boolean(entry.bridge.pendingLogin);
             if (!busy && now - entry.bridge.lastActivityAt > config.acpIdleTimeoutMs) {
                 disposeUser(uid).catch(() => {});
             }

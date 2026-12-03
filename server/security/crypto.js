@@ -166,6 +166,25 @@ export const splitSettingsAndSecrets = (incomingSettings = {}, existingSecrets =
         delete publicSettings.apiProviderKeys;
     }
 
+    if (Array.isArray(publicSettings.savedImageEndpoints)) {
+        secrets.imageEndpointKeys = { ...(existingSecrets?.imageEndpointKeys || {}) };
+        publicSettings.savedImageEndpoints = publicSettings.savedImageEndpoints.map((ep) => {
+            if (!ep || typeof ep !== 'object') return ep;
+            const copy = { ...ep };
+            const epId = String(copy.id || '').trim();
+            if (Object.prototype.hasOwnProperty.call(copy, 'key')) {
+                const rawKey = copy.key;
+                if (rawKey === null && epId) {
+                    delete secrets.imageEndpointKeys[epId];
+                } else if (epId && typeof rawKey === 'string' && rawKey.trim() && !isMaskedPlaceholder(rawKey)) {
+                    secrets.imageEndpointKeys[epId] = rawKey.trim();
+                }
+                copy.key = '';
+            }
+            return copy;
+        });
+    }
+
     // 同步当前 provider 的 apiKey 映射，保持与 RPHub 旧数据结构一致
     const activeProviderId = String(publicSettings.apiProviderId || '').trim();
     if (activeProviderId && secrets.top.apiKey && !secrets.apiProviderKeys[activeProviderId]) {

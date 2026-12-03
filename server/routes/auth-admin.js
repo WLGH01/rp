@@ -7,6 +7,24 @@ import { hashPassword, sha256Hex, signJwt, verifyPassword } from '../security/cr
 const AUTH_BODY_LIMIT = 64 * 1024;
 
 export const createAuthAdminHandler = ({ config, usersRepo, eventBus, acpPool }) => {
+    const authAttempts = new Map(); // ip -> { count, resetAt }
+    const checkAuthRateLimit = (ip, maxAttempts = 20, windowMs = 15 * 60 * 1000) => {
+        const now = Date.now();
+        const key = String(ip || 'unknown');
+        let entry = authAttempts.get(key);
+        if (!entry || entry.resetAt <= now) {
+            entry = { count: 0, resetAt: now + windowMs };
+            authAttempts.set(key, entry);
+        }
+        entry.count += 1;
+        if (authAttempts.size > 5000) {
+            for (const [k, v] of authAttempts.entries()) {
+                if (v.resetAt <= now) authAttempts.delete(k);
+            }
+        }
+        return entry.count <= maxAttempts;
+    };
+
     const issueSessionResponse = (req, res, user, deviceLabel = '') => {
         const sessionId = crypto.randomUUID();
         const ttlSec = Math.floor(config.sessionTtlMs / 1000);
@@ -42,6 +60,9 @@ export const createAuthAdminHandler = ({ config, usersRepo, eventBus, acpPool })
         }
 
         if (req.method === 'POST' && url.pathname === '/v1/auth/register') {
+            if (!checkAuthRateLimit(getClientIp(req, config))) {
+                return sendJson(req, res, config, 429, { ok: false, error: '尝试过于频繁，请 15 分钟后再试' });
+            }
             const body = await readJsonBody(req, AUTH_BODY_LIMIT);
             const isFirstAdmin = usersRepo.countUsers() === 0;
             const inviteCode = String(body?.inviteCode || '').trim();
@@ -71,6 +92,9 @@ export const createAuthAdminHandler = ({ config, usersRepo, eventBus, acpPool })
         }
 
         if (req.method === 'POST' && url.pathname === '/v1/auth/login') {
+            if (!checkAuthRateLimit(getClientIp(req, config))) {
+                return sendJson(req, res, config, 429, { ok: false, error: '尝试过于频繁，请 15 分钟后再试' });
+            }
             const body = await readJsonBody(req, AUTH_BODY_LIMIT);
             const row = usersRepo.findUserByUsername(body?.username);
             if (!row) {

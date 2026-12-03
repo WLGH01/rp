@@ -139,6 +139,13 @@ export class AcpRuntimeBridge {
         // 活跃轮次监听：sessionId -> { turnId, onUpdate, cancel }
         this.activeTurnsBySession = new Map();
         this.activeTurnsById = new Map();
+        // 单账号多端并发保护：同步会话锁 + 全局串行队列 + 探测去重
+        this._turnQueue = Promise.resolve();
+        this._pendingTurns = 0;
+        this._inFlightConversations = new Set();
+        this._probePromise = null;
+        this._quotaPromise = null;
+        this._lastRefreshProbeAt = 0;
         this.disposed = false;
     }
 
@@ -243,6 +250,9 @@ export class AcpRuntimeBridge {
 
         try {
             await this.initPromise;
+        } catch (error) {
+            this._cleanupProcessState(error);
+            throw error;
         } finally {
             this.initPromise = null;
         }
@@ -252,7 +262,13 @@ export class AcpRuntimeBridge {
         if (this.child) {
             const old = this.child;
             this.child = null;
-            try { old.kill(); } catch { }
+            try { old.kill('SIGTERM'); } catch { }
+            const forceKillTimer = setTimeout(() => {
+                if (old.exitCode === null && !old.killed) {
+                    try { old.kill('SIGKILL'); } catch { }
+                }
+            }, 3000);
+            forceKillTimer.unref?.();
         }
         this.initialized = false;
         this._rejectAllPending(reason);
@@ -444,7 +460,8 @@ export class AcpRuntimeBridge {
 
     async _probeQuotaSummary() {
         if (!this.enableUsageCli) return null;
-        return new Promise((resolve) => {
+        if (this._quotaPromise) return this._quotaPromise;
+        this._quotaPromise = new Promise((resolve) => {
             execFile(this.binary, ['usage', '--json'], { timeout: 6000, env: this._buildChildEnv(), windowsHide: true }, (error, stdout) => {
                 if (error || !stdout) return resolve(null);
                 try {
@@ -465,7 +482,10 @@ export class AcpRuntimeBridge {
                     resolve(null);
                 }
             });
+        }).finally(() => {
+            this._quotaPromise = null;
         });
+        return this._quotaPromise;
     }
 
     /**
@@ -492,17 +512,28 @@ export class AcpRuntimeBridge {
             };
         }
 
-        const cooldownExpired = !this.lastProbeAt || (Date.now() - this.lastProbeAt >= this.probeCooldownMs);
-        const shouldProbeSession = refreshModels || (!this.cachedModels.length && !this.lastAuthOkAt) || (!this.lastAuthOkAt && cooldownExpired);
+        const now = Date.now();
+        const minRefreshCooldown = Math.min(this.probeCooldownMs, 10_000);
+        const allowRefresh = refreshModels && (!this._lastRefreshProbeAt || (now - this._lastRefreshProbeAt >= minRefreshCooldown));
+        const cooldownExpired = !this.lastProbeAt || (now - this.lastProbeAt >= this.probeCooldownMs);
+        const shouldProbeSession = allowRefresh || (!this.cachedModels.length && !this.lastAuthOkAt) || (!this.lastAuthOkAt && cooldownExpired);
         if (shouldProbeSession) {
-            this.lastProbeAt = Date.now();
+            if (!this._probePromise) {
+                this.lastProbeAt = now;
+                if (allowRefresh) this._lastRefreshProbeAt = now;
+                this._probePromise = (async () => {
+                    const probe = await this._sendRequest('session/new', {
+                        cwd: this.workspaceDir,
+                        mcpServers: []
+                    }, DEFAULT_RPC_TIMEOUT_MS);
+                    this._updateMetadataFromSession(probe);
+                    await this._closeSessionQuietly(probe?.sessionId);
+                })().finally(() => {
+                    this._probePromise = null;
+                });
+            }
             try {
-                const probe = await this._sendRequest('session/new', {
-                    cwd: this.workspaceDir,
-                    mcpServers: []
-                }, DEFAULT_RPC_TIMEOUT_MS);
-                this._updateMetadataFromSession(probe);
-                await this._closeSessionQuietly(probe?.sessionId);
+                await this._probePromise;
             } catch (error) {
                 if (isAuthError(error)) {
                     this.cachedModels = [];
@@ -722,6 +753,7 @@ export class AcpRuntimeBridge {
         this.cachedModels = [];
         this.cachedTier = null;
         this.lastAuthOkAt = 0;
+        this._lastRefreshProbeAt = 0;
         const status = await this.getStatus({ includeQuota: true, refreshModels: true });
         return {
             ok: Boolean(status.authenticated),
@@ -757,6 +789,7 @@ export class AcpRuntimeBridge {
             this.cachedTier = { id: String(tier.id || ''), name: String(tier.name || '') };
         }
         // 登录成功后立即探测一次模型清单与状态
+        this._lastRefreshProbeAt = 0;
         const status = await this.getStatus({ includeQuota: true, refreshModels: true });
         return {
             ok: status.authenticated,
@@ -779,6 +812,7 @@ export class AcpRuntimeBridge {
         this.cachedTier = null;
         this.cachedCurrentModelId = '';
         this.lastAuthOkAt = 0;
+        this._lastRefreshProbeAt = 0;
 
         try {
             await this._sendRequest('logout', {}, 15000);
@@ -926,22 +960,43 @@ export class AcpRuntimeBridge {
         signal = null,
         onEvent = null
     }) {
-        await this.ensureConnected();
-        await this._evictStaleSessions();
-
         const key = String(conversationKey || 'default').trim().slice(0, 160) || 'default';
-        const existing = this.sessions.get(key) || null;
-        if (existing?.busy) {
+        if (this._inFlightConversations.has(key) || this.sessions.get(key)?.busy) {
             throw Object.assign(new Error('当前对话已有正在生成的 ACP 请求，请等待完成或先点击停止生成'), { statusCode: 409 });
         }
 
-        let plan = planAcpTurn({
-            messages,
-            previousSession: existing,
-            resetSession: Boolean(resetSession)
-        });
+        // 同步占位，消除多端并发同会话的 TOCTOU 竞态，并通过单账号串行队列避免并发抢占同一 agy 进程
+        this._inFlightConversations.add(key);
+        this._pendingTurns += 1;
 
-        const executeWithPlan = async (currentPlan) => {
+        const prevTurn = this._turnQueue;
+        let releaseQueue;
+        this._turnQueue = new Promise((resolve) => { releaseQueue = resolve; });
+
+        try {
+            await prevTurn;
+            if (signal?.aborted) {
+                const abortErr = new Error('已停止生成');
+                abortErr.name = 'AbortError';
+                abortErr.cancelled = true;
+                throw abortErr;
+            }
+
+            await this.ensureConnected();
+            await this._evictStaleSessions();
+
+            const existing = this.sessions.get(key) || null;
+            if (existing?.busy) {
+                throw Object.assign(new Error('当前对话已有正在生成的 ACP 请求，请等待完成或先点击停止生成'), { statusCode: 409 });
+            }
+
+            let plan = planAcpTurn({
+                messages,
+                previousSession: existing,
+                resetSession: Boolean(resetSession)
+            });
+
+            const executeWithPlan = async (currentPlan) => {
             let sessionId = currentPlan.sessionId;
             let sessionReused = currentPlan.mode === 'reuse';
             let activeModelId = existing?.modelId || '';
@@ -1134,16 +1189,22 @@ export class AcpRuntimeBridge {
             }
         };
 
-        try {
-            return await executeWithPlan(plan);
-        } catch (error) {
-            // 如果复用旧会话时 Runtime 重启或会话失效，自动重建新会话再尝试一次（仅当未输出且未中止）
-            if (plan.mode === 'reuse' && isSessionNotFoundError(error) && !signal?.aborted) {
-                this.sessions.delete(key);
-                const freshPlan = planAcpTurn({ messages, previousSession: null, resetSession: true });
-                return await executeWithPlan(freshPlan);
+            try {
+                return await executeWithPlan(plan);
+            } catch (error) {
+                // 如果复用旧会话时 Runtime 重启或会话失效，自动重建新会话再尝试一次（仅当未输出且未中止）
+                if (plan.mode === 'reuse' && isSessionNotFoundError(error) && !signal?.aborted) {
+                    this.sessions.delete(key);
+                    const freshPlan = planAcpTurn({ messages, previousSession: null, resetSession: true });
+                    return await executeWithPlan(freshPlan);
+                }
+                throw error;
             }
-            throw error;
+        } finally {
+            this._inFlightConversations.delete(key);
+            this._pendingTurns = Math.max(0, this._pendingTurns - 1);
+            this.lastActivityAt = Date.now();
+            releaseQueue();
         }
     }
 

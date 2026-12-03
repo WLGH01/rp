@@ -76,15 +76,30 @@ export const createAcpHttpHandler = ({
     log = (...args) => console.log(new Date().toISOString(), ...args),
     sendJson = defaultSendJson,
     readJsonBody = defaultReadJsonBody,
+    getCorsHeaders = null,
     bridgeToken = '',
     mode = 'local'
 }) => {
     const expectedToken = String(bridgeToken || '').trim();
+    const resolveCors = (req) => (typeof getCorsHeaders === 'function' ? getCorsHeaders(req) : ACP_CORS_HEADERS);
+    const respondJson = (req, res, status, body, opts) => {
+        if (sendJson !== defaultSendJson) return sendJson(res, status, body, opts);
+        const text = JSON.stringify(body);
+        const headers = {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Length': Buffer.byteLength(text),
+            'Cache-Control': 'no-store',
+            ...resolveCors(req)
+        };
+        if (opts?.close) headers.Connection = 'close';
+        res.writeHead(status, headers);
+        res.end(text);
+    };
 
     return async (req, res, url) => {
         if (req.method === 'OPTIONS') {
             res.writeHead(204, {
-                ...ACP_CORS_HEADERS,
+                ...resolveCors(req),
                 'Access-Control-Max-Age': '86400'
             });
             return res.end();
@@ -93,7 +108,7 @@ export const createAcpHttpHandler = ({
         if (expectedToken) {
             const provided = String(req.headers['x-rphub-acp-token'] || '').trim();
             if (!provided || !constantTimeEqual(provided, expectedToken)) {
-                return sendJson(res, 401, {
+                return respondJson(req, res, 401, {
                     ok: false,
                     status: 'bridge_unauthorized',
                     acpStatus: 'bridge_unauthorized',
@@ -108,16 +123,16 @@ export const createAcpHttpHandler = ({
             const includeQuota = url.searchParams.get('quota') !== '0';
             const refreshModels = url.searchParams.get('refresh') === '1';
             const status = await acpBridge.getStatus({ includeQuota, refreshModels });
-            return sendJson(res, 200, { ...status, bridgeMode: mode, tokenProtected: Boolean(expectedToken) });
+            return respondJson(req, res, 200, { ...status, bridgeMode: mode, tokenProtected: Boolean(expectedToken) });
         }
 
         if (req.method === 'GET' && subPath === '/models') {
             try {
                 const refresh = url.searchParams.get('refresh') === '1';
                 const data = await acpBridge.listModels({ refresh });
-                return sendJson(res, 200, { ok: true, ...data });
+                return respondJson(req, res, 200, { ok: true, ...data });
             } catch (error) {
-                return sendJson(res, error.statusCode || 502, {
+                return respondJson(req, res, error.statusCode || 502, {
                     ok: false,
                     error: sanitizeLogText(error.message || '获取 ACP 模型列表失败'),
                     acpStatus: error.acpStatus || 'error'
@@ -130,16 +145,16 @@ export const createAcpHttpHandler = ({
             try {
                 body = await readJsonBody(req, ACP_CONTROL_BODY_LIMIT);
             } catch (error) {
-                return sendJson(res, error.statusCode || 400, { ok: false, error: error.message });
+                return respondJson(req, res, error.statusCode || 400, { ok: false, error: error.message });
             }
             try {
                 const result = await acpBridge.authenticate({
                     methodId: body?.methodId || 'oauth-personal',
                     forceCodeFlow: Boolean(body?.forceCodeFlow)
                 });
-                return sendJson(res, 200, result);
+                return respondJson(req, res, 200, result);
             } catch (error) {
-                return sendJson(res, error.statusCode || 502, {
+                return respondJson(req, res, error.statusCode || 502, {
                     ok: false,
                     error: sanitizeLogText(error.message || 'Google Antigravity 授权失败')
                 });
@@ -151,16 +166,16 @@ export const createAcpHttpHandler = ({
             try {
                 body = await readJsonBody(req, ACP_CONTROL_BODY_LIMIT);
             } catch (error) {
-                return sendJson(res, error.statusCode || 400, { ok: false, error: error.message });
+                return respondJson(req, res, error.statusCode || 400, { ok: false, error: error.message });
             }
             try {
                 const result = await acpBridge.completeInteractiveLogin({
                     loginSessionId: body?.loginSessionId || '',
                     codeOrUrl: body?.codeOrUrl || ''
                 });
-                return sendJson(res, 200, result);
+                return respondJson(req, res, 200, result);
             } catch (error) {
-                return sendJson(res, error.statusCode || 400, {
+                return respondJson(req, res, error.statusCode || 400, {
                     ok: false,
                     error: sanitizeLogText(error.message || '提交官方授权码失败')
                 });
@@ -169,15 +184,15 @@ export const createAcpHttpHandler = ({
 
         if (req.method === 'POST' && subPath === '/auth/cancel') {
             const cancelled = acpBridge.cancelInteractiveLogin();
-            return sendJson(res, 200, { ok: true, cancelled });
+            return respondJson(req, res, 200, { ok: true, cancelled });
         }
 
         if (req.method === 'POST' && subPath === '/auth/logout') {
             try {
                 const result = await acpBridge.logout();
-                return sendJson(res, 200, result);
+                return respondJson(req, res, 200, result);
             } catch (error) {
-                return sendJson(res, error.statusCode || 502, {
+                return respondJson(req, res, error.statusCode || 502, {
                     ok: false,
                     error: sanitizeLogText(error.message || '退出登录失败')
                 });
@@ -189,10 +204,10 @@ export const createAcpHttpHandler = ({
             try {
                 body = await readJsonBody(req, ACP_CONTROL_BODY_LIMIT);
             } catch (error) {
-                return sendJson(res, error.statusCode || 400, { ok: false, error: error.message });
+                return respondJson(req, res, error.statusCode || 400, { ok: false, error: error.message });
             }
             const result = await acpBridge.resetSession(body?.conversationKey || '');
-            return sendJson(res, 200, result);
+            return respondJson(req, res, 200, result);
         }
 
         if (req.method === 'POST' && subPath === '/cancel') {
@@ -200,10 +215,10 @@ export const createAcpHttpHandler = ({
             try {
                 body = await readJsonBody(req, ACP_CONTROL_BODY_LIMIT);
             } catch (error) {
-                return sendJson(res, error.statusCode || 400, { ok: false, error: error.message });
+                return respondJson(req, res, error.statusCode || 400, { ok: false, error: error.message });
             }
             const cancelled = acpBridge.cancelTurn(body?.turnId || '');
-            return sendJson(res, 200, { ok: true, cancelled });
+            return respondJson(req, res, 200, { ok: true, cancelled });
         }
 
         if (req.method === 'POST' && subPath === '/chat') {
@@ -211,11 +226,11 @@ export const createAcpHttpHandler = ({
             try {
                 body = await readJsonBody(req, ACP_CHAT_BODY_LIMIT);
             } catch (error) {
-                return sendJson(res, error.statusCode || 400, { ok: false, error: error.message }, { close: error.statusCode === 413 });
+                return respondJson(req, res, error.statusCode || 400, { ok: false, error: error.message }, { close: error.statusCode === 413 });
             }
 
             if (!Array.isArray(body?.messages) || !body.messages.length) {
-                return sendJson(res, 400, { ok: false, error: '缺少对话上下文 messages' });
+                return respondJson(req, res, 400, { ok: false, error: '缺少对话上下文 messages' });
             }
 
             const stream = body.stream !== false;
@@ -233,7 +248,7 @@ export const createAcpHttpHandler = ({
                     'Cache-Control': 'no-cache, no-store, must-revalidate',
                     Connection: 'keep-alive',
                     'X-Accel-Buffering': 'no',
-                    ...ACP_CORS_HEADERS
+                    ...resolveCors(req)
                 });
                 res.flushHeaders?.();
 
@@ -300,13 +315,13 @@ export const createAcpHttpHandler = ({
                     signal: controller.signal
                 });
                 log(`[ACP] 对话完成(非流式) turn=${turnId} model=${result.modelId} reused=${result.sessionReused} ms=${Date.now() - startedAt}`);
-                return sendJson(res, 200, { ok: true, ...result });
+                return respondJson(req, res, 200, { ok: true, ...result });
             } catch (error) {
                 if (error?.cancelled || controller.signal.aborted) {
-                    return sendJson(res, 499, { ok: false, cancelled: true, error: '已停止生成' });
+                    return respondJson(req, res, 499, { ok: false, cancelled: true, error: '已停止生成' });
                 }
                 log(`[ACP] 对话失败(非流式) turn=${turnId}: ${sanitizeLogText(error?.message || error)}`);
-                return sendJson(res, error.statusCode || 502, {
+                return respondJson(req, res, error.statusCode || 502, {
                     ok: false,
                     error: sanitizeLogText(error?.message || 'ACP 对话失败'),
                     code: error?.code || ''
@@ -316,6 +331,6 @@ export const createAcpHttpHandler = ({
             }
         }
 
-        return sendJson(res, 404, { ok: false, error: 'ACP 接口不存在' });
+        return respondJson(req, res, 404, { ok: false, error: 'ACP 接口不存在' });
     };
 };
