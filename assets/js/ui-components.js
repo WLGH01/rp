@@ -303,7 +303,8 @@
     ]);
     const onlineItems = Object.freeze([
         { view: 'generator', label: '角色卡生成', icon: 'M15 8a3 3 0 11-6 0 3 3 0 016 0zm-3 5c-4 0-7 2-7 5v1h8m5-6v6m-3-3h6' },
-        { view: 'novel', label: '小说生成', icon: 'M20 19V16H7C5.34315 16 4 17.3431 4 19M8.8 22H16.8C17.9201 22 18.4802 22 18.908 21.782C19.2843 21.5903 19.5903 21.2843 19.782 20.908C20 20.4802 20 19.9201 20 18.8V5.2C20 4.07989 20 3.51984 19.782 3.09202C19.5903 2.71569 19.2843 2.40973 18.908 2.21799C18.4802 2 17.9201 2 16.8 2H8.8C7.11984 2 6.27976 2 5.63803 2.32698C5.07354 2.6146 4.6146 3.07354 4.32698 3.63803C4 4.27976 4 5.11984 4 6.8V17.2C4 18.8802 4 19.7202 4.32698 20.362C4.6146 20.9265 5.07354 21.3854 5.63803 21.673C6.27976 22 7.11984 22 8.8 22Z' }
+        { view: 'novel', label: '小说生成', icon: 'M20 19V16H7C5.34315 16 4 17.3431 4 19M8.8 22H16.8C17.9201 22 18.4802 22 18.908 21.782C19.2843 21.5903 19.5903 21.2843 19.782 20.908C20 20.4802 20 19.9201 20 18.8V5.2C20 4.07989 20 3.51984 19.782 3.09202C19.5903 2.71569 19.2843 2.40973 18.908 2.21799C18.4802 2 17.9201 2 16.8 2H8.8C7.11984 2 6.27976 2 5.63803 2.32698C5.07354 2.6146 4.6146 3.07354 4.32698 3.63803C4 4.27976 4 5.11984 4 6.8V17.2C4 18.8802 4 19.7202 4.32698 20.362C4.6146 20.9265 5.07354 21.3854 5.63803 21.673C6.27976 22 7.11984 22 8.8 22Z' },
+        { view: 'square', label: '万相广场', square: true }
     ]);
     const advancedItems = Object.freeze([
         { view: 'presets', label: '预设', icon: 'M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4M6 18a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4' },
@@ -410,7 +411,13 @@
                                         @click="selectView(item.view)">
                                         <span class="app-navigation-icon">
                                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                                                <path v-if="item.icon" :d="item.icon" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"></path>
+                                                <template v-if="item.square">
+                                                    <rect x="3" y="3" width="7" height="7" rx="2" stroke-width="1.8"></rect>
+                                                    <rect x="14" y="3" width="7" height="7" rx="2" stroke-width="1.8"></rect>
+                                                    <rect x="3" y="14" width="7" height="7" rx="2" stroke-width="1.8"></rect>
+                                                    <rect x="14" y="14" width="7" height="7" rx="2" stroke-width="1.8"></rect>
+                                                </template>
+                                                <path v-else-if="item.icon" :d="item.icon" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"></path>
                                                 <use v-else href="#icon-settings"></use>
                                             </svg>
                                         </span>

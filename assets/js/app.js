@@ -1865,8 +1865,61 @@ let removedProviderConfigCleared = false;
                 : '*'
         );
         let workshopImportPending = false;
+        let squareImportPending = false;
+        const getSquareFrame = () => document.querySelector(`iframe[src="${squareUrl.value}"]`);
+        // The plaza follows RP-Hub's day/night theme while it is embedded here.
+        const sendSquareTheme = (target = getSquareFrame()?.contentWindow) => target?.postMessage(
+            { type: 'RPHUB_THEME', theme: document.documentElement.dataset.appTheme }, new URL(squareUrl.value).origin
+        );
+        const handleSquareThemeChange = () => sendSquareTheme();
+        window.addEventListener('rphub-theme-change', handleSquareThemeChange);
         // Each embedded page may only use its own message bridge.
         const handleWindowMessage = async (event) => {
+            if (['RPH_FORUM_READY', 'RPH_FORUM_IMPORT_CARD', 'RPH_FORUM_THEME_REQUEST'].includes(event.data?.type)) {
+                const iframe = getSquareFrame();
+                if (!iframe || event.source !== iframe.contentWindow || event.origin !== new URL(squareUrl.value).origin) return;
+                if (event.data.type === 'RPH_FORUM_THEME_REQUEST') {
+                    sendSquareTheme(event.source);
+                    return;
+                }
+                if (event.data.type === 'RPH_FORUM_READY') {
+                    event.source.postMessage({ type: 'RPHUB_IMPORT_READY' }, event.origin);
+                    return;
+                }
+                const { requestId, buffer } = event.data;
+                if (typeof requestId !== 'string' || !/^[\w-]{1,80}$/.test(requestId)) return;
+                const reply = (result) => event.source.postMessage({ type: 'RPHUB_IMPORT_RESULT', requestId, ...result }, event.origin);
+                if (squareImportPending) {
+                    reply({ error: '上一张角色卡仍在导入，请稍后再试' });
+                    return;
+                }
+                squareImportPending = true;
+                try {
+                    if (!(buffer instanceof ArrayBuffer) || !buffer.byteLength || buffer.byteLength > 100 * 1024 * 1024) {
+                        throw new Error('角色卡文件无效或超过 100 MB');
+                    }
+                    const { data } = cardUtils.parsePngCharacterData(buffer);
+                    const source = data?.data || data;
+                    if (!source || typeof source.name !== 'string' || !source.name.trim()) throw new Error('角色卡缺少有效名称');
+                    const avatar = await shrinkAvatarDataUrl(await cardUtils.blobToDataUrl(new Blob([buffer], { type: 'image/png' })));
+                    const char = await importCharacterData(data, avatar, { activate: false });
+                    try {
+                        const index = characters.value.findIndex(item => item.uuid === char.uuid);
+                        if (!await selectCharacter(index, false, { silent: true })) throw new Error('切换未完成');
+                    } catch (error) {
+                        console.error('Square character switch failed:', error);
+                        throw new Error('角色卡已导入，但自动切换未完成，请在角色库手动选择，无需重复导入');
+                    }
+                    reply({ name: char.name });
+                } catch (error) {
+                    console.error('Square import failed:', error);
+                    reply({ error: error.message || '导入失败，请重试' });
+                } finally {
+                    squareImportPending = false;
+                }
+                return;
+            }
+
             const replyOrigin = embeddedTargetOrigin();
             if (event.data && event.data.type === 'WORKSHOP_READY') {
                 if (event.source !== document.querySelector('iframe[src*="character/index.html"]')?.contentWindow) return;
@@ -3259,6 +3312,15 @@ let removedProviderConfigCleared = false;
             syncSettingsToGenerator();
         };
 
+        // Square State
+        const isSquareLoading = ref(true);
+        const squareUrl = ref('https://rphforum.zeabur.app/');
+
+        const onSquareLoad = () => {
+            isSquareLoading.value = false;
+            getSquareFrame()?.contentWindow.postMessage({ type: 'RPHUB_IMPORT_READY' }, new URL(squareUrl.value).origin);
+        };
+
         // Novel State
         const isNovelLoading = ref(true);
         const novelUrl = ref('./novel/index.html');
@@ -3320,6 +3382,9 @@ let removedProviderConfigCleared = false;
             } else if (newView === 'generator') {
                 isGeneratorLoading.value = true;
                 generatorUrl.value = `./character/index.html?t=${Date.now()}`;
+            } else if (newView === 'square') {
+                isSquareLoading.value = true;
+                squareUrl.value = `https://rphforum.zeabur.app/?t=${Date.now()}`;
             } else if (newView === 'novel') {
                 isNovelLoading.value = true;
                 novelUrl.value = `./novel/index.html?t=${Date.now()}`;
@@ -14962,6 +15027,7 @@ let removedProviderConfigCleared = false;
             generatedImageTasks.clear();
             closeNavigation();
             window.removeEventListener('message', handleWindowMessage);
+            window.removeEventListener('rphub-theme-change', handleSquareThemeChange);
             document.removeEventListener('click', handleGlobalDocumentClick);
             if (avatarDisplayCache.url && avatarDisplayCache.url.startsWith('blob:')) {
                 URL.revokeObjectURL(avatarDisplayCache.url);
@@ -15251,6 +15317,7 @@ let removedProviderConfigCleared = false;
             chatRoundStats, conversationBodyLength, summaryCompressedBodyLength, summaryCompressionRate,
             editingCharacter, editingPreset, editingUiTemplate, toasts, chatContainer, isChatFullscreen, isMobileKeyboardOpen, inputBox, messageElements,
             isGeneratorLoading, generatorUrl, onGeneratorLoad, // Generator exports
+            isSquareLoading, squareUrl, onSquareLoad, // Square exports
             isNovelLoading, novelUrl, onNovelLoad, // Novel exports
             editorTab, characterDisplayLimit, hasOpenedCharacterManager, isDesktopCharacterLayout, characterGridView, characterDeck, useCharacterDeck, displayedCharacters, loadMoreCharacters, getCharacterWICount, getCharacterRegexCount,
             isAutoImageGenEnabled,
