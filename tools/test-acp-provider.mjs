@@ -200,6 +200,72 @@ check('开启 CoT 剥离与每轮动态尾部块（<next_response>/记忆召回/
     assert.equal(plan3Edited.mode, 'fresh');
 });
 
+check('滑动的 at_depth 内置世界书（自动生图/生图词典/自动语音）不进系统段且不破坏 ACP 会话复用', () => {
+    const imgWb = '[自动生图]\n<auto_image_gen>\n生图规则：rating:explicit, nude\n</auto_image_gen>';
+    const lexWb = '[生图Tag词典]\n<image_tag_lexicon>\n【状态】nude, nipples\n</image_tag_lexicon>';
+    const voiceWb = '[自动语音]\n<auto_voice>\n语音规则\n</auto_voice>';
+    const floatingMerged = `${imgWb}\n\n${lexWb}\n\n${voiceWb}`;
+
+    // Turn 1（历史已有 5 条消息，at_depth(4) 合并在早期 user1 顶部）
+    const turn1Messages = [
+        { role: 'system', content: '预设系统提示词' },
+        { role: 'user', content: `${floatingMerged}\n\n你好艾莉丝。` },
+        { role: 'assistant', name: '艾莉丝', content: '欢迎回来。' },
+        { role: 'user', content: '今天去哪玩？' },
+        { role: 'assistant', name: '艾莉丝', content: '去海边吧。' },
+        { role: 'user', content: '好主意。\n\n<next_response>要求1</next_response>' }
+    ];
+    const plan1 = planAcpTurn({ messages: turn1Messages, previousSession: null });
+    assert.equal(plan1.mode, 'fresh');
+    const prompt1Text = plan1.promptBlocks[0].text;
+    // 绝不进入顶部的 [Story Guidelines & World Settings]（防止触发假 429）
+    const guidelinesPart = prompt1Text.split('[Conversation History]')[0] || '';
+    assert.ok(!guidelinesPart.includes('<auto_image_gen>'));
+    assert.ok(!guidelinesPart.includes('<image_tag_lexicon>'));
+    // 放在 [Context & Worldbook Notes] 中，位于历史之后、当前用户消息之前
+    assert.ok(prompt1Text.includes('[Context & Worldbook Notes]'));
+    assert.ok(prompt1Text.includes('<auto_image_gen>'));
+    assert.ok(prompt1Text.includes('<image_tag_lexicon>'));
+    assert.ok(prompt1Text.includes('<auto_voice>'));
+    assert.ok(prompt1Text.indexOf('[Conversation History]') < prompt1Text.indexOf('[Context & Worldbook Notes]'));
+    assert.ok(prompt1Text.indexOf('[Context & Worldbook Notes]') < prompt1Text.indexOf('[Current User Message]'));
+
+    const confirmed1 = computeNextConfirmedPrefix({
+        dialogueEntries: plan1.dialogueEntries,
+        assistantText: '那我们出发吧。',
+        assistantName: '艾莉丝'
+    });
+    const session1 = { sessionId: 'sess-float-1', systemHash: plan1.systemHash, ...confirmed1 };
+
+    // Turn 2：at_depth(4) 往后滑动 2 条，变成插在 assistant1 和 user2 之间的独立 user 块 -> 依然稳定 reuse！
+    const turn2Messages = [
+        { role: 'system', content: '预设系统提示词' },
+        { role: 'user', content: '你好艾莉丝。' },
+        { role: 'assistant', name: '艾莉丝', content: '欢迎回来。' },
+        { role: 'user', content: floatingMerged },
+        { role: 'user', content: '今天去哪玩？' },
+        { role: 'assistant', name: '艾莉丝', content: '去海边吧。' },
+        { role: 'user', content: '好主意。' },
+        { role: 'assistant', name: '艾莉丝', content: '那我们出发吧。' },
+        { role: 'user', content: '带防晒霜了吗？\n\n<next_response>要求2</next_response>' }
+    ];
+    const plan2 = planAcpTurn({ messages: turn2Messages, previousSession: session1 });
+    assert.equal(plan2.mode, 'reuse');
+    assert.equal(plan2.sessionId, 'sess-float-1');
+    assert.ok(plan2.promptBlocks[0].text.includes('带防晒霜了吗？'));
+    assert.ok(!plan2.promptBlocks[0].text.includes('<auto_image_gen>'));
+
+    // Turn 3：用户改了生图张数或关闭了生图世界书 -> systemHash 变化 -> 自动 fresh 重建生效
+    const turn2ChangedWb = turn2Messages.map(m => (
+        m.content === floatingMerged
+            ? { ...m, content: `${imgWb.replace('生图规则', '生图规则v2')}\n\n${lexWb}\n\n${voiceWb}` }
+            : m
+    ));
+    const planChanged = planAcpTurn({ messages: turn2ChangedWb, previousSession: session1 });
+    assert.equal(planChanged.mode, 'fresh');
+    assert.ok(planChanged.promptBlocks[0].text.includes('生图规则v2'));
+});
+
 check('buildAcpPromptBlocks 在末尾为 assistant 时附带续写提示', () => {
     const parsed = splitRphubMessages([
         { role: 'user', content: '开场' },
