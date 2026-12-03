@@ -1053,7 +1053,7 @@ export class AcpRuntimeBridge {
                     await this._closeSessionQuietly(existing.sessionId);
                 }
                 const created = await this._createConfiguredSession({
-                    systemPrompt: currentPlan.systemPrompt,
+                    systemPrompt: currentPlan.sessionSystemPrompt || currentPlan.systemPrompt,
                     model,
                     reasoningEffort
                 });

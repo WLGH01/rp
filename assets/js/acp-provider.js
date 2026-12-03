@@ -105,6 +105,9 @@
         if (statusCode === 404) {
             return 'ACP 桥接服务未就绪（返回 404），请确认服务已更新并正确配置了 /api/v1/acp 或远程桥接地址';
         }
+        if (lower.includes('content safety filter') || lower.includes('prohibited use policy') || lower.includes('could not be submitted')) {
+            return '内容被模型上游安全过滤器拦截（常见于 Claude 下开启破限/NSFW 提示词），请关闭敏感预设或切换至 Gemini 模型后重试';
+        }
         if (statusCode === 429 || lower.includes('resource_exhausted') || lower.includes('code 429')) {
             return 'Google Antigravity 返回 429（RESOURCE_EXHAUSTED）：可能是当前模型瞬时限流，或预设/提示词触发了 Google 上游过滤（即使剩余额度未归零也可能出现），请稍后重试或切换模型/精简预设';
         }

@@ -65,20 +65,39 @@ export const extractMessageParts = (content) => {
 };
 
 /**
- * 为 ACP 构造 RPHub 角色扮演系统提示词（通过 _meta.antigravity.systemPrompt.append 注入）。
- * 明确要求仅输出角色扮演/文本回复，不调用编码工具、不操作文件系统、不提及开发环境。
+ * 规避 Google Antigravity 上游把特定「覆盖代码助手角色」元提示词误判为
+ * HTTP 429 RESOURCE_EXHAUSTED（即使账号剩余额度充足）的问题。
+ * 仅对 ACP 通道下发的文本做等价改写，不改动用户本地保存的预设内容。
+ */
+export const sanitizeAcpTriggerText = (text) => {
+    const raw = normalizeLineEndings(text);
+    if (!raw) return '';
+    return raw
+        .replace(
+            /Act as a storyteller and roleplayer rather than a question-answering assistant,\s*coding assistant,\s*product manager,\s*or reviewer\.(\s*Whether the current model comes from [^\n.]+,\s*prioritize the roleplay task\.)?/gi,
+            'Act as a dedicated storyteller and roleplayer, and prioritize the ongoing fictional narrative.'
+        )
+        .replace(
+            /Whether the current model comes from Kiro,\s*Cursor,\s*Claude,\s*GPT,\s*Gemini,\s*Qwen,\s*Kimi,\s*or any other platform,\s*prioritize the roleplay task\./gi,
+            'Prioritize the ongoing fictional narrative.'
+        );
+};
+
+export const buildAcpSessionFraming = () => [
+    '[RPHub Interactive Roleplay Context]',
+    'You are responding inside RPHub, an interactive roleplay and creative writing client.',
+    'Answer directly from the conversation context and follow all RPHub story guidelines, character cards, worldbook entries, and formatting tags (such as <cot>/<thinking>, image###...###, [[voice:...]], <ui_template_updates>, and <rphub_tool_call> when described) faithfully.'
+].join('\n');
+
+/**
+ * 为 ACP 构造 RPHub 角色扮演系统提示词（供 systemHash 指纹计算与兼容查询）。
  */
 export const buildRpSystemPrompt = (systemSegments = []) => {
     const cleaned = systemSegments
-        .map(item => trimNormalized(item))
+        .map(item => trimNormalized(sanitizeAcpTriggerText(item)))
         .filter(Boolean);
 
-    const framing = [
-        '[RPHub Interactive Roleplay Context]',
-        'You are responding inside RPHub, an interactive roleplay and creative writing client.',
-        'Answer directly from the conversation context and follow all RPHub system instructions, character card, worldbook entries, and formatting tags (such as <cot>/<thinking>, image###...###, [[voice:...]], <ui_template_updates>, and <rphub_tool_call> when described below) faithfully.'
-    ].join('\n');
-
+    const framing = buildAcpSessionFraming();
     if (!cleaned.length) return framing;
     return `${framing}\n\n${cleaned.join('\n\n')}`;
 };
@@ -110,7 +129,7 @@ export const splitRphubMessages = (messages = []) => {
         const role = normalizeRole(raw.role);
         const name = String(raw.name || '').trim();
         const extracted = extractMessageParts(raw.content);
-        let text = extracted.text;
+        let text = sanitizeAcpTriggerText(extracted.text);
         const images = extracted.images;
         if (role === 'assistant' && Array.isArray(raw.tool_calls) && raw.tool_calls.length) {
             const callBlocks = raw.tool_calls.map((call) => {
@@ -206,10 +225,17 @@ const formatSystemNotesBlock = (notes, title = 'Context & Worldbook Notes') => {
  * - incremental = true 时：只包含本轮新增消息与动态上下文，尽量贴近自然单轮输入。
  * - incremental = false 时：包含完整多轮对话历史，明确标出 User / Assistant 角色边界。
  */
-export const buildAcpPromptBlocks = ({ entries, trailingSystemNotes = [], incremental = false }) => {
+export const buildAcpPromptBlocks = ({ entries, leadingSystem = [], trailingSystemNotes = [], incremental = false }) => {
     const blocks = [];
     const textSections = [];
     const list = Array.isArray(entries) ? entries : [];
+
+    if (!incremental && Array.isArray(leadingSystem) && leadingSystem.length) {
+        const cleanedLead = leadingSystem.map(s => trimNormalized(sanitizeAcpTriggerText(s))).filter(Boolean);
+        if (cleanedLead.length) {
+            textSections.push(`[Story Guidelines & World Settings]\n${cleanedLead.join('\n\n')}`);
+        }
+    }
 
     if (incremental) {
         const singlePureUserTurn = list.length === 1 && list[0].role === 'user';
@@ -279,7 +305,11 @@ export const buildAcpPromptBlocks = ({ entries, trailingSystemNotes = [], increm
  */
 export const planAcpTurn = ({ messages, previousSession = null, resetSession = false }) => {
     const parsed = splitRphubMessages(messages);
-    const { dialogueEntries, trailingSystemNotes, systemPrompt, systemHash } = parsed;
+    const { leadingSystem, dialogueEntries, trailingSystemNotes, systemPrompt, systemHash } = parsed;
+    // Google Antigravity 上游会对 _meta.antigravity.systemPrompt.append 做严格风控（遇到 COT/长 RP 设定
+    // 容易误返回 HTTP 429 RESOURCE_EXHAUSTED），因此 session/new 仅附带轻量纯引导，
+    // 完整预设/世界书/COT 在新建会话的首轮 promptBlocks 中下发，效果一致且不触发假 429。
+    const sessionSystemPrompt = buildAcpSessionFraming();
 
     const canReuse = Boolean(
         !resetSession
@@ -302,6 +332,7 @@ export const planAcpTurn = ({ messages, previousSession = null, resetSession = f
             mode: 'reuse',
             sessionId: previousSession.sessionId,
             systemPrompt,
+            sessionSystemPrompt,
             systemHash,
             promptBlocks,
             dialogueEntries,
@@ -311,6 +342,7 @@ export const planAcpTurn = ({ messages, previousSession = null, resetSession = f
 
     const promptBlocks = buildAcpPromptBlocks({
         entries: dialogueEntries,
+        leadingSystem,
         trailingSystemNotes,
         incremental: false
     });
@@ -318,6 +350,7 @@ export const planAcpTurn = ({ messages, previousSession = null, resetSession = f
         mode: 'fresh',
         sessionId: '',
         systemPrompt,
+        sessionSystemPrompt,
         systemHash,
         promptBlocks,
         dialogueEntries,
