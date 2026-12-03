@@ -43,7 +43,6 @@
 - `POST /v1/proxy/chat/completions`、`POST /v1/proxy/models`、`POST /v1/proxy/embeddings`（服务端加密密钥代理）
 - `GET /v1/events` — 按用户隔离的多端实时变更 SSE
 - `/v1/acp/*` — 按用户隔离的原生 Google Antigravity ACP（需管理员开启 `acpEnabled`）
-- `GET /v1/migration/legacy-status`、`POST /v1/migration/import-server-state`（管理员）、`POST /v1/migration/import-client-payload`
 
 ### 管理员接口（需 `role === 'admin'`）
 - `GET|POST /v1/admin/users`、`PATCH /v1/admin/users/:id`、`POST /v1/admin/users/:id/reset-password`

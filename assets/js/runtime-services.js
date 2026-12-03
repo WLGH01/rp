@@ -320,19 +320,20 @@
         const protectCitations = text => text.replace(/\[M(\d{1,6})\]/g, '\uE000M$1\uE001');
         const restoreCitations = text => text.replace(/\uE000M(\d{1,6})\uE001/g, '[M$1]');
 
-        const renderMarkdown = (text, role = 'assistant', skipRegex = false, allowHtml = true, depth = 0) => {
+        const renderMarkdown = (text, role = 'assistant', skipRegex = false, allowHtml = true, depth = 0, skipCache = false) => {
             if (!text) return '';
             // 记忆的轮次会随删改楼层变化，带引用的回复按当前对照表缓存，轮次变了角标跟着更新。
             const citationVersion = role === 'assistant' && text.includes('[M') ? getMemoryCitationVersion() : '';
-            const cacheKey = `${role}_${skipRegex}_${allowHtml}_${depth}_${citationVersion}_${text}`;
-            if (renderedCache.has(cacheKey)) return renderedCache.get(cacheKey);
+            const cacheKey = skipCache ? '' : `${role}_${skipRegex}_${allowHtml}_${depth}_${citationVersion}_${text}`;
+            const storeRendered = (value) => (skipCache ? value : cacheValue(renderedCache, cacheKey, value));
+            if (!skipCache && renderedCache.has(cacheKey)) return renderedCache.get(cacheKey);
 
             let processed = role === 'assistant'
                 ? restoreCitations(applyDisplayRegex(protectCitations(text), role, skipRegex, depth))
                 : applyDisplayRegex(text, role, skipRegex, depth);
             if (!allowHtml) {
                 const html = DOMPurify.sanitize(marked.parse(processed, { renderer: markdownOnlyRenderer }));
-                return cacheValue(renderedCache, cacheKey, decorateHtml(html, role));
+                return storeRendered(decorateHtml(html, role));
             }
 
             // 1. 先按独立完整 HTML 文档块拆分，各自封装为独立 iframe，互不吞并，也不受代码块存在影响。
@@ -349,7 +350,7 @@
 
             // 若整条消息仅由单个完整 HTML 文档组成，直接走快速通道。
             if (extractedFrames.length === 1 && /^\s*<div data-rphub-html-frame="0"><\/div>\s*$/.test(withoutFullHtml)) {
-                return cacheValue(renderedCache, cacheKey, buildFrameContainerHtml(extractedFrames[0]));
+                return storeRendered(buildFrameContainerHtml(extractedFrames[0]));
             }
 
             // 2. 保护代码围栏外的内联 <style> 与 <script>，防止 marked.parse 破坏 CSS/JS（如空行变 <p>、* 变 <em>）。
@@ -408,7 +409,7 @@
                 || (role === 'assistant' && html.includes('[M'))
             );
             if (!needsDomPostProcess) {
-                return cacheValue(renderedCache, cacheKey, html);
+                return storeRendered(html);
             }
             try {
                 const documentNode = sharedDomParser.parseFromString(html, 'text/html');
@@ -417,11 +418,11 @@
                 const panelsChanged = html.includes('<script') && replaceScriptedPanels(documentNode);
                 const citationsChanged = role === 'assistant' && html.includes('[M') && decorateMemoryCitations(documentNode);
                 const modified = codeBlocksChanged || paragraphsChanged || panelsChanged || citationsChanged;
-                if (modified) return cacheValue(renderedCache, cacheKey, documentNode.body.innerHTML);
+                if (modified) return storeRendered(documentNode.body.innerHTML);
             } catch (error) {
                 console.error('Error rendering HTML preview:', error);
             }
-            return cacheValue(renderedCache, cacheKey, html);
+            return storeRendered(html);
         };
 
         return { clearCaches, contentUsesHtmlFrame, decorateMemoryCitations, renderMarkdown };
@@ -534,6 +535,8 @@
             return saveQueue;
         };
         const fetchLatestQuota = async (record, apiKey) => {
+            // 服务端代理模式下浏览器不持有明文 API Key（为空或脱敏占位符），跳过直连查询避免无意义 401
+            if (!apiKey || String(apiKey).includes('••••') || !record?.apiUrl) return;
             try {
                 const getLogKey = log => String(log?.request_id || [log?.created_at, log?.model_name, log?.prompt_tokens, log?.completion_tokens].join('|'));
                 for (const delay of [500, 5000]) {

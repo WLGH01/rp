@@ -18,7 +18,6 @@
 | **原生 Google Antigravity ACP** | 独立 Provider 直接对接官方未修改的 `agy acp --stdio` Runtime（**无 OpenAI 转发层、不提取 OAuth Token**）；严格按 `user_id` 隔离独立 ACP 目录（`/data/users/<uid>/acp-home`），绝不跨账号共享 Google 订阅；支持容器内置模式（含无浏览器网页内两步官方授权码引导）与桌面端局域网桥接（`tools/acp-bridge.mjs`）。详见 [docs/ANTIGRAVITY-ACP_CN.md](./docs/ANTIGRAVITY-ACP_CN.md)。 |
 | **全离线零 CDN 前端** | 全部前端库与字体固化在 `assets/vendor/`（`node tools/verify-offline.mjs` 自检）。 |
 | **四路生图与多引擎 TTS** | 支持 NovelAI 网关 / NovelAI 官方 API / Stable Diffusion（Forge·A1111）/ ComfyUI，及 MiniMax / NovelAI / GPT-SoVITS-V2 / 小米 MiMo TTS。 |
-| **存量历史数据平滑迁移** | 内置一键迁移入口：管理员可导入旧版服务端 `/data/state.json`，任意登录用户可导入本机浏览器旧版 IndexedDB，自动剥离 base64 头像为独立文件并加密旧密钥。 |
 
 ---
 

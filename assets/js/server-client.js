@@ -297,7 +297,27 @@
                 return;
             }
             try {
-                const res = await apiRequest('/v1/settings', { method: 'PUT', body: patch });
+                const sendPut = () => apiRequest('/v1/settings', {
+                    method: 'PUT',
+                    headers: settingsRevision > 0 ? { 'If-Match': String(settingsRevision) } : {},
+                    body: patch
+                });
+                let res;
+                try {
+                    res = await sendPut();
+                } catch (err) {
+                    if (err?.status === 409) {
+                        // 遇到乐观锁版本冲突（另一端刚写入）：同步最新版本号后安全重试一次
+                        if (Number.isFinite(Number(err?.data?.currentRevision))) {
+                            settingsRevision = Number(err.data.currentRevision);
+                        } else {
+                            await ensureBundleLoaded(true).catch(() => {});
+                        }
+                        res = await sendPut();
+                    } else {
+                        throw err;
+                    }
+                }
                 if (res.secretStatus) cachedSecretStatus = res.secretStatus;
                 if (res.revision) settingsRevision = res.revision;
                 if (cachedBundle) Object.assign(cachedBundle, patch, { revision: settingsRevision, secretStatus: cachedSecretStatus });

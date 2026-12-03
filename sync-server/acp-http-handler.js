@@ -120,10 +120,20 @@ export const createAcpHttpHandler = ({
         const subPath = url.pathname.slice(ACP_PREFIX.length) || '/';
 
         if (req.method === 'GET' && subPath === '/status') {
-            const includeQuota = url.searchParams.get('quota') !== '0';
-            const refreshModels = url.searchParams.get('refresh') === '1';
-            const status = await acpBridge.getStatus({ includeQuota, refreshModels });
-            return respondJson(req, res, 200, { ...status, bridgeMode: mode, tokenProtected: Boolean(expectedToken) });
+            try {
+                const includeQuota = url.searchParams.get('quota') !== '0';
+                const refreshModels = url.searchParams.get('refresh') === '1';
+                const status = await acpBridge.getStatus({ includeQuota, refreshModels });
+                return respondJson(req, res, 200, { ...status, bridgeMode: mode, tokenProtected: Boolean(expectedToken) });
+            } catch (error) {
+                return respondJson(req, res, error?.statusCode || 502, {
+                    ok: false,
+                    status: 'error',
+                    error: sanitizeLogText(error?.message || '获取 ACP 状态失败'),
+                    bridgeMode: mode,
+                    tokenProtected: Boolean(expectedToken)
+                });
+            }
         }
 
         if (req.method === 'GET' && subPath === '/models') {

@@ -1859,9 +1859,15 @@ let removedProviderConfigCleared = false;
         };
         const embeddedLlmControllers = new Map();
 
+        const embeddedTargetOrigin = () => (
+            typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+                ? window.location.origin
+                : '*'
+        );
         let workshopImportPending = false;
         // Each embedded page may only use its own message bridge.
-        window.addEventListener('message', async (event) => {
+        const handleWindowMessage = async (event) => {
+            const replyOrigin = embeddedTargetOrigin();
             if (event.data && event.data.type === 'WORKSHOP_READY') {
                 if (event.source !== document.querySelector('iframe[src*="character/index.html"]')?.contentWindow) return;
                 syncSettingsToGenerator();
@@ -1881,7 +1887,7 @@ let removedProviderConfigCleared = false;
                     }
                 } catch (error) {
                     console.error('Workshop import failed:', error);
-                    event.source.postMessage({ type: 'WORKSHOP_IMPORT_RESULT', error: error.message || '导入失败，请重试' }, '*');
+                    event.source.postMessage({ type: 'WORKSHOP_IMPORT_RESULT', error: error.message || '导入失败，请重试' }, replyOrigin);
                     showToast(error.message || '导入失败，请重试', 'error');
                 } finally {
                     workshopImportPending = false;
@@ -1912,7 +1918,7 @@ let removedProviderConfigCleared = false;
                     chatModelSlots: catalog.chatModelSlots,
                     currentModel: catalog.currentModel,
                     serverProxyEnabled: catalog.serverProxyEnabled
-                }, '*');
+                }, replyOrigin);
                 return;
             }
 
@@ -1947,14 +1953,14 @@ let removedProviderConfigCleared = false;
                         ok: true,
                         models,
                         catalog
-                    }, '*');
+                    }, replyOrigin);
                 } catch (error) {
                     event.source.postMessage({
                         type: 'RPHUB_PROVIDER_MODELS_RESULT',
                         requestId,
                         ok: false,
                         error: error?.message || '获取模型列表失败'
-                    }, '*');
+                    }, replyOrigin);
                 }
                 return;
             }
@@ -1980,11 +1986,11 @@ let removedProviderConfigCleared = false;
                 const providerId = String(payload.providerId || '').trim();
                 const target = resolveProviderRequestTarget(model, providerId);
                 if (!model) {
-                    event.source.postMessage({ type: 'RPHUB_LLM_ERROR', requestId, error: '请先选择模型' }, '*');
+                    event.source.postMessage({ type: 'RPHUB_LLM_ERROR', requestId, error: '请先选择模型' }, replyOrigin);
                     return;
                 }
                 if (!isProviderTargetReady(target)) {
-                    event.source.postMessage({ type: 'RPHUB_LLM_ERROR', requestId, error: '所选模型的 API 地址或密钥未配置（或 ACP 未就绪）' }, '*');
+                    event.source.postMessage({ type: 'RPHUB_LLM_ERROR', requestId, error: '所选模型的 API 地址或密钥未配置（或 ACP 未就绪）' }, replyOrigin);
                     return;
                 }
                 const controller = new AbortController();
@@ -2011,7 +2017,7 @@ let removedProviderConfigCleared = false;
                                         reasoning: delta?.reasoning || '',
                                         ...(delta?.toolCalls ? { toolCalls: delta.toolCalls } : {})
                                     }
-                                }, '*');
+                                }, replyOrigin);
                             } catch (_) { }
                         }
                     }, bridgeRole === 'novel' ? 'novel' : 'workshop');
@@ -2025,19 +2031,20 @@ let removedProviderConfigCleared = false;
                             finishReason: result?.finishReason || null,
                             isStream: Boolean(result?.isStream)
                         }
-                    }, '*');
+                    }, replyOrigin);
                 } catch (error) {
                     event.source.postMessage({
                         type: 'RPHUB_LLM_ERROR',
                         requestId,
                         name: error?.name || 'Error',
                         error: error?.message || '请求失败'
-                    }, '*');
+                    }, replyOrigin);
                 } finally {
                     embeddedLlmControllers.delete(requestId);
                 }
             }
-        });
+        };
+        window.addEventListener('message', handleWindowMessage);
 
         // 地址 / Key / 槽位 / 可用模型目录变化时实时同步给工坊页。
         watch(() => [settings.apiUrl, settings.apiKey, settings.model, settings.modelProviderId, settings.chatModelSlots, availableModels.value.length], () => {
@@ -9773,6 +9780,8 @@ let removedProviderConfigCleared = false;
                     currentWaitTime.value = ((now - generationStartTime) / 1000).toFixed(1);
                 }, 100);
             };
+            let enteredMainRequestTry = false;
+            try {
             startTimer(); // Start timer immediately upon request initiation
             // 组装上下文是一段较长的同步计算，先让刚发出的气泡和等待动画画到屏幕上。
             await yieldToUi();
@@ -10234,6 +10243,7 @@ let removedProviderConfigCleared = false;
                 return assistantMessage;
             };
 
+            enteredMainRequestTry = true;
             try {
                 // 召回与主请求共用取消处理，避免停止时遗漏状态和计时器的清理。
                 if (memorySettings.enabled && memorySettings.mode === MEMORY_MODE_ENHANCED) {
@@ -10508,6 +10518,19 @@ let removedProviderConfigCleared = false;
                     nextTick(() => {
                         extractMemoryFromChat();
                     });
+                }
+            }
+            } finally {
+                // 若在进入主请求 try 之前（如世界书/预设组装阶段）抛出异常，确保定时器与生成态不会泄漏卡死
+                if (!enteredMainRequestTry) {
+                    if (waitTimer) {
+                        clearInterval(waitTimer);
+                        waitTimer = null;
+                    }
+                    isThinking.value = false;
+                    isGenerating.value = false;
+                    isReceiving.value = false;
+                    abortController.value = null;
                 }
             }
         };
@@ -14857,22 +14880,24 @@ let removedProviderConfigCleared = false;
             scheduleMobileVisualViewportSync({ force: true });
 
             // --- 全局点击外部区域收起面板 ---
-            document.addEventListener('click', (e) => {
-                if (settingsHelpTopic.value
-                    && !e.target.closest('.settings-help-trigger')
-                    && !e.target.closest('.settings-help-popover')) {
-                    settingsHelpTopic.value = '';
-                }
-                if (showTokenUsageTimeFilter.value && !e.target.closest('.token-usage-time-filter-container')) {
-                    showTokenUsageTimeFilter.value = false;
-                }
-                if (showProfileDropdown.value && !e.target.closest('.profile-dropdown-container')) {
-                    showProfileDropdown.value = false;
-                }
-                if (showApiProviderSelector.value && !e.target.closest('.api-provider-selector-container')) {
-                    showApiProviderSelector.value = false;
-                }
-            });
+            document.addEventListener('click', handleGlobalDocumentClick);
+        };
+
+        const handleGlobalDocumentClick = (e) => {
+            if (settingsHelpTopic.value
+                && !e.target.closest('.settings-help-trigger')
+                && !e.target.closest('.settings-help-popover')) {
+                settingsHelpTopic.value = '';
+            }
+            if (showTokenUsageTimeFilter.value && !e.target.closest('.token-usage-time-filter-container')) {
+                showTokenUsageTimeFilter.value = false;
+            }
+            if (showProfileDropdown.value && !e.target.closest('.profile-dropdown-container')) {
+                showProfileDropdown.value = false;
+            }
+            if (showApiProviderSelector.value && !e.target.closest('.api-provider-selector-container')) {
+                showApiProviderSelector.value = false;
+            }
         };
 
         const activateServerSessionAndLoad = async (initialMe = null) => {
@@ -14933,6 +14958,12 @@ let removedProviderConfigCleared = false;
             generatedImageObserver?.disconnect();
             generatedImageTasks.clear();
             closeNavigation();
+            window.removeEventListener('message', handleWindowMessage);
+            document.removeEventListener('click', handleGlobalDocumentClick);
+            if (avatarDisplayCache.url && avatarDisplayCache.url.startsWith('blob:')) {
+                URL.revokeObjectURL(avatarDisplayCache.url);
+                avatarDisplayCache = { source: '', url: '' };
+            }
             document.removeEventListener('fullscreenchange', syncChatFullscreenState);
             document.removeEventListener('webkitfullscreenchange', syncChatFullscreenState);
             if (window.visualViewport) {

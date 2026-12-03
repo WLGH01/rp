@@ -547,7 +547,7 @@
                                                     <div v-if="processMainContent(parseCot(msg.content).main, true).text"
                                                         class="markdown-body"
                                                         :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
-                                                        v-html="renderMarkdown(processMainContent(parseCot(msg.content).main, true).text, msg.role, false, true, chatHistory.length - 1 - index)">
+                                                        v-html="renderMarkdown(processMainContent(parseCot(msg.content).main, true).text, msg.role, false, true, chatHistory.length - 1 - index, true)">
                                                     </div>
                                                     <div v-if="processMainContent(parseCot(msg.content).main, true).showSpinner"
                                                         class="flex flex-col items-center justify-center p-8 w-full mt-2 gap-4 opacity-90">
@@ -1719,9 +1719,9 @@
                                         </div>
                                     </div>
 
-                                    <div class="flex flex-wrap gap-2 items-center">
+                                    <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2 sm:items-center min-w-0">
                                         <select v-model="acpState.selectedAuthMethod"
-                                            class="h-10 rounded-xl border border-gray-200 bg-white px-3 text-xs font-medium text-gray-700 focus:border-teal-500 focus:outline-none">
+                                            class="h-10 w-full sm:w-auto max-w-full min-w-0 truncate rounded-xl border border-gray-200 bg-white px-3 text-xs font-medium text-gray-700 focus:border-teal-500 focus:outline-none">
                                             <option v-if="!acpState.authMethods.length" value="oauth-personal">使用 Google 个人账号登录</option>
                                             <option v-for="method in acpState.authMethods" :key="method.id" :value="method.id">
                                                 {{ getAcpAuthMethodLabel(method) }}
@@ -1729,18 +1729,18 @@
                                         </select>
                                         <button type="button" @click="startAcpLogin({ forceCodeFlow: false })"
                                             :disabled="acpState.authBusy || acpState.status === 'binary_missing'"
-                                            class="h-10 px-4 rounded-xl text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-sm transition-all active:scale-95 disabled:opacity-50">
+                                            class="h-10 w-full sm:w-auto max-w-full px-4 rounded-xl text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-sm transition-all active:scale-95 disabled:opacity-50">
                                             {{ acpState.authBusy ? '授权中...' : (acpState.authenticated ? '重新验证官方授权' : '登录 Google Antigravity') }}
                                         </button>
                                         <button v-if="!acpState.authenticated" type="button" @click="startAcpLogin({ forceCodeFlow: true })"
                                             :disabled="acpState.authBusy || acpState.status === 'binary_missing'"
-                                            class="h-10 px-3 rounded-xl text-xs font-semibold bg-white border border-teal-200 text-teal-700 hover:bg-teal-50 transition-all disabled:opacity-50"
+                                            class="h-10 w-full sm:w-auto max-w-full px-3 rounded-xl text-xs font-semibold bg-white border border-teal-200 text-teal-700 hover:bg-teal-50 transition-all disabled:opacity-50"
                                             title="适用于 Unraid / Docker / SSH 等没有本地桌面浏览器的环境">
                                             授权码方式登录（Docker / 无浏览器）
                                         </button>
                                         <button v-if="acpState.authenticated" type="button" @click="logoutAcp"
                                             :disabled="acpState.authBusy"
-                                            class="h-10 px-4 rounded-xl text-xs font-semibold bg-white border border-red-200 text-red-600 hover:bg-red-50 transition-all disabled:opacity-50">
+                                            class="h-10 w-full sm:w-auto max-w-full px-4 rounded-xl text-xs font-semibold bg-white border border-red-200 text-red-600 hover:bg-red-50 transition-all disabled:opacity-50">
                                             退出登录
                                         </button>
                                     </div>
