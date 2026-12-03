@@ -90,8 +90,27 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         '[最终检查]\n检查人物、时间线和因果连续，完成分析并闭合标签后直接输出正文，不泄露分析过程。'
     ].filter(Boolean).join('\n\n');
 
+    const buildNextResponseImageRule = ({ imageGenCount = 2, imageProvider = '', imageModel = '' } = {}) => {
+        const count = Math.min(8, Math.max(2, Number(imageGenCount) || 2));
+        const provider = String(imageProvider || '').trim();
+        const model = String(imageModel || '').trim().toLowerCase();
+        let detailRule = '每张合计不少于 60 个英文 tag（base ≥25、每个角色段 ≥30，严禁只写十几个词）；2 人及以上必须用 | 分栏「人数与场景 | 角色1 | 角色2」';
+        if (provider === 'stable-diffusion') {
+            detailRule = model === 'anima'
+                ? '每张至少 200 token（约 120+ 英文 tag 或标签+自然语言混合，严禁只写十几个词）；禁止使用 | 分栏'
+                : '每张合计不少于 100 个英文 tag（约 120+ token，严禁只写十几个词）；禁止使用 | 分栏';
+        } else if (provider === 'comfyui') {
+            detailRule = '每张合计不少于 60 个英文 tag（覆盖人物外貌、服装、姿势、表情、互动、镜头与环境光线，严禁只写十几个词）';
+        } else if (model.startsWith('nai-diffusion-5')) {
+            detailRule = '每张合计不少于 70 个英文 tag（base ≥25、每个角色段 ≥30，严禁只写十几个词）；2 人及以上必须用 | 分栏「人数与场景 | 角色1 | 角色2」';
+        } else if (model.startsWith('nai-diffusion-3') || model.startsWith('nai-diffusion-furry-3')) {
+            detailRule = '每张合计不少于 60 个英文 tag（严禁只写十几个词）；整段平铺，不要使用 | 分栏';
+        }
+        return `当前已开启自动生图（最高优先级格式要求）：必须在本轮正文内部按自动生图规则插入 ${count} 张插图，每张单独成行严格写成 image###英文画面标签###（不要放进代码块，也不要被其他预设的输出格式模板省略）；${detailRule}。`;
+    };
+
     const replyToolInstruction = '需通过 `output_reply` 工具提交回复，不要用普通正文代替工具调用。';
-    const buildNextResponsePrompt = ({ autoImageGenEnabled = false, autoVoiceEnabled = false, cotEnabled = false, imageGenCount = 2, memoryEnabled = false, uiTemplateEnabled = false, storyPanelsEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
+    const buildNextResponsePrompt = ({ autoImageGenEnabled = false, autoVoiceEnabled = false, cotEnabled = false, imageGenCount = 2, imageProvider = '', imageModel = '', memoryEnabled = false, uiTemplateEnabled = false, storyPanelsEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
         const analysisTag = useThinkingTag ? 'thinking' : 'cot';
         return [
             '<next_response>',
@@ -106,7 +125,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             String(writingStylePrompt || '').trim(),
             '按系统中当前启用的人称、时间戳、NSFW及输出格式执行。',
             autoImageGenEnabled
-                ? `当前已开启自动生图（最高优先级格式要求）：必须在本轮正文内部按自动生图规则插入 ${Math.min(8, Math.max(2, Number(imageGenCount) || 2))} 张插图，每张单独成行严格写成 image###英文画面标签###（不要放进代码块，也不要被其他预设的输出格式模板省略）。`
+                ? buildNextResponseImageRule({ imageGenCount, imageProvider, imageModel })
                 : '',
             autoVoiceEnabled
                 ? '当前已开启自动语音：每一句人物台词都要写成 [[voice:角色名|情绪]]『台词』[[/voice]]（标记在外、引号在内）；只写引号而不写标记是不允许的，系统认不出说话人就无法用对应音色朗读。情绪、语气词与停顿的具体写法以系统给出的自动语音规则为准。'
