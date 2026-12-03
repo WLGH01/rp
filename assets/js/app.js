@@ -2085,60 +2085,93 @@ let removedProviderConfigCleared = false;
         const getActivePresetSet = () => presetSets.value
             .find(item => item.id === activePresetSetId.value) || null;
         const isBuiltinPresetSetActive = computed(() => !!getActivePresetSet()?.builtin);
-        const presetSetOptions = computed(() => presetSets.value.map(item => ({
-            value: item.id,
-            label: item.builtin ? `${item.name}（内置·只读）` : item.name,
-            description: item.boundModel ? `${item.prompts.length} 条 · 绑定 ${item.boundModel}` : `${item.prompts.length} 条`
-        })));
+        const getPresetSetBoundModels = (set) => {
+            if (Array.isArray(set?.boundModels) && set.boundModels.length) return set.boundModels;
+            if (set?.boundModel) return [{ model: String(set.boundModel).trim(), providerId: String(set.boundModelProviderId || '').trim() }];
+            return [];
+        };
+        const syncLegacyBoundModelMirror = (set) => {
+            if (!set) return;
+            const list = Array.isArray(set.boundModels) ? set.boundModels : [];
+            set.boundModel = list[0]?.model || '';
+            set.boundModelProviderId = list[0]?.providerId || '';
+        };
+        const presetSetOptions = computed(() => presetSets.value.map(item => {
+            const bound = getPresetSetBoundModels(item);
+            const boundHint = bound.length === 1
+                ? ` · 绑定 ${bound[0].model}`
+                : (bound.length > 1 ? ` · 绑定 ${bound.length} 个模型` : '');
+            return {
+                value: item.id,
+                label: item.builtin ? `${item.name}（内置·只读）` : item.name,
+                description: `${item.prompts.length} 条${boundHint}`
+            };
+        }));
         const activePresetSetName = computed(() => getActivePresetSet()?.name || CHAT_PRESETS.DEFAULT_PRESET_SET_NAME);
-        const activePresetBoundModel = computed(() => String(getActivePresetSet()?.boundModel || ''));
-        const activePresetBoundModelProviderId = computed(() => String(getActivePresetSet()?.boundModelProviderId || ''));
-        const activePresetBoundModelLabel = computed(() => {
-            const model = activePresetBoundModel.value;
-            if (!model) return '未绑定（跟随当前聊天模型）';
-            const provider = activePresetBoundModelProviderId.value
-                ? getApiProviderLabel(activePresetBoundModelProviderId.value)
-                : '';
+        const activePresetBoundModels = computed(() => getPresetSetBoundModels(getActivePresetSet()));
+        const activePresetBoundModel = computed(() => String(activePresetBoundModels.value[0]?.model || ''));
+        const activePresetBoundModelProviderId = computed(() => String(activePresetBoundModels.value[0]?.providerId || ''));
+        const formatBoundModelChip = (entry) => {
+            const model = String(entry?.model || '').trim();
+            if (!model) return '';
+            const provider = entry?.providerId ? getApiProviderLabel(entry.providerId) : '';
             return provider ? `${model} · ${provider}` : model;
-        });
+        };
         const findPresetSetForModel = (model, providerId = '') => {
             const targetModel = String(model || '').trim();
             if (!targetModel) return null;
             const targetPid = String(providerId || '').trim();
-            const exact = presetSets.value.find(set =>
-                String(set?.boundModel || '').trim() === targetModel
-                && targetPid && String(set?.boundModelProviderId || '').trim() === targetPid
-            );
+            const exact = presetSets.value.find(set => getPresetSetBoundModels(set).some(entry =>
+                entry.model === targetModel && targetPid && entry.providerId === targetPid
+            ));
             if (exact) return exact;
-            return presetSets.value.find(set =>
-                String(set?.boundModel || '').trim() === targetModel
-                && (!set.boundModelProviderId || !targetPid || set.boundModelProviderId === targetPid)
-            ) || null;
+            return presetSets.value.find(set => getPresetSetBoundModels(set).some(entry =>
+                entry.model === targetModel && (!entry.providerId || !targetPid || entry.providerId === targetPid)
+            )) || null;
         };
         const applyBoundModelFromPresetSet = (set) => {
-            const boundModel = String(set?.boundModel || '').trim();
-            if (!boundModel) return false;
-            const boundPid = String(set?.boundModelProviderId || '').trim();
-            const matchedSlot = chatModelSlots.value.find(slot =>
-                slot.model === boundModel && (!boundPid || !slot.providerId || slot.providerId === boundPid)
-            );
-            if (matchedSlot) {
-                currentModelMode.value = matchedSlot.mode;
-                settings.model = matchedSlot.model;
-                settings.modelProviderId = matchedSlot.providerId || boundPid;
-            } else {
-                settings.model = boundModel;
-                settings.modelProviderId = boundPid;
+            const boundList = getPresetSetBoundModels(set);
+            if (!boundList.length) return '';
+            // 当前聊天模型已经在绑定列表里，保持当前模型不强切
+            const currentModel = String(settings.model || '').trim();
+            const currentPid = String(settings.modelProviderId || '').trim();
+            if (boundList.some(entry => entry.model === currentModel && (!entry.providerId || !currentPid || entry.providerId === currentPid))) {
+                return '';
             }
-            return true;
+            // 优先切到已配置在聊天槽位里的某个绑定模型
+            for (const entry of boundList) {
+                const matchedSlot = chatModelSlots.value.find(slot =>
+                    slot.model === entry.model && (!entry.providerId || !slot.providerId || slot.providerId === entry.providerId)
+                );
+                if (matchedSlot) {
+                    currentModelMode.value = matchedSlot.mode;
+                    settings.model = matchedSlot.model;
+                    settings.modelProviderId = matchedSlot.providerId || entry.providerId;
+                    return matchedSlot.model;
+                }
+            }
+            const first = boundList[0];
+            settings.model = first.model;
+            settings.modelProviderId = first.providerId || '';
+            return first.model;
+        };
+        const removeActivePresetBoundModel = (index) => {
+            const set = getActivePresetSet();
+            if (!set) return;
+            const list = getPresetSetBoundModels(set).map(item => ({ ...item }));
+            const removed = list.splice(index, 1)[0];
+            set.boundModels = list;
+            syncLegacyBoundModelMirror(set);
+            saveData();
+            if (removed?.model) showToast(`已移除绑定模型 ${removed.model}`, 'info');
         };
         const clearActivePresetBoundModel = () => {
             const set = getActivePresetSet();
-            if (!set || !set.boundModel) return;
-            set.boundModel = '';
-            set.boundModelProviderId = '';
+            if (!set || !getPresetSetBoundModels(set).length) return;
+            set.boundModels = [];
+            syncLegacyBoundModelMirror(set);
             saveData();
-            showToast(`已解除预设「${set.name}」的模型绑定`, 'info');
+            showToast(`已清空预设「${set.name}」的模型绑定`, 'info');
         };
         // 当前预设集带来的采样参数：有值的显示出来，null 的显示「未设置」。
         const activePresetSamplingSummary = computed(() => {
@@ -7937,11 +7970,26 @@ let removedProviderConfigCleared = false;
             if (target === 'presetBoundModel') {
                 const set = getActivePresetSet();
                 if (set) {
-                    set.boundModel = String(modelId || '').trim();
-                    set.boundModelProviderId = String(providerId || '').trim();
-                    applyBoundModelFromPresetSet(set);
-                    saveData();
-                    showToast(`已将预设「${set.name}」绑定至模型 ${set.boundModel}`, 'success');
+                    const m = String(modelId || '').trim();
+                    const pid = String(providerId || '').trim();
+                    const list = getPresetSetBoundModels(set).map(item => ({ ...item }));
+                    const existsIdx = list.findIndex(item => item.model === m && item.providerId === pid);
+                    if (existsIdx >= 0) {
+                        list.splice(existsIdx, 1);
+                        set.boundModels = list;
+                        syncLegacyBoundModelMirror(set);
+                        saveData();
+                        showToast(`已从预设「${set.name}」移除绑定模型 ${m}`, 'info');
+                    } else if (list.length >= 20) {
+                        showToast('单套预设最多绑定 20 个模型', 'warning');
+                    } else {
+                        list.push({ model: m, providerId: pid });
+                        set.boundModels = list;
+                        syncLegacyBoundModelMirror(set);
+                        applyBoundModelFromPresetSet(set);
+                        saveData();
+                        showToast(`已为预设「${set.name}」添加绑定模型 ${m}（共 ${list.length} 个）`, 'success');
+                    }
                 }
                 showModelSelector.value = false;
                 return;
@@ -13463,7 +13511,7 @@ let removedProviderConfigCleared = false;
             const switchedModel = applyBoundModelFromPresetSet(target);
             saveData();
             showToast(switchedModel
-                ? `已切换至预设「${target.name}」并同步模型 ${target.boundModel}`
+                ? `已切换至预设「${target.name}」并同步模型 ${switchedModel}`
                 : `已切换至预设「${target.name}」`, 'success');
         };
 
@@ -14378,7 +14426,7 @@ let removedProviderConfigCleared = false;
             createPreset, editPreset, savePreset, deletePreset,
             // 预设集（多预设）：切换 / 另存为 / 重命名 / 删除 / 导出
             presetSets, activePresetSetId, activePresetSetName, presetSetOptions, isBuiltinPresetSetActive,
-            activePresetBoundModel, activePresetBoundModelProviderId, activePresetBoundModelLabel, clearActivePresetBoundModel,
+            activePresetBoundModels, activePresetBoundModel, activePresetBoundModelProviderId, formatBoundModelChip, removeActivePresetBoundModel, clearActivePresetBoundModel,
             activePresetSamplingSummary, selectPresetSet, savePresetSetAs, renamePresetSet,
             deletePresetSet, exportPresetSet, isBuiltinPresetEntry,
             presetSearchQuery, presetFilterMode, showPresetSamplingEditor, presetSummaryStats, presetHasActiveFilter,
@@ -14471,6 +14519,7 @@ let removedProviderConfigCleared = false;
                     importedAt: Date.now(),
                     prompts: parsed.prompts,
                     params: parsed.params,
+                    boundModels: Array.isArray(parsed.boundModels) ? parsed.boundModels : [],
                     boundModel: parsed.boundModel || '',
                     boundModelProviderId: parsed.boundModelProviderId || ''
                 }, presetSets.value.length);

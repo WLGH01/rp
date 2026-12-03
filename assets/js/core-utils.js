@@ -1381,11 +1381,34 @@ window.RPHubUtils = {
 
     const clonePresetParams = (params) => ({ ...normalizePresetParams(params) });
 
+    const PRESET_BOUND_MODELS_LIMIT = 20;
+    const normalizePresetBoundModels = (list, legacyModel = '', legacyProviderId = '') => {
+        const raw = Array.isArray(list) ? list : [];
+        const seen = new Set();
+        const out = [];
+        const push = (model, providerId = '') => {
+            const m = String(model || '').trim();
+            if (!m) return;
+            const pid = String(providerId || '').trim();
+            const key = `${pid}::${m}`;
+            if (seen.has(key) || out.length >= PRESET_BOUND_MODELS_LIMIT) return;
+            seen.add(key);
+            out.push({ model: m, providerId: pid });
+        };
+        raw.forEach((item) => {
+            if (typeof item === 'string') push(item, '');
+            else if (item && typeof item === 'object') push(item.model || item.id, item.providerId);
+        });
+        if (!out.length && legacyModel) push(legacyModel, legacyProviderId);
+        return out;
+    };
+
     const normalizePresetSet = (set = {}, index = 0) => {
         const source = set && typeof set === 'object' ? set : {};
         const isBuiltin = source.builtin === true || source.id === DEFAULT_PRESET_SET_ID;
         const fallbackName = isBuiltin ? DEFAULT_PRESET_SET_NAME : `预设 ${index + 1}`;
         const name = String(source.name || '').trim() || fallbackName;
+        const boundModels = normalizePresetBoundModels(source.boundModels, source.boundModel, source.boundModelProviderId);
         return {
             id: String(source.id || '').trim() || (isBuiltin ? DEFAULT_PRESET_SET_ID : `set-${index + 1}`),
             name: name.slice(0, PRESET_SET_NAME_MAX),
@@ -1403,8 +1426,9 @@ window.RPHubUtils = {
             source: source.source === 'sillytavern' ? 'sillytavern'
                 : source.source === 'rp-hub' ? 'rp-hub' : '',
             importedAt: Number(source.importedAt) || 0,
-            boundModel: String(source.boundModel || '').trim(),
-            boundModelProviderId: String(source.boundModelProviderId || '').trim()
+            boundModels,
+            boundModel: boundModels[0]?.model || '',
+            boundModelProviderId: boundModels[0]?.providerId || ''
         };
     };
 
@@ -1588,6 +1612,7 @@ window.RPHubUtils = {
                 name: String(data.name || '').trim() || presetNameFromFileName(fileName) || '导入的预设',
                 prompts: normalized.prompts,
                 params: clonePresetParams(normalized.params),
+                boundModels: normalized.boundModels.map(item => ({ ...item })),
                 boundModel: normalized.boundModel,
                 boundModelProviderId: normalized.boundModelProviderId,
                 regexScripts: Array.isArray(data.regexScripts) ? data.regexScripts.filter(s => s && typeof s === 'object') : [],
@@ -1626,6 +1651,7 @@ window.RPHubUtils = {
             version: 1,
             name: normalized.name,
             params: { ...normalized.params },
+            ...(normalized.boundModels.length ? { boundModels: normalized.boundModels.map(item => ({ ...item })) } : {}),
             ...(normalized.boundModel ? { boundModel: normalized.boundModel } : {}),
             ...(normalized.boundModelProviderId ? { boundModelProviderId: normalized.boundModelProviderId } : {}),
             prompts: normalized.prompts.map(entry => ({ ...entry }))
