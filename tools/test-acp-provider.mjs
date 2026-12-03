@@ -731,6 +731,7 @@ await checkAsync('index.html / app.js / docker 配置接线完整', async () => 
     const appJs = await fs.readFile(path.join(ROOT, 'assets/js/app.js'), 'utf8');
     const nginxConf = await fs.readFile(path.join(ROOT, 'docker/default.conf'), 'utf8');
     const dockerfile = await fs.readFile(path.join(ROOT, 'docker/Dockerfile'), 'utf8');
+    const entrypoint = await fs.readFile(path.join(ROOT, 'docker/entrypoint.sh'), 'utf8');
 
     assert.ok(indexHtml.includes('assets/js/acp-provider.js'), 'index.html 必须注册 acp-provider.js');
     assert.ok(indexHtml.includes('v-if="isAcpApiProvider"'), 'index.html 必须渲染独立 ACP 设置面板');
@@ -740,6 +741,8 @@ await checkAsync('index.html / app.js / docker 配置接线完整', async () => 
     assert.ok(appJs.includes('isAcpApiProvider, acpState, refreshAcpStatus, startAcpLogin, logoutAcp, resetCurrentAcpSession'), 'app.js return 白名单必须暴露 ACP 状态与方法');
     assert.ok(nginxConf.includes('location /api/v1/acp/') && nginxConf.includes('proxy_buffering off;'), 'nginx 必须为 ACP SSE 关闭缓冲');
     assert.ok(dockerfile.includes('sync-server/acp-runtime.js') && dockerfile.includes('sync-server/acp-message-adapter.js'), 'Dockerfile 必须打包 ACP 桥接模块');
+    assert.ok(dockerfile.includes('https://antigravity.google/cli/install.sh') && dockerfile.includes('ACP_BINARY=/usr/local/bin/agy'), 'Dockerfile 必须通过官方安装脚本内置 agy');
+    assert.ok(entrypoint.includes('acp-home/.gemini') && entrypoint.includes('ln -s'), 'entrypoint.sh 必须将 /root/.gemini 持久化到 DATA_DIR');
 });
 
 await fs.rm(tmpRoot, { recursive: true, force: true });

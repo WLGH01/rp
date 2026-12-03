@@ -82,13 +82,22 @@ $env:SYNC_PORT="8791"; node tools/serve.mjs 8788
 
 随后浏览器打开 `http://127.0.0.1:8788/`。
 
-### 2.3 Docker 部署说明
+### 2.3 Docker 与 Unraid 部署说明
 
-- `docker/default.conf` 已为 `/api/v1/acp/` 单独配置了 `proxy_buffering off` 与长连接超时（600s），保证流式输出不被 nginx 攒包。
-- 若需在容器内直接调用 `agy`：
-  1. 将宿主机可用的 Linux 版 `agy` 二进制挂载进容器（或自建镜像安装）并通过 `ACP_BINARY` 指定路径；
-  2. 将宿主机已完成官方登录的 `~/.gemini` 配置目录按需挂载至容器运行用户的对应目录；
-  3. **或在宿主机直接运行 `sync-server` / 本机部署**：桌面用户推荐直接在宿主机运行 RPHub，以便无缝使用系统浏览器完成官方 Google OAuth 登录与系统钥匙串托管。
+- `docker/Dockerfile` 在构建镜像时已通过 Google 官方脚本（`https://antigravity.google/cli/install.sh`）内置官方 `agy`（自动选择对应 `linux_amd64_musl` / `linux_arm64_musl` 版本并校验 SHA-512），同时在 `docker/entrypoint.sh` 中自动将 `/root/.gemini` 软链持久化到 `/data/acp-home/.gemini`，因此 **Unraid 更新镜像重建容器后无需重新安装或重新登录**。
+- **Unraid 首次使用步骤**：
+  1. 在 Unraid Docker 页面点击 **Update** 拉取最新 `ghcr.io/wlgh01/rp:latest` 镜像；
+  2. 如果你挂载了自定义宿主机 `/mnt/user/appdata/rp-hub/nginx/default.conf`，请将本仓库 `docker/default.conf` 中的 `location /api/v1/acp/` 段（带 `proxy_buffering off;`）复制到宿主机 `default.conf` 的 `location /api/` 之前，然后重启容器；
+  3. 在 Unraid Web UI 打开 `RP-Hub` 容器的 **Console**（或在 Unraid SSH 执行 `docker exec -it RP-Hub sh`），运行官方登录命令：
+     ```bash
+     agy acp --login
+     ```
+  4. 复制终端打印的 Google 官方授权链接（`https://accounts.google.com/...`），在电脑浏览器中打开并完成 Google 账号登录；
+  5. 授权完成后浏览器跳转到 `http://127.0.0.1:<端口>/?state=...&code=...`（电脑上提示无法连接属正常现象），复制地址栏完整 URL，回到容器 Console 执行：
+     ```bash
+     curl "<粘贴完整回调 URL>"
+     ```
+  6. 回到 RPHub 网页 → **设置 → API 连接与服务 → 选择 `Google Antigravity ACP`** → 点击 **刷新状态** 与 **刷新可用模型列表** 即可使用。
 
 ---
 

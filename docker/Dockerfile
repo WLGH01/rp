@@ -12,9 +12,14 @@
 
 FROM nginx:alpine
 
-# 同步服务只用 Node 内置模块，因此不需要 npm 依赖，装运行时即可。
-RUN apk add --no-cache nodejs \
-    && mkdir -p /data /app
+# 同步服务只用 Node 内置模块（零 npm 依赖）；同时通过 Google 官方安装脚本内置
+# Antigravity CLI（agy，官方自动匹配 linux_amd64_musl / linux_arm64_musl 并校验 SHA-512），
+# 让 Unraid / Docker 容器开箱即可使用原生 Google Antigravity ACP Provider。
+RUN apk add --no-cache nodejs bash curl ca-certificates tar libstdc++ libgcc \
+    && mkdir -p /data /app /usr/local/bin \
+    && curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin \
+    && rm -rf /root/.cache/antigravity \
+    && /usr/local/bin/agy --help >/dev/null
 
 # 站点文件与 nginx 配置烘焙进镜像（bind mount 可覆盖它们）。
 COPY index.html /usr/share/nginx/html/index.html
@@ -32,9 +37,13 @@ COPY sync-server/stream-store.js /app/stream-store.js
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-# 同步服务只监听容器内的 127.0.0.1，端口不对外发布。
+# 同步服务只监听容器内的 127.0.0.1，端口不对外发布；
+# ACP 官方 CLI 路径与配置目录指向 /data/acp-home，保证容器重建/更新后登录态不丢失。
 ENV SYNC_PORT=3000 \
     DATA_DIR=/data \
+    ACP_BINARY=/usr/local/bin/agy \
+    XDG_CONFIG_HOME=/data/acp-home/.config \
+    XDG_DATA_HOME=/data/acp-home/.local/share \
     NODE_ENV=production
 
 VOLUME ["/data"]
