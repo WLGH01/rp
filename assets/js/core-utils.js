@@ -1271,8 +1271,104 @@ window.RPHubUtils = {
         };
     };
 
-    // 识别酒馆预设里的纯分隔标题条目（如 "----🦊其他要求————"、"=== 分组 ==="），
-    // 提取干净的分组标题挂载到后续条目上，既不往模型发空消息，又保留了原预设的清晰分组层级。
+    // 当酒馆预设没有使用空分隔条（如 Eclipse 系列用 "📜 规则 · 通用输出设定" 这种 "前缀 · 标题" 格式）时，
+    // 自动提取 " · " 之前的部分作为分组名，保持同样清晰的折叠层级。
+    const extractPrefixGroupTitle = (name) => {
+        const raw = String(name || '').trim();
+        const sepIdx = raw.indexOf(' · ');
+        if (sepIdx <= 0 || sepIdx > 24) return '';
+        return raw.slice(0, sepIdx).trim();
+    };
+
+    /**
+     * 轻量 SillyTavern 宏求值器：按条目顺序解析 {{// 注释}}、{{setvar::k::v}}、{{addvar::k::v}}、
+     * {{getvar::k}}、{{random::a::b}}、{{roll:NdM}}、{{lastUserMessage}}、{{trim}} 等常见酒馆宏。
+     * 不含 `{{` 的普通预设走 O(1) 快速路径原样返回，零性能与兼容性影响。
+     */
+    const evaluateSillyTavernMacros = (entries = [], context = {}) => {
+        const list = Array.isArray(entries) ? entries : [];
+        if (!list.some(item => String(item?.content || '').includes('{{'))) {
+            return list;
+        }
+        const vars = Object.create(null);
+        const lastUserMessage = String(context.lastUserMessage || '');
+        const lastGenType = String(context.lastGenerationType || 'normal');
+
+        const resolveText = (input) => {
+            let text = String(input || '');
+            if (!text.includes('{{')) return text;
+
+            // 1. 移除注释宏 {{// ...}} 与 {{comment:...}}
+            text = text.replace(/\{\{\/\/[\s\S]*?\}\}/g, '');
+            text = text.replace(/\{\{comment:[\s\S]*?\}\}/gi, '');
+
+            // 2. 迭代解析变量与动态宏（支持 2 层嵌套，如 {{setvar::a::{{getvar::b}}}}）
+            for (let pass = 0; pass < 3 && text.includes('{{'); pass += 1) {
+                let changed = false;
+                const next = text.replace(/\{\{([^{}]+)\}\}/g, (full, inner) => {
+                    const raw = String(inner || '').trim();
+                    const lower = raw.toLowerCase();
+
+                    if (lower === 'trim') { changed = true; return '\u0000TRIM\u0000'; }
+                    if (lower === 'lastusermessage') { changed = true; return lastUserMessage; }
+                    if (lower === 'lastgenerationtype') { changed = true; return lastGenType; }
+
+                    const setMatch = raw.match(/^(?:setvar|setglobalvar)::([^:]+)::([\s\S]*)$/i);
+                    if (setMatch) {
+                        vars[setMatch[1].trim()] = setMatch[2];
+                        changed = true;
+                        return '';
+                    }
+                    const addMatch = raw.match(/^(?:addvar|addglobalvar)::([^:]+)::([\s\S]*)$/i);
+                    if (addMatch) {
+                        const key = addMatch[1].trim();
+                        const prev = vars[key] ?? '';
+                        const val = addMatch[2];
+                        if (prev !== '' && Number.isFinite(Number(prev)) && val.trim() !== '' && Number.isFinite(Number(val))) {
+                            vars[key] = String(Number(prev) + Number(val));
+                        } else {
+                            vars[key] = String(prev) + val;
+                        }
+                        changed = true;
+                        return '';
+                    }
+                    const getMatch = raw.match(/^(?:getvar|getglobalvar)::([^:]+)$/i);
+                    if (getMatch) {
+                        changed = true;
+                        return String(vars[getMatch[1].trim()] ?? '');
+                    }
+                    const randMatch = raw.match(/^random::([\s\S]+)$/i);
+                    if (randMatch) {
+                        const choices = randMatch[1].split('::');
+                        changed = true;
+                        return choices[Math.floor(Math.random() * choices.length)] || '';
+                    }
+                    const rollMatch = raw.match(/^roll[:\s]+(?:(\d*)d)?(\d+)$/i);
+                    if (rollMatch) {
+                        const count = Math.min(20, Math.max(1, Number(rollMatch[1]) || 1));
+                        const sides = Math.max(2, Number(rollMatch[2]) || 6);
+                        let sum = 0;
+                        for (let i = 0; i < count; i += 1) sum += 1 + Math.floor(Math.random() * sides);
+                        changed = true;
+                        return String(sum);
+                    }
+                    return full;
+                });
+                text = next;
+                if (!changed) break;
+            }
+
+            if (text.includes('\u0000TRIM\u0000')) {
+                text = text.replace(/[ \t\r\n]*\u0000TRIM\u0000[ \t\r\n]*/g, '');
+            }
+            return text.replace(/\n{3,}/g, '\n\n').trim();
+        };
+
+        return list.map(item => ({
+            ...item,
+            content: resolveText(item?.content)
+        })).filter(item => String(item.content || '').trim());
+    };
     const extractSillyTavernDividerTitle = (name) => {
         const raw = String(name || '').trim();
         if (!raw) return '';
@@ -1555,12 +1651,14 @@ window.RPHubUtils = {
                 skippedEmpty += 1;
                 return;
             }
+            const entryName = String(prompt.name || '').trim() || '未命名条目';
+            const resolvedGroup = currentGroup || extractPrefixGroupTitle(entryName);
             prompts.push(normalizePresetEntry({
-                name: String(prompt.name || '').trim() || '未命名条目',
+                name: entryName,
                 content,
                 enabled: orderEnabled === undefined ? prompt.enabled !== false : orderEnabled !== false,
                 role: prompt.role,
-                ...(currentGroup ? { group: currentGroup } : {})
+                ...(resolvedGroup ? { group: resolvedGroup } : {})
             }));
         });
 
@@ -1666,6 +1764,7 @@ window.RPHubUtils = {
         PRESET_PARAM_KEYS,
         MAX_TOKENS_UNLIMITED_THRESHOLD,
         clonePresetParams,
+        evaluateSillyTavernMacros,
         isRpHubPresetSet,
         isSillyTavernPreset,
         mapSillyTavernParams,

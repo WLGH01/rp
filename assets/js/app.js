@@ -2271,7 +2271,7 @@ let removedProviderConfigCleared = false;
         const presetFilterMode = ref('all');
         const showPresetSamplingEditor = ref(false);
         const collapsedPresetGroups = reactive({});
-        const PRESET_EXCLUSIVE_RE = /[（(]\s*选一\s*[）)]/;
+        const PRESET_EXCLUSIVE_RE = /[（(]\s*(?:[二三四五六七八九十\d]*选一)\s*[）)]/;
         const isPresetExclusiveOption = (preset) => PRESET_EXCLUSIVE_RE.test(String(preset?.name || ''));
         const isHiddenPersonPreset = (preset) => preset?.name === '第二人称' || preset?.name === '第三人称';
         const estimateTextTokens = (text) => {
@@ -9123,10 +9123,13 @@ let removedProviderConfigCleared = false;
                 triggerMap: triggeredEntries
             } = resolveWorldInfoEntries(worldInfo.value, postprocessedChatHistory, worldInfoSettings);
 
-            // Construct Prompt Parts
-            const enabledPresets = presets.value
+            // Construct Prompt Parts（若导入的酒馆预设含 {{setvar}}/{{getvar}}/{{// 注释}} 等宏，先按顺序求值再装配）
+            const rawEnabledPresets = presets.value
                 .map(normalizePreset)
                 .filter(p => isPresetEnabled(p) && p.content.trim());
+            const enabledPresets = CHAT_PRESETS.evaluateSillyTavernMacros(rawEnabledPresets, {
+                lastUserMessage: String(latestUserMessage?.content || '')
+            });
             const writingStylePresets = enabledPresets.filter(p => p.name === BUILTIN_PRESETS.writingStyle.name);
             const cotPresets = enabledPresets.filter(p => p.name === 'COT');
             const systemPresets = enabledPresets.filter(p => p.name !== 'COT'
