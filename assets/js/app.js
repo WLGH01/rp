@@ -805,8 +805,6 @@ const app = createApp({
             presetSets: [],
             // 当前生效的预设集 id。
             activePresetSetId: CHAT_PRESETS.DEFAULT_PRESET_SET_ID,
-            // 已自动注入过内置的 Gemini 4 专属预设（避免用户主动删除后被复活）。
-            seededGemini4Preset: false,
             // 采样参数（temperature / top_p / 惩罚项 / max_tokens）由当前预设集载入到下面这几个
             // settings 字段里 —— 请求组装读的就是它们，因此不另开一份镜像，免得两处对不上。
             // 未导入酒馆预设时 topP 等为 null（不下发，请求体与改造前逐字段一致）。
@@ -2272,7 +2270,9 @@ let removedProviderConfigCleared = false;
         const showPresetSamplingEditor = ref(false);
         const collapsedPresetGroups = reactive({});
         const PRESET_EXCLUSIVE_RE = /[（(]\s*(?:[二三四五六七八九十\d]*选一)\s*[）)]/;
-        const isPresetExclusiveOption = (preset) => PRESET_EXCLUSIVE_RE.test(String(preset?.name || ''));
+        const PRESET_EXCLUSIVE_GROUP_RE = /[（(]\s*(?:单选|只开一个|只选一个|只可选一|[二三四五六七八九十\d]*选一)\s*[）)]/;
+        const isPresetExclusiveOption = (preset) => PRESET_EXCLUSIVE_RE.test(String(preset?.name || ''))
+            || PRESET_EXCLUSIVE_GROUP_RE.test(String(preset?.group || ''));
         const isHiddenPersonPreset = (preset) => preset?.name === '第二人称' || preset?.name === '第三人称';
         const estimateTextTokens = (text) => {
             const raw = String(text || '');
@@ -2836,9 +2836,11 @@ let removedProviderConfigCleared = false;
             const target = resolveProviderRequestTarget(rest.model, providerId);
             if (target.kind === 'acp') {
                 const isMainChat = type === 'chat' || type === 'tool_continuation';
+                // 辅助任务（记忆补录/二次压缩/生图 Tag 规范化等）可能并发发起，
+                // 必须使用独立的临时 conversationKey，避免共享固定 key 触发 ACP 409 冲突。
                 const conversationKey = rest.conversationKey || (isMainChat
                     ? getCurrentAcpConversationKey()
-                    : `aux::${type || 'generic'}`);
+                    : `aux::${type || 'generic'}::${generateUUID()}`);
                 return acpProvider.requestChatCompletion({
                     endpoint: target.url,
                     bridgeToken: target.bridgeToken || '',
@@ -9794,9 +9796,16 @@ let removedProviderConfigCleared = false;
             const sources = indexes.length
                 ? indexes.map(index => chatHistory.value[index]).filter(source => source?.role === message.role)
                 : [message];
-            return sources.map(source => appendMessageImageDescriptions(source,
-                stripMemoryCitations(stripNextResponsePrompt(stripUiTemplateContextInjection(parseCot(source.content || '').main)))
-            )).filter(Boolean).join('\n\n');
+            return sources.map(source => {
+                const rawContent = String(source.content || '');
+                const parsed = parseCot(rawContent);
+                const mainText = parsed.main || (parsed.closingTags
+                    ? rawContent.replace(/<\s*(?:thinking|think|thought|antthinking|cot)\s*>/gi, '').trim()
+                    : '');
+                return appendMessageImageDescriptions(source,
+                    stripMemoryCitations(stripNextResponsePrompt(stripUiTemplateContextInjection(mainText)))
+                );
+            }).filter(Boolean).join('\n\n');
         };
 
         const getClassicTurnSourceIds = (turnInfo, role) => {
@@ -10199,7 +10208,7 @@ let removedProviderConfigCleared = false;
         const requestMemoryEmbeddings = async (inputs, signal, model = getMemoryEmbeddingModel()) => {
             const target = getMemoryEmbeddingTarget();
             if (target.kind === 'acp') throw new Error('Google Antigravity ACP 暂不提供独立向量模型，请为记忆向量选择支持 Embeddings 的 API 提供商');
-            if (!target.url || !target.apiKey) throw new Error('请先配置 API 地址和 Key');
+            if (!isProviderTargetReady(target)) throw new Error('请先配置 API 地址和 Key');
             if (!model) throw new Error('请先选择向量模型');
 
             const normalizedInputs = inputs.map(input => String(input || '').trim());
@@ -10207,10 +10216,19 @@ let removedProviderConfigCleared = false;
 
             const requestStartedAt = Date.now();
             const apiUrl = target.url;
-            const apiKey = target.apiKey;
+            const useProxy = shouldUseServerLlmProxy(target);
+            const apiKey = useProxy ? '' : target.apiKey;
+            const payload = { model, input: normalizedInputs.length === 1 ? normalizedInputs[0] : normalizedInputs };
             const data = await requestJson({
-                url: buildApiEndpoint(apiUrl, 'embeddings'), apiKey, signal,
-                body: { model, input: normalizedInputs.length === 1 ? normalizedInputs[0] : normalizedInputs }
+                url: useProxy
+                    ? `${serverClient.apiBase}/v1/proxy/embeddings`
+                    : buildApiEndpoint(apiUrl, 'embeddings'),
+                apiKey,
+                ...(useProxy ? { useServerProxy: true } : {}),
+                signal,
+                body: useProxy
+                    ? { apiUrl, providerId: target.providerId || '', apiKey: '', payload }
+                    : payload
             });
             recordApiUsage(getApiUsagePayload(data), {
                 type: 'embedding', model, apiUrl, apiKey, isStream: false,
@@ -10754,7 +10772,7 @@ let removedProviderConfigCleared = false;
         // （sync-server 的 /v1/tag-lookup，nginx 下即 /api/v1/tag-lookup）。
         // 代理还会补上 MCP 的 initialize 握手，并在 Danbooru 被 Cloudflare 拦时改查 safebooru。
         const getTagLookupProxyUrl = () => {
-            const base = String(window.RPHubSync?.apiUrl || '').trim().replace(/\/+$/, '');
+            const base = String(window.RPHubSync?.apiUrl || serverClient?.apiBase || '').trim().replace(/\/+$/, '');
             return base ? `${base}/v1/tag-lookup` : '';
         };
 
@@ -10763,6 +10781,7 @@ let removedProviderConfigCleared = false;
             if (!proxyUrl) return null;
             const response = await fetch(proxyUrl, {
                 method: 'POST',
+                credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ mcpUrl, mcpTool, query, limit }),
                 signal
@@ -10858,7 +10877,7 @@ let removedProviderConfigCleared = false;
         const IMAGE_TAG_NORMALIZE_CACHE_MAX = 300;
 
         // 返回「真正发给出图后端」的 tag：
-        //   未开启 aux 模式 / 没选模型 / 非 NAI 链路 / 调用失败 → 原样返回，绝不挡住出图。
+        //   未开启 aux 模式 / 没选模型 / 调用失败 → 原样返回，绝不挡住出图。
         // 注意：缓存 key 仍用 AI 自己写的 tag（见 cacheCompletedImageJob），历史图不受影响。
         const resolveBackendImageTag = async (rawTag, { signal } = {}) => {
             const tag = String(rawTag || '').trim();
@@ -10868,15 +10887,21 @@ let removedProviderConfigCleared = false;
             if (!model) return tag;
             const promptModel = isNaiOfficialProvider.value
                 ? String(settings.naiOfficialModel || '')
-                : String(settings.imageModel || '');
-            // 非 NAI 链路（SD / ComfyUI）没有 NAI 词典可抄，别浪费一次请求。
+                : (isSdProvider.value || isComfyProvider.value)
+                    ? String(settings.sdUiPreset || settings.sdModel || '')
+                    : String(settings.imageModel || '');
             const systemPrompt = BUILTIN_PROMPTS.buildImageTagNormalizePrompt({
                 model: promptModel,
                 provider: settings.imageProvider
             });
             if (!systemPrompt) return tag;
+            const target = resolveProviderRequestTarget(model, tool.modelProviderId);
+            if (!isProviderTargetReady(target)) {
+                console.warn('生图 tag 规范化跳过：所选模型的 API 地址或密钥未就绪');
+                return tag;
+            }
             // Tag 工具的「另配模型」也可以来自任意地址：地址随模型一起记在工具上。
-            const cacheKey = `${tool.modelProviderId || ''}\u0000${model}\u0000${normalizeImageTagKey(tag)}`;
+            const cacheKey = `${settings.imageProvider || ''}\u0000${promptModel}\u0000${tool.modelProviderId || ''}\u0000${model}\u0000${normalizeImageTagKey(tag)}`;
             if (imageTagNormalizeCache.has(cacheKey)) return imageTagNormalizeCache.get(cacheKey);
             try {
                 const lookups = await lookupCandidateTags(tag, tool, signal);
@@ -10898,16 +10923,20 @@ let removedProviderConfigCleared = false;
                     .split('\n')
                     .map(line => line.trim())
                     .filter(Boolean)[0] || '';
-                // 只接受一行纯文本；明显没干活（过短/带标签）就按原样出图，不冒险。
-                const usable = firstLine
-                    && !/[<>{}]/.test(firstLine)
+                // 只接受一行纯文本；拒绝 JSON 对象/数组或 XML/HTML 包装标签，但允许 NAI `{tag}` 与 SD `<lora:...>` 语法。
+                const looksLikeMarkupOrJson = /^\s*[{[]/.test(firstLine)
+                    || /<\/?(?:tag_normalizer|prompt|output|result|response|div|p|span|code|pre|html|body)\b[^>]*>/i.test(firstLine);
+                const usable = Boolean(firstLine)
+                    && !looksLikeMarkupOrJson
                     && firstLine.length >= Math.min(24, Math.ceil(tag.length / 2));
                 const finalTag = usable ? firstLine : tag;
-                if (imageTagNormalizeCache.size >= IMAGE_TAG_NORMALIZE_CACHE_MAX) {
-                    // 简单的先进先出淘汰：缓存只是为了省重复请求，不需要精细策略。
-                    imageTagNormalizeCache.delete(imageTagNormalizeCache.keys().next().value);
+                if (usable) {
+                    if (imageTagNormalizeCache.size >= IMAGE_TAG_NORMALIZE_CACHE_MAX) {
+                        // 简单的先进先出淘汰：缓存只是为了省重复请求，不需要精细策略。
+                        imageTagNormalizeCache.delete(imageTagNormalizeCache.keys().next().value);
+                    }
+                    imageTagNormalizeCache.set(cacheKey, finalTag);
                 }
-                imageTagNormalizeCache.set(cacheKey, finalTag);
                 if (finalTag !== tag) console.info('[生图 Tag 规范化]', { 原: tag, 新: finalTag });
                 return finalTag;
             } catch (error) {
@@ -13673,23 +13702,14 @@ let removedProviderConfigCleared = false;
             // --- Enforce Defaults ---
 
             // 0. 预设集：先归一出「默认预设」与用户/导入的预设集，再决定当前生效的是哪一套。
-            const normalizedPresetSets = CHAT_PRESETS.normalizePresetSets(settings.presetSets);
+            // 清理历史上曾自动注入的旧内置「Gemini 4 专属预设」。
+            const normalizedPresetSets = CHAT_PRESETS.normalizePresetSets(settings.presetSets)
+                .filter(item => !(item.id === 'gemini-4-preset' && item.source === 'rp-hub'));
             const builtinSet = normalizedPresetSets[0];
             // 默认预设的采样参数固定为本站基线：温度 1.0，其余不下发。
             // （历史上「每次启动强制 temperature = 1.0」的行为就落在这里。）
             builtinSet.params = CHAT_PRESETS.normalizePresetParams({ temperature: DEFAULT_PRESET_TEMPERATURE });
-            // 首次升级自动补充「Gemini 4 专属预设」（用户可自由编辑/删除，删后不再复活）。
-            const gemini4Template = window.RPHubBuiltinPresets?.gemini4PresetSet;
-            if (gemini4Template && !settings.seededGemini4Preset
-                && !normalizedPresetSets.some(item => item.id === gemini4Template.id)
-                && normalizedPresetSets.length < CHAT_PRESETS.PRESET_SET_LIMIT) {
-                normalizedPresetSets.splice(1, 0, CHAT_PRESETS.normalizePresetSet({
-                    ...gemini4Template,
-                    prompts: gemini4Template.prompts.map(p => ({ ...p })),
-                    params: { ...gemini4Template.params }
-                }, 1));
-                settings.seededGemini4Preset = true;
-            }
+            delete settings.seededGemini4Preset;
             presetSets.value = normalizedPresetSets;
             // 关键：让 settings.presetSets 与 presetSets.value 指向同一个数组。
             // settings 才是落盘/同步的真相（深 watcher + 防抖），若两者各持一份副本，
@@ -14528,7 +14548,7 @@ let removedProviderConfigCleared = false;
                 }, presetSets.value.length);
                 if (!addPresetSet(set)) return;
                 applyPresetSetToLive(set);
-                // 酒馆预设常自带正则脚本（思维链隐藏、状态栏处理等），一并导成当前角色的正则。
+                // 酒馆预设常自带正则脚本（思维链隐藏、状态栏处理等），一并导成当前角色或全局正则并去重落盘。
                 let regexCount = 0;
                 if (parsed.regexScripts?.length) {
                     const fallbackScope = currentCharacter.value ? 'character' : 'global';
@@ -14536,8 +14556,27 @@ let removedProviderConfigCleared = false;
                         { ...script, scope: script.scope || fallbackScope },
                         { fallbackScope, systemNames: systemRegexNames }
                     ));
-                    regexScripts.value = [...regexScripts.value, ...normalized];
-                    regexCount = normalized.length;
+                    const existingKeys = new Set(regexScripts.value.map(item => (
+                        `${String(item?.name || '').trim()}::${String(item?.regex || '').trim()}`
+                    )));
+                    const freshScripts = normalized.filter((item) => {
+                        const key = `${String(item?.name || '').trim()}::${String(item?.regex || '').trim()}`;
+                        if (existingKeys.has(key)) return false;
+                        existingKeys.add(key);
+                        return true;
+                    });
+                    if (freshScripts.length) {
+                        regexScripts.value = [...regexScripts.value, ...freshScripts];
+                        if (fallbackScope === 'global') {
+                            globalRegexScripts.value = [
+                                ...globalRegexScripts.value,
+                                ...freshScripts.filter(item => item.scope === 'global')
+                            ];
+                        } else if (typeof syncRegexToCurrentCharacter === 'function') {
+                            syncRegexToCurrentCharacter();
+                        }
+                    }
+                    regexCount = freshScripts.length;
                 }
                 saveData();
                 const stats = parsed.stats || {};

@@ -1275,16 +1275,22 @@ export class AcpRuntimeBridge {
                     throw abortErr;
                 }
 
-                // 正常完成：推进前缀指纹，供下一轮无缝续聊
-                const nextPrefix = computeNextConfirmedPrefix({
-                    dialogueEntries: currentPlan.dialogueEntries,
-                    assistantText: fullText,
-                    assistantName
-                });
-                sessionEntry.confirmedPrefixCount = nextPrefix.confirmedPrefixCount;
-                sessionEntry.confirmedPrefixHash = nextPrefix.confirmedPrefixHash;
-                sessionEntry.updatedAt = Date.now();
-                sessionEntry.busy = false;
+                // 一次性辅助任务（aux::*）不缓存会话，完成后立即回收避免 sessions Map 无限增长。
+                if (key.startsWith('aux::')) {
+                    this.sessions.delete(key);
+                    await this._closeSessionQuietly(sessionId);
+                } else {
+                    // 正常完成：推进前缀指纹，供下一轮无缝续聊
+                    const nextPrefix = computeNextConfirmedPrefix({
+                        dialogueEntries: currentPlan.dialogueEntries,
+                        assistantText: fullText,
+                        assistantName
+                    });
+                    sessionEntry.confirmedPrefixCount = nextPrefix.confirmedPrefixCount;
+                    sessionEntry.confirmedPrefixHash = nextPrefix.confirmedPrefixHash;
+                    sessionEntry.updatedAt = Date.now();
+                    sessionEntry.busy = false;
+                }
 
                 return {
                     turnId,
