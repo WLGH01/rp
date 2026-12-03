@@ -21,6 +21,15 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      cleanup_only:
+        description: '仅清理旧镜像（不重新构建）'
+        type: boolean
+        default: false
+      keep_versions:
+        description: '保留最近多少个带标签版本'
+        type: string
+        default: '12'
 
 concurrency:
   group: docker-${{ github.ref }}
@@ -32,6 +41,7 @@ env:
 
 jobs:
   build-and-push:
+    if: ${{ inputs.cleanup_only != true }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -92,6 +102,168 @@ jobs:
             -f visibility=public \
             && echo "已设为 public。" \
             || echo "自动改可见性失败（GITHUB_TOKEN 通常没有该权限）。请在包设置里手动改为 Public。"
+
+  cleanup-old-images:
+    needs: build-and-push
+    if: ${{ always() && (needs.build-and-push.result == 'success' || needs.build-and-push.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - name: 清理旧的 GHCR 镜像版本（保留最近 12 个带标签版本及其多架构子镜像）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
+          KEEP_VERSIONS: ${{ inputs.keep_versions || '12' }}
+        run: |
+          node - <<'NODE'
+          const token = process.env.GH_TOKEN;
+          const repo = String(process.env.GITHUB_REPOSITORY || '').toLowerCase();
+          const owner = String(process.env.GITHUB_REPOSITORY_OWNER || '');
+          const pkg = repo.split('/')[1] || 'rp';
+          const keepCount = Math.max(1, parseInt(process.env.KEEP_VERSIONS || '12', 10) || 12);
+
+          const ghHeaders = {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+            'User-Agent': 'rp-hub-ghcr-cleanup',
+          };
+
+          async function ghJson(url, opts = {}) {
+            const res = await fetch(url, { ...opts, headers: { ...ghHeaders, ...(opts.headers || {}) } });
+            if (res.status === 204) return null;
+            const text = await res.text();
+            if (!res.ok) throw new Error(`GitHub API ${opts.method || 'GET'} ${url} -> ${res.status}: ${text}`);
+            return text ? JSON.parse(text) : null;
+          }
+
+          async function listAllVersions() {
+            const bases = [
+              `https://api.github.com/user/packages/container/${encodeURIComponent(pkg)}/versions`,
+              `https://api.github.com/orgs/${encodeURIComponent(owner)}/packages/container/${encodeURIComponent(pkg)}/versions`,
+            ];
+            let apiBase = null;
+            const all = [];
+            for (const base of bases) {
+              try {
+                const first = await ghJson(`${base}?per_page=100&page=1`);
+                apiBase = base;
+                all.push(...(Array.isArray(first) ? first : []));
+                break;
+              } catch (e) {
+                console.log(`尝试 ${base} 失败：${e.message}`);
+              }
+            }
+            if (!apiBase) throw new Error('无法访问 GHCR 包版本列表，请确认 workflow 具有 packages: write 权限');
+            for (let page = 2; all.length === (page - 1) * 100; page++) {
+              const batch = await ghJson(`${apiBase}?per_page=100&page=${page}`);
+              if (!Array.isArray(batch) || batch.length === 0) break;
+              all.push(...batch);
+            }
+            return { apiBase, versions: all };
+          }
+
+          async function getGhcrToken() {
+            const basic = Buffer.from(`${owner}:${token}`).toString('base64');
+            const res = await fetch(`https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull`, {
+              headers: { Authorization: `Basic ${basic}` },
+            });
+            if (!res.ok) throw new Error(`GHCR token 申请失败: ${res.status}`);
+            const data = await res.json();
+            return data.token;
+          }
+
+          async function getReferencedChildDigests(ghcrToken, digest) {
+            const res = await fetch(`https://ghcr.io/v2/${repo}/manifests/${digest}`, {
+              headers: {
+                Authorization: `Bearer ${ghcrToken}`,
+                Accept: [
+                  'application/vnd.oci.image.index.v1+json',
+                  'application/vnd.docker.distribution.manifest.list.v2+json',
+                  'application/vnd.oci.image.manifest.v1+json',
+                  'application/vnd.docker.distribution.manifest.v2+json',
+                ].join(', '),
+              },
+            });
+            if (!res.ok) throw new Error(`读取 manifest ${digest} 失败: ${res.status}`);
+            const body = await res.json();
+            return Array.isArray(body.manifests)
+              ? body.manifests.map(m => m && m.digest).filter(Boolean)
+              : [];
+          }
+
+          async function main() {
+            const { apiBase, versions } = await listAllVersions();
+            versions.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+            const tagged = versions.filter(v => (v.metadata?.container?.tags || []).length > 0);
+            const untagged = versions.filter(v => (v.metadata?.container?.tags || []).length === 0);
+            console.log(`当前共 ${versions.length} 个版本（tagged: ${tagged.length}, untagged: ${untagged.length}），保留上限: ${keepCount}`);
+
+            // 永远保护 latest / main，加上其余最新的 tagged 凑满 keepCount 个
+            const keepTagged = new Set();
+            for (const v of tagged) {
+              const tags = v.metadata?.container?.tags || [];
+              if (tags.includes('latest') || tags.includes('main')) keepTagged.add(v.id);
+            }
+            for (const v of tagged) {
+              if (keepTagged.size >= keepCount) break;
+              keepTagged.add(v.id);
+            }
+
+            const taggedToKeep = tagged.filter(v => keepTagged.has(v.id));
+            const taggedToDelete = tagged.filter(v => !keepTagged.has(v.id));
+
+            let deletedTagged = 0;
+            for (const v of taggedToDelete) {
+              const tags = (v.metadata?.container?.tags || []).join(', ');
+              try {
+                await ghJson(`${apiBase}/${v.id}`, { method: 'DELETE' });
+                deletedTagged++;
+                console.log(`已删除旧 tagged 版本 id=${v.id} (${tags})`);
+              } catch (e) {
+                console.warn(`删除 tagged 版本 id=${v.id} 失败: ${e.message}`);
+              }
+            }
+
+            // 收集所有保留下来的 tagged 镜像所引用的多架构子镜像 digest（避免误删 latest 依赖的 amd64/arm64 层）
+            const protectedDigests = new Set(taggedToKeep.map(v => v.name).filter(Boolean));
+            let inspectOk = true;
+            try {
+              const ghcrToken = await getGhcrToken();
+              for (const v of taggedToKeep) {
+                if (!v.name) continue;
+                const children = await getReferencedChildDigests(ghcrToken, v.name);
+                for (const d of children) protectedDigests.add(d);
+              }
+            } catch (e) {
+              inspectOk = false;
+              console.warn(`读取保留镜像的多架构 manifest 失败，为安全起见跳过本次 untagged 清理: ${e.message}`);
+            }
+
+            let deletedUntagged = 0;
+            if (inspectOk) {
+              for (const v of untagged) {
+                if (protectedDigests.has(v.name)) continue;
+                try {
+                  await ghJson(`${apiBase}/${v.id}`, { method: 'DELETE' });
+                  deletedUntagged++;
+                } catch (e) {
+                  console.warn(`删除孤立 untagged 版本 id=${v.id} 失败: ${e.message}`);
+                }
+              }
+            }
+
+            console.log(`清理完成：保留 tagged ${taggedToKeep.length} 个（受保护 digest ${protectedDigests.size} 个），删除旧 tagged ${deletedTagged} 个、孤立 untagged ${deletedUntagged} 个。`);
+          }
+
+          main().catch(err => {
+            console.error(err);
+            process.exit(1);
+          });
+          NODE
 
 # ── 如果还想同时推到 Docker Hub，取消下面的注释并配置两个 Secret ──────────────
 #   DOCKERHUB_USERNAME / DOCKERHUB_TOKEN
