@@ -1799,12 +1799,50 @@ let removedProviderConfigCleared = false;
             && (serverClient?.isProviderKeyConfiguredOnServer?.(target?.providerId) || !String(target?.apiKey || '').trim())
         );
 
+        const buildEmbeddedModelCatalog = () => {
+            const providers = allApiProviders.value.map((provider) => {
+                const target = resolveProviderRequestTarget('', provider.id);
+                return {
+                    id: provider.id,
+                    name: provider.name,
+                    apiUrl: String(provider.apiUrl || ''),
+                    icon: provider.icon || '',
+                    builtin: !!provider.builtin,
+                    kind: provider.kind === 'acp' || acpProvider.isAcpProviderId(provider.id) ? 'acp' : 'openai',
+                    ready: isProviderTargetReady(target)
+                };
+            });
+            const slots = ensureChatModelSlots()
+                .filter(slot => String(slot?.model || '').trim())
+                .map((slot, index) => ({
+                    mode: slot.mode,
+                    label: `槽位 ${index + 1}`,
+                    model: String(slot.model || '').trim(),
+                    providerId: String(slot.providerId || '').trim(),
+                    providerName: getApiProviderLabel(slot.providerId) || ''
+                }));
+            const models = availableModels.value.map(item => ({
+                id: item.id,
+                providerId: item.providerId,
+                providerName: item.providerName
+            }));
+            return {
+                providers,
+                chatModelSlots: slots,
+                availableModels: models,
+                currentModel: {
+                    model: String(settings.model || '').trim(),
+                    providerId: String(settings.modelProviderId || '').trim()
+                },
+                serverProxyEnabled: Boolean(serverAuth.enabled)
+            };
+        };
+
         const syncSettingsToGenerator = () => {
             const iframe = document.querySelector('iframe[src*="character"]');
             if (iframe && iframe.contentWindow) {
                 try {
-                    // 工坊页拿 settings.apiUrl/apiKey 直接发请求，所以这里发**当前生效槽位**的地址，
-                    // 而不是设置页里正在编辑的那个地址（两者可以不是同一个）。
+                    // 工坊页拿 settings.apiUrl/apiKey 兜底，同时注入完整模型目录与聊天槽位，支持 ACP 与服务端代理。
                     const target = resolveProviderRequestTarget(settings.model, settings.modelProviderId);
                     const syncedSettings = JSON.parse(JSON.stringify(settings));
                     if (target.url) {
@@ -1813,7 +1851,8 @@ let removedProviderConfigCleared = false;
                     }
                     const syncData = {
                         type: 'SYNC_SETTINGS',
-                        settings: syncedSettings
+                        settings: syncedSettings,
+                        catalog: buildEmbeddedModelCatalog()
                     };
                     iframe.contentWindow.postMessage(syncData, '*');
                 } catch (e) {
@@ -1821,6 +1860,14 @@ let removedProviderConfigCleared = false;
                 }
             }
         };
+
+        const getEmbeddedBridgeRole = (sourceWindow) => {
+            if (!sourceWindow) return '';
+            if (sourceWindow === document.querySelector('iframe[src*="character/index.html"]')?.contentWindow) return 'character';
+            if (sourceWindow === document.querySelector('iframe[src*="novel/index.html"]')?.contentWindow) return 'novel';
+            return '';
+        };
+        const embeddedLlmControllers = new Map();
 
         let workshopImportPending = false;
         // Each embedded page may only use its own message bridge.
@@ -1856,9 +1903,7 @@ let removedProviderConfigCleared = false;
                 const iframe = document.querySelector('iframe[src*="novel/index.html"]');
                 if (event.source !== iframe?.contentWindow) return;
 
-                const providers = allApiProviders.value.map(({ id, name, apiUrl, icon, builtin }) => ({
-                    id, name, apiUrl, icon: icon || '', builtin: !!builtin
-                }));
+                const catalog = buildEmbeddedModelCatalog();
                 event.source.postMessage({
                     type: 'RPHUB_API_SETTINGS',
                     requestId: event.data.requestId,
@@ -1866,19 +1911,148 @@ let removedProviderConfigCleared = false;
                         apiProviderId: settings.apiProviderId,
                         apiProviderKeys: JSON.parse(JSON.stringify(settings.apiProviderKeys || {})),
                         apiKey: settings.apiKey,
+                        model: settings.model,
+                        modelProviderId: settings.modelProviderId,
                         // 兼容镜像（老版 novel 页读这两个字段）
                         customApiUrl: settings.customApiUrl,
                         customApiUrl2: settings.customApiUrl2
                     },
-                    providers
+                    providers: catalog.providers,
+                    availableModels: catalog.availableModels,
+                    chatModelSlots: catalog.chatModelSlots,
+                    currentModel: catalog.currentModel,
+                    serverProxyEnabled: catalog.serverProxyEnabled
                 }, '*');
+                return;
+            }
+
+            if (event.data?.type === 'RPHUB_FETCH_PROVIDER_MODELS') {
+                const bridgeRole = getEmbeddedBridgeRole(event.source);
+                if (!bridgeRole) return;
+                const requestId = String(event.data.requestId || '');
+                const providerId = String(event.data.providerId || '').trim();
+                try {
+                    if (providerId && acpProvider.isAcpProviderId(providerId)) {
+                        const conn = resolveAcpConnectionConfig();
+                        if (conn.endpoint) {
+                            const data = await acpProvider.fetchModels({
+                                endpoint: conn.endpoint,
+                                bridgeToken: conn.bridgeToken,
+                                refresh: Boolean(event.data.force)
+                            });
+                            if (Array.isArray(data?.models) && data.models.length) {
+                                providerModelCache[acpProvider.ACP_PROVIDER_ID] = data.models.map(item => ({ id: item.id, name: item.name || item.id }));
+                            }
+                        }
+                    } else {
+                        await fetchModels(false);
+                    }
+                    const catalog = buildEmbeddedModelCatalog();
+                    const models = providerId
+                        ? catalog.availableModels.filter(item => item.providerId === providerId)
+                        : catalog.availableModels;
+                    event.source.postMessage({
+                        type: 'RPHUB_PROVIDER_MODELS_RESULT',
+                        requestId,
+                        ok: true,
+                        models,
+                        catalog
+                    }, '*');
+                } catch (error) {
+                    event.source.postMessage({
+                        type: 'RPHUB_PROVIDER_MODELS_RESULT',
+                        requestId,
+                        ok: false,
+                        error: error?.message || '获取模型列表失败'
+                    }, '*');
+                }
+                return;
+            }
+
+            if (event.data?.type === 'RPHUB_LLM_ABORT') {
+                const bridgeRole = getEmbeddedBridgeRole(event.source);
+                if (!bridgeRole) return;
+                const requestId = String(event.data.requestId || '');
+                const ctrl = embeddedLlmControllers.get(requestId);
+                if (ctrl) {
+                    ctrl.abort();
+                    embeddedLlmControllers.delete(requestId);
+                }
+                return;
+            }
+
+            if (event.data?.type === 'RPHUB_LLM_REQUEST') {
+                const bridgeRole = getEmbeddedBridgeRole(event.source);
+                if (!bridgeRole) return;
+                const requestId = String(event.data.requestId || '');
+                const payload = event.data.payload && typeof event.data.payload === 'object' ? event.data.payload : {};
+                const model = String(payload.model || '').trim();
+                const providerId = String(payload.providerId || '').trim();
+                const target = resolveProviderRequestTarget(model, providerId);
+                if (!model) {
+                    event.source.postMessage({ type: 'RPHUB_LLM_ERROR', requestId, error: '请先选择模型' }, '*');
+                    return;
+                }
+                if (!isProviderTargetReady(target)) {
+                    event.source.postMessage({ type: 'RPHUB_LLM_ERROR', requestId, error: '所选模型的 API 地址或密钥未配置（或 ACP 未就绪）' }, '*');
+                    return;
+                }
+                const controller = new AbortController();
+                embeddedLlmControllers.set(requestId, controller);
+                try {
+                    const result = await requestTrackedChatCompletion({
+                        providerId: target.providerId || providerId,
+                        model,
+                        messages: Array.isArray(payload.messages) ? payload.messages : [],
+                        stream: payload.stream !== false,
+                        temperature: payload.temperature,
+                        tools: payload.tools,
+                        requireTool: payload.requireTool,
+                        replyInTool: payload.replyInTool,
+                        timeoutMs: payload.timeoutMs,
+                        signal: controller.signal,
+                        onDelta: (delta) => {
+                            try {
+                                event.source.postMessage({
+                                    type: 'RPHUB_LLM_DELTA',
+                                    requestId,
+                                    delta: {
+                                        content: delta?.content || '',
+                                        reasoning: delta?.reasoning || '',
+                                        ...(delta?.toolCalls ? { toolCalls: delta.toolCalls } : {})
+                                    }
+                                }, '*');
+                            } catch (_) { }
+                        }
+                    }, bridgeRole === 'novel' ? 'novel' : 'workshop');
+                    event.source.postMessage({
+                        type: 'RPHUB_LLM_DONE',
+                        requestId,
+                        result: {
+                            content: String(result?.content || ''),
+                            reasoning: String(result?.reasoning || ''),
+                            toolCalls: Array.isArray(result?.toolCalls) ? result.toolCalls : [],
+                            finishReason: result?.finishReason || null,
+                            isStream: Boolean(result?.isStream)
+                        }
+                    }, '*');
+                } catch (error) {
+                    event.source.postMessage({
+                        type: 'RPHUB_LLM_ERROR',
+                        requestId,
+                        name: error?.name || 'Error',
+                        error: error?.message || '请求失败'
+                    }, '*');
+                } finally {
+                    embeddedLlmControllers.delete(requestId);
+                }
             }
         });
 
-        // 地址 / Key 变了就把当前生效槽位的地址同步给工坊页；模型变了则由下面的槽位 watcher 处理。
-        watch(() => [settings.apiUrl, settings.apiKey, settings.model], () => {
+        // 地址 / Key / 槽位 / 可用模型目录变化时实时同步给工坊页。
+        watch(() => [settings.apiUrl, settings.apiKey, settings.model, settings.modelProviderId, settings.chatModelSlots, availableModels.value.length], () => {
             syncSettingsToGenerator();
-        });
+        }, { deep: true });
 
         // Watch image gen and model settings for sync
         watch(() => [settings.imageGenKey, settings.imageGenBaseUrl, settings.imageModel, settings.imageStyle, settings.customImageArtists, settings.imageStylePresets, settings.imageGenCount, settings.qualityModel, settings.balancedModel, settings.fastModel, settings.uiTemplateModel], () => {

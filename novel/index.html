@@ -835,7 +835,7 @@
                                 </div>
                             </div>
 
-                            <button @click="startGeneration" :disabled="!settings.apiKey"
+                            <button @click="startGeneration" :disabled="!isApiReady"
                                     class="w-full md:w-auto text-white px-6 py-2 rounded-xl font-serif tracking-widest shadow-lg transform active:scale-95 transition-all flex items-center justify-center gap-2 group text-sm"
                                     :class="isGenerating ? 'bg-red-700 hover:bg-red-800' : 'bg-stone-800 hover:bg-stone-700 disabled:bg-stone-300 disabled:cursor-not-allowed'">
                                 <span v-if="isGenerating">停止生成</span>
@@ -985,7 +985,7 @@
                                         </span>
                                         <span class="min-w-0">
                                             <span class="block text-sm font-bold text-stone-700 truncate">{{ selectedApiProvider ? selectedApiProvider.name : (isSyncingRPHub ? '正在同步 RP-Hub' : '暂无可用供应商') }}</span>
-                                            <span v-if="selectedApiProvider" class="block text-[11px] truncate" :class="selectedApiProvider.apiKey ? 'text-green-600' : 'text-stone-400'">{{ selectedApiProvider.apiKey ? '已配置' : '未配置 Key' }}</span>
+                                            <span v-if="selectedApiProvider" class="block text-[11px] truncate" :class="(selectedApiProvider.ready || selectedApiProvider.apiKey) ? 'text-green-600' : 'text-stone-400'">{{ selectedApiProvider.kind === 'acp' ? (selectedApiProvider.ready ? 'ACP 已就绪' : 'ACP 未配置') : ((selectedApiProvider.ready || selectedApiProvider.apiKey) ? '已配置' : '未配置 Key') }}</span>
                                         </span>
                                     </span>
                                     <svg class="icon w-4 h-4 text-stone-400 transition-transform" :class="{'rotate-180': showApiProviderSelect}" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg>
@@ -1037,14 +1037,31 @@
                                 <input v-model="modelSearch" placeholder="搜索模型..." class="w-full pl-9 border border-stone-200 rounded px-3 py-2 text-sm mb-2 focus:ring-2 focus:ring-stone-200 focus:border-stone-400 outline-none bg-stone-50">
                                 
                                 <div class="flex-1 min-h-0 overflow-y-auto border border-stone-200 rounded bg-white custom-scrollbar">
-                                    <div v-for="model in filteredModels" :key="model.id" 
-                                         @click="selectModel(model.id)"
-                                         class="px-4 py-2 text-sm cursor-pointer hover:bg-stone-100 flex justify-between items-center transition-colors border-b border-stone-50 last:border-0"
+                                    <template v-if="chatModelSlots.length && !modelSearch">
+                                        <div class="px-3 py-1.5 text-[11px] font-bold text-stone-400 bg-stone-50/80 border-b border-stone-100">聊天快捷槽位</div>
+                                        <div v-for="slot in chatModelSlots" :key="'slot:' + slot.mode + ':' + slot.model"
+                                             @click="selectModel(slot.model, slot.providerId)"
+                                             class="px-4 py-2 text-sm cursor-pointer hover:bg-stone-100 flex justify-between items-center gap-2 transition-colors border-b border-stone-50"
+                                             :class="{'bg-stone-100 font-bold text-stone-800': settings[currentModelTarget] === slot.model, 'text-stone-600': settings[currentModelTarget] !== slot.model}">
+                                            <span class="truncate">{{ slot.model }}</span>
+                                            <span class="flex items-center gap-2 shrink-0">
+                                                <span v-if="slot.providerName" class="text-[10px] px-1.5 py-0.5 rounded bg-stone-100 text-stone-500 font-normal">{{ slot.providerName }}</span>
+                                                <svg v-if="settings[currentModelTarget] === slot.model" class="icon w-4 h-4 text-green-600" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>
+                                            </span>
+                                        </div>
+                                        <div v-if="filteredModels.length" class="px-3 py-1.5 text-[11px] font-bold text-stone-400 bg-stone-50/80 border-b border-stone-100">全部可用模型</div>
+                                    </template>
+                                    <div v-for="model in filteredModels" :key="(model.providerId || '') + ':' + model.id"
+                                         @click="selectModel(model.id, model.providerId)"
+                                         class="px-4 py-2 text-sm cursor-pointer hover:bg-stone-100 flex justify-between items-center gap-2 transition-colors border-b border-stone-50 last:border-0"
                                          :class="{'bg-stone-100 font-bold text-stone-800': settings[currentModelTarget] === model.id, 'text-stone-600': settings[currentModelTarget] !== model.id}">
-                                        <span>{{ model.id }}</span>
-                                        <svg v-if="settings[currentModelTarget] === model.id" class="icon w-4 h-4 text-green-600" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>
+                                        <span class="truncate">{{ model.id }}</span>
+                                        <span class="flex items-center gap-2 shrink-0">
+                                            <span v-if="model.providerName" class="text-[10px] px-1.5 py-0.5 rounded bg-stone-100 text-stone-500 font-normal">{{ model.providerName }}</span>
+                                            <svg v-if="settings[currentModelTarget] === model.id" class="icon w-4 h-4 text-green-600" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>
+                                        </span>
                                     </div>
-                                    <div v-if="filteredModels.length === 0" class="px-4 py-8 text-sm text-stone-400 text-center flex flex-col items-center gap-2">
+                                    <div v-if="filteredModels.length === 0 && (!chatModelSlots.length || modelSearch)" class="px-4 py-8 text-sm text-stone-400 text-center flex flex-col items-center gap-2">
                                         <svg class="icon w-8 h-8 text-stone-300" viewBox="0 0 24 24"><path d="M12 2C6.47 2 2 6.47 2 12s4.47 10 10 10 10-4.47 10-10S17.53 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm3.59-13L12 10.59 8.41 7 7 8.41 10.59 12 7 15.59 8.41 17 12 13.41 15.59 17 17 15.59 13.41 12 17 8.41z"/></svg>
                                         无匹配模型
                                     </div>
@@ -1176,6 +1193,21 @@
                 const generateCount = ref(1);
                 const modelSearch = ref('');
                 const availableModels = ref([]);
+                const chatModelSlots = ref([]);
+                const parentAllModels = ref([]);
+                const serverProxyEnabled = ref(false);
+                const isEmbeddedInParent = () => Boolean(window.parent && window.parent !== window);
+                const isApiReady = computed(() => {
+                    if (isEmbeddedInParent()) {
+                        return Boolean(
+                            selectedApiProvider.value?.ready
+                            || settings.value.model
+                            || settings.value.apiKey
+                            || serverProxyEnabled.value
+                        );
+                    }
+                    return Boolean(settings.value.apiUrl && settings.value.apiKey);
+                });
                 const mainScroll = ref(null);
                 const bookshelfList = ref(null);
                 const importFileInput = ref(null);
@@ -1246,8 +1278,10 @@
                 const generateCountLabel = computed(() => generateCountOptions.find(o => o.value === generateCount.value)?.label);
 
                 const filteredModels = computed(() => {
-                    if (!modelSearch.value) return availableModels.value;
-                    return availableModels.value.filter(m => m.id.toLowerCase().includes(modelSearch.value.toLowerCase()));
+                    const q = String(modelSearch.value || '').trim().toLowerCase();
+                    if (!q) return availableModels.value;
+                    return availableModels.value.filter(m => String(m.id || '').toLowerCase().includes(q)
+                        || String(m.providerName || '').toLowerCase().includes(q));
                 });
 
                 const charactersPromptString = computed(() => {
@@ -1291,7 +1325,76 @@
                     }
                 };
 
+                const resolveModelProviderId = (modelId) => {
+                    const clean = String(modelId || '').trim();
+                    if (!clean) return settings.value.providerId || '';
+                    if (clean === settings.value.model && settings.value.modelProviderId) return settings.value.modelProviderId;
+                    if (clean === settings.value.reviewModel && settings.value.reviewModelProviderId) return settings.value.reviewModelProviderId;
+                    if (clean === settings.value.commentModel && settings.value.commentModelProviderId) return settings.value.commentModelProviderId;
+                    const slot = chatModelSlots.value.find(s => s.model === clean && s.providerId);
+                    if (slot) return slot.providerId;
+                    const matched = parentAllModels.value.filter(m => m.id === clean);
+                    if (matched.length === 1 && matched[0].providerId) return matched[0].providerId;
+                    return settings.value.providerId || '';
+                };
+
+                const requestParentNovelCompletion = (options, onContent) => new Promise((resolve, reject) => {
+                    const signal = options?.signal;
+                    if (signal?.aborted) {
+                        const err = new Error('已停止生成');
+                        err.name = 'AbortError';
+                        reject(err);
+                        return;
+                    }
+                    const requestId = `novel_llm_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+                    const cleanup = () => {
+                        window.removeEventListener('message', handleMessage);
+                        signal?.removeEventListener('abort', onAbort);
+                    };
+                    const onAbort = () => {
+                        cleanup();
+                        try { window.parent.postMessage({ type: 'RPHUB_LLM_ABORT', requestId }, '*'); } catch (_) { }
+                        const err = new Error('已停止生成');
+                        err.name = 'AbortError';
+                        reject(err);
+                    };
+                    const handleMessage = (event) => {
+                        if (event.source !== window.parent || !event.data || event.data.requestId !== requestId) return;
+                        if (event.data.type === 'RPHUB_LLM_DELTA') {
+                            const text = event.data.delta?.content || '';
+                            if (text) onContent?.(text);
+                        } else if (event.data.type === 'RPHUB_LLM_DONE') {
+                            cleanup();
+                            const res = event.data.result || {};
+                            if (!res.isStream && res.content) onContent?.(res.content);
+                            resolve(res);
+                        } else if (event.data.type === 'RPHUB_LLM_ERROR') {
+                            cleanup();
+                            const err = new Error(event.data.error || '请求失败');
+                            if (event.data.name) err.name = event.data.name;
+                            reject(err);
+                        }
+                    };
+                    window.addEventListener('message', handleMessage);
+                    signal?.addEventListener('abort', onAbort, { once: true });
+                    window.parent.postMessage({
+                        type: 'RPHUB_LLM_REQUEST',
+                        requestId,
+                        payload: {
+                            model: options.model,
+                            providerId: resolveModelProviderId(options.model),
+                            messages: options.messages,
+                            stream: options.stream !== false,
+                            temperature: options.temperature,
+                            timeoutMs: options.timeoutMs
+                        }
+                    }, '*');
+                });
+
                 const requestNovelCompletion = async (options, onContent) => {
+                    if (isEmbeddedInParent()) {
+                        return requestParentNovelCompletion(options, onContent);
+                    }
                     const result = await window.RPHubApiClient.requestChatCompletion({
                         url: buildApiEndpoint(settings.value.apiUrl, 'chat/completions'),
                         apiKey: settings.value.apiKey, ...options,
@@ -1380,7 +1483,7 @@
                 };
 
                 const startBookReview = async () => {
-                    if (!settings.value.apiUrl || !settings.value.apiKey) {
+                    if (!isApiReady.value) {
                         showToast('请先同步并选择已配置的 RP-Hub 供应商', 'error');
                         openSettings();
                         return;
@@ -2231,9 +2334,34 @@
                     settings.value.apiUrl = provider.apiUrl || '';
                     settings.value.apiKey = provider.apiKey || '';
                     globalSettings.value.activeProviderId = provider.id;
-                    availableModels.value = [];
+                    const cachedForProvider = parentAllModels.value.filter(m => m.providerId === provider.id);
+                    availableModels.value = cachedForProvider.length
+                        ? cachedForProvider
+                        : (parentAllModels.value.length ? [...parentAllModels.value] : []);
                     if (shouldSave) saveData();
                 };
+
+                const requestParentProviderModels = (providerId = '', force = false) => new Promise((resolve, reject) => {
+                    if (!isEmbeddedInParent()) {
+                        reject(new Error('未在 RP-Hub 中打开'));
+                        return;
+                    }
+                    const requestId = `novel_models_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+                    const handleMessage = (event) => {
+                        if (event.source !== window.parent
+                            || event.data?.type !== 'RPHUB_PROVIDER_MODELS_RESULT'
+                            || event.data.requestId !== requestId) return;
+                        clearTimeout(timer);
+                        window.removeEventListener('message', handleMessage);
+                        resolve(event.data);
+                    };
+                    const timer = setTimeout(() => {
+                        window.removeEventListener('message', handleMessage);
+                        reject(new Error('获取模型列表超时'));
+                    }, 30000);
+                    window.addEventListener('message', handleMessage);
+                    window.parent.postMessage({ type: 'RPHUB_FETCH_PROVIDER_MODELS', requestId, providerId, force }, '*');
+                });
 
                 const syncRPHubSettings = async (notify = true) => {
                     isSyncingRPHub.value = true;
@@ -2245,6 +2373,13 @@
                             syncData = { settings: await readRPHubSettings() };
                         }
                         const rphubSettings = syncData.settings;
+                        serverProxyEnabled.value = Boolean(syncData.serverProxyEnabled);
+                        if (Array.isArray(syncData.chatModelSlots)) {
+                            chatModelSlots.value = syncData.chatModelSlots;
+                        }
+                        if (Array.isArray(syncData.availableModels)) {
+                            parentAllModels.value = syncData.availableModels;
+                        }
                         const providerKeys = rphubSettings.apiProviderKeys && typeof rphubSettings.apiProviderKeys === 'object'
                             ? rphubSettings.apiProviderKeys
                             : {};
@@ -2258,20 +2393,26 @@
                         ];
                         const providers = providerDefinitions.map(provider => ({
                             ...provider,
-                            apiKey: getProviderKey(provider.id)
+                            apiKey: getProviderKey(provider.id),
+                            ready: Boolean(provider.ready || provider.kind === 'acp' || getProviderKey(provider.id))
                         })).filter(provider => provider.builtin
-                            || provider.apiUrl || provider.apiKey || rphubSettings.apiProviderId === provider.id);
+                            || provider.ready || provider.apiUrl || provider.apiKey || rphubSettings.apiProviderId === provider.id);
 
                         apiProviders.value = providers;
                         globalSettings.value.providers = JSON.parse(JSON.stringify(providers));
-                        const activeProvider = providers.find(provider => provider.id === rphubSettings.apiProviderId)
-                            || providers.find(provider => provider.apiKey)
+                        const preferredProviderId = rphubSettings.modelProviderId || rphubSettings.apiProviderId;
+                        const activeProvider = providers.find(provider => provider.id === preferredProviderId)
+                            || providers.find(provider => provider.ready || provider.apiKey)
                             || null;
                         if (activeProvider) selectApiProvider(activeProvider, false);
                         else settings.value = { ...settings.value, providerId: '', apiUrl: '', apiKey: '' };
+                        if (!settings.value.model && syncData.currentModel?.model) {
+                            settings.value.model = syncData.currentModel.model;
+                            settings.value.modelProviderId = syncData.currentModel.providerId || '';
+                        }
                         await saveData();
-                        const configuredCount = providers.filter(provider => provider.apiKey).length;
-                        if (notify) showToast(`已同步 ${configuredCount} 个已配置供应商`, 'success');
+                        const configuredCount = providers.filter(provider => provider.ready || provider.apiKey).length;
+                        if (notify) showToast(`已同步 ${configuredCount} 个可用供应商`, 'success');
                         return true;
                     } catch (error) {
                         console.error('RP-Hub settings sync failed:', error);
@@ -2282,9 +2423,40 @@
                     }
                 };
 
-                const selectModel = (id) => { settings.value[currentModelTarget.value] = id; saveData(); };
+                const selectModel = (id, providerId = '') => {
+                    const target = currentModelTarget.value;
+                    settings.value[target] = id;
+                    settings.value[`${target}ProviderId`] = String(providerId || settings.value.providerId || '').trim();
+                    saveData();
+                };
 
                 const fetchModels = async () => {
+                    if (isEmbeddedInParent()) {
+                        isLoadingModels.value = true;
+                        try {
+                            const res = await requestParentProviderModels(settings.value.providerId || '', true);
+                            if (res?.ok) {
+                                if (Array.isArray(res.catalog?.availableModels)) {
+                                    parentAllModels.value = res.catalog.availableModels;
+                                }
+                                if (Array.isArray(res.catalog?.chatModelSlots)) {
+                                    chatModelSlots.value = res.catalog.chatModelSlots;
+                                }
+                                const list = Array.isArray(res.models) && res.models.length
+                                    ? res.models
+                                    : parentAllModels.value;
+                                availableModels.value = [...list].sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+                            } else {
+                                showToast(res?.error || '获取模型列表失败', 'error');
+                            }
+                        } catch (e) {
+                            console.error(e);
+                            showToast(e?.message || '获取模型列表失败', 'error');
+                        } finally {
+                            isLoadingModels.value = false;
+                        }
+                        return;
+                    }
                     if (!settings.value.apiUrl || !settings.value.apiKey) {
                         showToast('请先同步并选择已配置的 RP-Hub 供应商', 'error');
                         return;
@@ -2307,7 +2479,9 @@
 
                 const syncRPHubAndModels = async (notify = true) => {
                     const synced = await syncRPHubSettings(notify);
-                    if (synced && settings.value.apiUrl && settings.value.apiKey) await fetchModels();
+                    if (synced && (isEmbeddedInParent() || (settings.value.apiUrl && settings.value.apiKey))) {
+                        if (!availableModels.value.length) await fetchModels();
+                    }
                 };
 
                 const selectApiProviderAndModels = async provider => {
@@ -2331,8 +2505,11 @@
                                 localSettings: {
                                     providerId: settings.value.providerId,
                                     model: settings.value.model,
+                                    modelProviderId: settings.value.modelProviderId || '',
                                     reviewModel: settings.value.reviewModel,
-                                    commentModel: settings.value.commentModel
+                                    reviewModelProviderId: settings.value.reviewModelProviderId || '',
+                                    commentModel: settings.value.commentModel,
+                                    commentModelProviderId: settings.value.commentModelProviderId || ''
                                 },
                                 wordCountTarget: wordCountTarget.value,
                                 wordCount: totalWordCount.value
@@ -2410,8 +2587,11 @@
                         apiUrl: '',
                         apiKey: '',
                         model: book.localSettings?.model || '',
+                        modelProviderId: book.localSettings?.modelProviderId || '',
                         reviewModel: book.localSettings?.reviewModel || '',
-                        commentModel: book.localSettings?.commentModel || ''
+                        reviewModelProviderId: book.localSettings?.reviewModelProviderId || '',
+                        commentModel: book.localSettings?.commentModel || '',
+                        commentModelProviderId: book.localSettings?.commentModelProviderId || ''
                     };
                     const provider = apiProviders.value.find(item => item.id === settings.value.providerId);
                     if (provider) selectApiProvider(provider, false);
@@ -2477,7 +2657,7 @@
                 };
 
                 const generateChapterComments = async (chapterIndex) => {
-                    if (!settings.value.apiUrl || !settings.value.apiKey) {
+                    if (!isApiReady.value) {
                         showToast('请先同步并选择已配置的 RP-Hub 供应商', 'error');
                         return;
                     }
@@ -2577,7 +2757,7 @@
                         return;
                     }
 
-                    if (!settings.value.apiUrl || !settings.value.apiKey) {
+                    if (!isApiReady.value) {
                         showToast('请先同步并选择已配置的 RP-Hub 供应商', 'error');
                         openSettings();
                         return;
@@ -2773,7 +2953,7 @@ ${charPrompt}
                     novel, structuredCharacters, chapters, settings, streamContent, nextChapterPrompt,
                     apiProviders, selectedApiProvider, isSyncingRPHub, showApiProviderSelect, syncRPHubAndModels, selectApiProviderAndModels,
                     currentModelTarget, modelTargets,
-                    generateCount, modelSearch, filteredModels, availableModels, wordCountTarget,
+                    generateCount, modelSearch, filteredModels, availableModels, chatModelSlots, isApiReady, wordCountTarget,
                     showConfirmModal, confirmModalConfig, executeConfirm, cancelConfirm, toast, showToast,
                     totalWordCount, currentChapterIndex, mainScroll, bookshelfList, currentTab, tabs,
                     showWordCountSelect, showGenerateCountSelect, wordCountOptions, generateCountOptions, wordCountLabel, generateCountLabel,

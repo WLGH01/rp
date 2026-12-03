@@ -365,13 +365,16 @@
                                 d="M4 6h16M4 12h16M4 18h16"></path>
                         </svg>
                     </button>
-                    <!-- 模型切换下拉栏 -->
+                    <!-- 模型切换下拉栏（与聊天主界面共享全部槽位与全供应商模型列表） -->
                     <details class="dropdown dropdown-end md:dropdown-start flex-1 min-w-0">
                         <summary
                             class="relative bg-base-200/50 hover:bg-base-200 py-1 px-4 rounded-xl flex items-center justify-between w-full h-[2.35rem] border border-base-200/60 backdrop-blur-md shadow-inner transition-colors list-none cursor-pointer focus:outline-none">
-                            <span
-                                class="text-xs md:text-sm font-mono font-semibold truncate text-base-content w-full text-left">{{
-                                options.customModels[activeModelType] || '未设置模型' }}</span>
+                            <span class="flex items-center gap-2 min-w-0 flex-1 text-left">
+                                <span class="text-xs md:text-sm font-mono font-semibold truncate text-base-content">{{
+                                    api.model || options.customModels[activeModelType] || '未设置模型' }}</span>
+                                <span v-if="activeModelProviderLabel"
+                                    class="hidden sm:inline-block shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-base-300/60 text-base-content/70 font-sans">{{ activeModelProviderLabel }}</span>
+                            </span>
                             <svg class="w-4 h-4 ml-2 opacity-50 shrink-0" fill="none" stroke="currentColor"
                                 viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -379,32 +382,49 @@
                             </svg>
                         </summary>
 
-                        <ul
-                            class="dropdown-content z-[100] menu p-2 shadow-xl bg-base-100 rounded-2xl w-full md:w-96 mt-2 border border-base-200/50">
-                            <li>
-                                <a onclick="this.closest('details').removeAttribute('open')"
-                                    @click="setActiveModel('quality')"
-                                    :class="{'bg-base-200/80 font-bold': activeModelType === 'quality'}"
-                                    class="py-3 px-4">
-                                    <span class="font-mono text-xs w-full truncate">{{ options.customModels.quality || '未设置' }}</span>
-                                </a>
-                            </li>
-                            <li>
-                                <a onclick="this.closest('details').removeAttribute('open')"
-                                    @click="setActiveModel('balanced')"
-                                    :class="{'bg-base-200/80 font-bold': activeModelType === 'balanced'}"
-                                    class="py-3 px-4">
-                                    <span class="font-mono text-xs w-full truncate">{{ options.customModels.balanced || '未设置' }}</span>
-                                </a>
-                            </li>
-                            <li>
-                                <a onclick="this.closest('details').removeAttribute('open')"
-                                    @click="setActiveModel('fast')"
-                                    :class="{'bg-base-200/80 font-bold': activeModelType === 'fast'}" class="py-3 px-4">
-                                    <span class="font-mono text-xs w-full truncate">{{ options.customModels.fast || '未设置' }}</span>
-                                </a>
-                            </li>
-                        </ul>
+                        <div
+                            class="dropdown-content z-[100] p-2.5 shadow-xl bg-base-100 rounded-2xl w-full md:w-[26rem] mt-2 border border-base-200/60 flex flex-col gap-2 max-h-[70vh]">
+                            <template v-if="chatModelSlots.length">
+                                <div class="px-2 pt-0.5 text-[11px] font-bold text-base-content/50 flex items-center justify-between">
+                                    <span>聊天快捷槽位</span>
+                                </div>
+                                <ul class="menu p-0 gap-0.5">
+                                    <li v-for="slot in chatModelSlots" :key="slot.mode + ':' + slot.model">
+                                        <a onclick="this.closest('details').removeAttribute('open')"
+                                            @click="selectWorkshopModel(slot.model, slot.providerId)"
+                                            :class="{'bg-base-200/80 font-bold': api.model === slot.model && (!slot.providerId || !api.providerId || api.providerId === slot.providerId)}"
+                                            class="py-2 px-3 flex items-center justify-between gap-2">
+                                            <span class="font-mono text-xs truncate">{{ slot.model }}</span>
+                                            <span v-if="slot.providerName" class="text-[10px] text-base-content/50 shrink-0">{{ slot.providerName }}</span>
+                                        </a>
+                                    </li>
+                                </ul>
+                            </template>
+                            <div class="border-t border-base-200/70 pt-2 flex flex-col gap-1.5 min-h-0 flex-1">
+                                <div class="flex items-center gap-1.5">
+                                    <input v-model="modelSearchQuery" type="text" placeholder="搜索全部可用模型..."
+                                        class="input input-xs input-bordered flex-1 bg-base-200/40 font-sans text-xs">
+                                    <button type="button" @click="refreshParentModels" :disabled="isRefreshingModels"
+                                        class="btn btn-xs btn-ghost shrink-0">
+                                        {{ isRefreshingModels ? '刷新中...' : '刷新' }}
+                                    </button>
+                                </div>
+                                <ul class="menu p-0 gap-0.5 overflow-y-auto max-h-56 flex-nowrap">
+                                    <li v-for="item in filteredAvailableModels" :key="item.providerId + ':' + item.id">
+                                        <a onclick="this.closest('details').removeAttribute('open')"
+                                            @click="selectWorkshopModel(item.id, item.providerId)"
+                                            :class="{'bg-base-200/80 font-bold': api.model === item.id && (!item.providerId || !api.providerId || api.providerId === item.providerId)}"
+                                            class="py-2 px-3 flex items-center justify-between gap-2">
+                                            <span class="font-mono text-xs truncate">{{ item.id }}</span>
+                                            <span v-if="item.providerName" class="text-[10px] text-base-content/50 shrink-0">{{ item.providerName }}</span>
+                                        </a>
+                                    </li>
+                                    <li v-if="!filteredAvailableModels.length" class="px-3 py-4 text-center text-xs text-base-content/40">
+                                        {{ availableModels.length ? '无匹配模型' : '暂无模型列表，点击右上角刷新或在主界面设置中刷新' }}
+                                    </li>
+                                </ul>
+                            </div>
+                        </div>
                     </details>
 
 
@@ -1783,14 +1803,87 @@ You are carrying out a fictional character card creation and editing task. Act a
                     nextTick(() => { body.scrollTop = body.scrollHeight; });
                 });
 
-                // Active Model Type
+                // Active Model Type & Parent Model Catalog
                 const activeModelType = ref('balanced'); // 'quality', 'balanced', 'fast'
+                const chatModelSlots = ref([]);
+                const availableModels = ref([]);
+                const catalogProviders = ref([]);
+                const modelSearchQuery = ref('');
+                const isRefreshingModels = ref(false);
+                let userPickedWorkshopModel = false;
+
+                const isEmbeddedInParent = () => Boolean(window.parent && window.parent !== window);
+
+                const filteredAvailableModels = computed(() => {
+                    const q = String(modelSearchQuery.value || '').trim().toLowerCase();
+                    const list = availableModels.value || [];
+                    if (!q) return list;
+                    return list.filter(item => String(item.id || '').toLowerCase().includes(q)
+                        || String(item.providerName || '').toLowerCase().includes(q));
+                });
+
+                const activeModelProviderLabel = computed(() => {
+                    const pid = String(api.providerId || '').trim();
+                    if (pid) {
+                        const found = catalogProviders.value.find(p => p.id === pid);
+                        if (found?.name) return found.name;
+                    }
+                    const matched = availableModels.value.find(item => item.id === api.model);
+                    return matched?.providerName || '';
+                });
+
+                const selectWorkshopModel = (model, providerId = '') => {
+                    const cleanModel = String(model || '').trim();
+                    if (!cleanModel) return;
+                    userPickedWorkshopModel = true;
+                    api.model = cleanModel;
+                    api.providerId = String(providerId || '').trim();
+                    api.stream = true;
+                };
 
                 const setActiveModel = (type) => {
                     activeModelType.value = type;
-                    api.model = options.customModels[type];
-                    api.stream = true;
+                    const slot = chatModelSlots.value.find(item => item.mode === type);
+                    selectWorkshopModel(slot?.model || options.customModels[type] || '', slot?.providerId || '');
                 };
+
+                const applyCatalogFromParent = (catalog) => {
+                    if (!catalog || typeof catalog !== 'object') return;
+                    if (Array.isArray(catalog.providers)) catalogProviders.value = catalog.providers;
+                    if (Array.isArray(catalog.chatModelSlots)) chatModelSlots.value = catalog.chatModelSlots;
+                    if (Array.isArray(catalog.availableModels)) availableModels.value = catalog.availableModels;
+                    if (!userPickedWorkshopModel && catalog.currentModel?.model) {
+                        api.model = catalog.currentModel.model;
+                        api.providerId = catalog.currentModel.providerId || '';
+                    }
+                };
+
+                const pendingParentModelFetches = new Map();
+                const pendingParentLlmRequests = new Map();
+
+                const refreshParentModels = () => new Promise((resolve) => {
+                    if (!isEmbeddedInParent()) { resolve(false); return; }
+                    isRefreshingModels.value = true;
+                    const requestId = `char_models_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+                    const timer = setTimeout(() => {
+                        pendingParentModelFetches.delete(requestId);
+                        isRefreshingModels.value = false;
+                        resolve(false);
+                    }, 30000);
+                    pendingParentModelFetches.set(requestId, (payload) => {
+                        clearTimeout(timer);
+                        isRefreshingModels.value = false;
+                        if (payload?.ok && payload.catalog) {
+                            applyCatalogFromParent(payload.catalog);
+                            showToast(`已刷新 ${availableModels.value.length} 个可用模型`, 'success');
+                            resolve(true);
+                        } else {
+                            showToast(payload?.error || '刷新模型列表失败', 'error');
+                            resolve(false);
+                        }
+                    });
+                    window.parent.postMessage({ type: 'RPHUB_FETCH_PROVIDER_MODELS', requestId, force: true }, '*');
+                });
 
                 const getActiveModelTypeFromMainSettings = (mainSettings) => {
                     const selectedModel = String(mainSettings?.model || '');
@@ -1823,7 +1916,31 @@ You are carrying out a fictional character card creation and editing task. Act a
                             if (event.data.error) showToast(event.data.error, 'error');
                             return;
                         }
-                        const { type, settings: mainSettings } = event.data;
+                        if (event.data.type === 'RPHUB_PROVIDER_MODELS_RESULT') {
+                            const handler = pendingParentModelFetches.get(event.data.requestId);
+                            if (handler) {
+                                pendingParentModelFetches.delete(event.data.requestId);
+                                handler(event.data);
+                            }
+                            return;
+                        }
+                        if (event.data.type === 'RPHUB_LLM_DELTA' || event.data.type === 'RPHUB_LLM_DONE' || event.data.type === 'RPHUB_LLM_ERROR') {
+                            const req = pendingParentLlmRequests.get(event.data.requestId);
+                            if (!req) return;
+                            if (event.data.type === 'RPHUB_LLM_DELTA') {
+                                req.onDelta?.(event.data.delta || {});
+                            } else if (event.data.type === 'RPHUB_LLM_DONE') {
+                                pendingParentLlmRequests.delete(event.data.requestId);
+                                req.resolve(event.data.result || {});
+                            } else {
+                                pendingParentLlmRequests.delete(event.data.requestId);
+                                const err = new Error(event.data.error || '请求失败');
+                                if (event.data.name) err.name = event.data.name;
+                                req.reject(err);
+                            }
+                            return;
+                        }
+                        const { type, settings: mainSettings, catalog } = event.data;
                         if (type === 'SYNC_SETTINGS' && mainSettings) {
                             // Sync API
                             api.url = mainSettings.apiUrl || '';
@@ -1848,13 +1965,18 @@ You are carrying out a fictional character card creation and editing task. Act a
                             const syncedModelType = getActiveModelTypeFromMainSettings(mainSettings);
                             if (syncedModelType) activeModelType.value = syncedModelType;
 
-                            // Update current active api.model
-                            api.model = options.customModels[activeModelType.value] || mainSettings.model || '';
+                            if (catalog) {
+                                applyCatalogFromParent(catalog);
+                            }
+                            if (!userPickedWorkshopModel || !api.model) {
+                                api.model = mainSettings.model || options.customModels[activeModelType.value] || api.model || '';
+                                api.providerId = mainSettings.modelProviderId || api.providerId || '';
+                            }
                         }
                     });
 
                     // Inform parent that workshop is ready to receive sync
-                    if (window.parent && window.parent !== window) {
+                    if (isEmbeddedInParent()) {
                         window.parent.postMessage({ type: 'WORKSHOP_READY' }, '*');
                     }
                 };
@@ -1879,12 +2001,34 @@ You are carrying out a fictional character card creation and editing task. Act a
                     url: '',
                     key: '',
                     model: '',
+                    providerId: '',
                     stream: true
                 });
+                const requestParentWorkshopCompletion = (payload, { signal, onDelta }) => new Promise((resolve, reject) => {
+                    if (signal?.aborted) {
+                        const err = new Error('已停止生成');
+                        err.name = 'AbortError';
+                        reject(err);
+                        return;
+                    }
+                    const requestId = `char_llm_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+                    const onAbort = () => {
+                        pendingParentLlmRequests.delete(requestId);
+                        try { window.parent.postMessage({ type: 'RPHUB_LLM_ABORT', requestId }, '*'); } catch (_) { }
+                        const err = new Error('已停止生成');
+                        err.name = 'AbortError';
+                        reject(err);
+                    };
+                    signal?.addEventListener('abort', onAbort, { once: true });
+                    pendingParentLlmRequests.set(requestId, {
+                        onDelta,
+                        resolve: (res) => { signal?.removeEventListener('abort', onAbort); resolve(res); },
+                        reject: (err) => { signal?.removeEventListener('abort', onAbort); reject(err); }
+                    });
+                    window.parent.postMessage({ type: 'RPHUB_LLM_REQUEST', requestId, payload }, '*');
+                });
                 const requestWorkshopCompletion = async (messages, { stream, temperature, onContent, replyInTool = false, tools, requireTool = false, onToolCalls }) => {
-                    if (!String(api.url || '').trim()) throw new Error('请先填写当前 API 预设的地址');
-                    if (!String(api.key || '').trim()) throw new Error('请先填写当前 API 预设的 Key');
-                    if (!String(api.model || '').trim()) throw new Error('请先在主界面选择模型');
+                    if (!String(api.model || '').trim()) throw new Error('请先在顶部下拉栏或主界面选择模型');
                     let rawContent = '';
                     let reasoningText = '';
                     Object.assign(thinking, { text: '', done: false, open: true });
@@ -1899,6 +2043,22 @@ You are carrying out a fictional character card creation and editing task. Act a
                         if (parsed.main) onContent?.(parsed.main);
                         if (toolCalls?.length) onToolCalls?.(toolCalls);
                     };
+                    if (isEmbeddedInParent()) {
+                        const result = await requestParentWorkshopCompletion({
+                            model: api.model,
+                            providerId: api.providerId || '',
+                            messages,
+                            stream,
+                            temperature,
+                            replyInTool,
+                            tools,
+                            requireTool
+                        }, { signal: abortController.value.signal, onDelta: display });
+                        if (!result.isStream) display(result);
+                        return result;
+                    }
+                    if (!String(api.url || '').trim()) throw new Error('请先填写当前 API 预设的地址');
+                    if (!String(api.key || '').trim()) throw new Error('请先填写当前 API 预设的 Key');
                     const result = await window.RPHubApiClient.requestChatCompletion({
                         url: window.RPHubApiUtils.buildApiEndpoint(api.url, 'chat/completions'),
                         apiKey: api.key, model: api.model, messages, stream, temperature, replyInTool, tools, requireTool,
@@ -3908,7 +4068,15 @@ JSON 字段（世界书/正则脚本）必须输出为合法的 JSON 数组，**
                     autoResize,
                     isAvatarLoading,
                     onAvatarLoad,
-                    onAvatarError
+                    onAvatarError,
+                    chatModelSlots,
+                    availableModels,
+                    filteredAvailableModels,
+                    modelSearchQuery,
+                    isRefreshingModels,
+                    activeModelProviderLabel,
+                    selectWorkshopModel,
+                    refreshParentModels
                 };
             }
         }).mount('#app');
