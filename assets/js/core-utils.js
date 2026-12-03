@@ -1261,12 +1261,27 @@ window.RPHubUtils = {
     };
     const normalizePresetEntry = (entry = {}) => {
         const source = entry && typeof entry === 'object' ? entry : {};
+        const group = String(source.group || '').trim().slice(0, 60);
         return {
             name: String(source.name || '').trim() || '未命名条目',
             content: String(source.content || ''),
             enabled: source.enabled !== false,
-            role: PRESET_ENTRY_ROLES.includes(source.role) ? source.role : 'system'
+            role: PRESET_ENTRY_ROLES.includes(source.role) ? source.role : 'system',
+            ...(group ? { group } : {})
         };
+    };
+
+    // 识别酒馆预设里的纯分隔标题条目（如 "----🦊其他要求————"、"=== 分组 ==="），
+    // 提取干净的分组标题挂载到后续条目上，既不往模型发空消息，又保留了原预设的清晰分组层级。
+    const extractSillyTavernDividerTitle = (name) => {
+        const raw = String(name || '').trim();
+        if (!raw) return '';
+        if (!/^[-─—_=*#━•·\s]{2,}|[-─—_=*#━•·\s]{2,}$/.test(raw)) return '';
+        const cleaned = raw
+            .replace(/^[-─—_=*#━•·\s]+/, '')
+            .replace(/[-─—_=*#━•·\s]+$/, '')
+            .trim();
+        return cleaned.slice(0, 60);
     };
     // 「代码上一次发出去的条目内容」快照：{ 条目名 → content }。
     // 用途见 syncBuiltinPresetEntries —— 它让「用户改过的条目」与「用户没碰过的条目」分开处理。
@@ -1387,7 +1402,9 @@ window.RPHubUtils = {
                 .map(item => String(item || '').trim()).filter(Boolean),
             source: source.source === 'sillytavern' ? 'sillytavern'
                 : source.source === 'rp-hub' ? 'rp-hub' : '',
-            importedAt: Number(source.importedAt) || 0
+            importedAt: Number(source.importedAt) || 0,
+            boundModel: String(source.boundModel || '').trim(),
+            boundModelProviderId: String(source.boundModelProviderId || '').trim()
         };
     };
 
@@ -1504,15 +1521,22 @@ window.RPHubUtils = {
         const prompts = [];
         let skippedMarkers = 0;
         let skippedEmpty = 0;
+        let currentGroup = '';
         ordered.forEach(({ prompt, orderEnabled }) => {
             if (prompt.marker) { skippedMarkers += 1; return; }
             const content = String(prompt.content || '');
-            if (!content.trim()) { skippedEmpty += 1; return; }
+            if (!content.trim()) {
+                const dividerTitle = extractSillyTavernDividerTitle(prompt.name);
+                if (dividerTitle) currentGroup = dividerTitle;
+                skippedEmpty += 1;
+                return;
+            }
             prompts.push(normalizePresetEntry({
                 name: String(prompt.name || '').trim() || '未命名条目',
                 content,
                 enabled: orderEnabled === undefined ? prompt.enabled !== false : orderEnabled !== false,
-                role: prompt.role
+                role: prompt.role,
+                ...(currentGroup ? { group: currentGroup } : {})
             }));
         });
 
@@ -1564,6 +1588,8 @@ window.RPHubUtils = {
                 name: String(data.name || '').trim() || presetNameFromFileName(fileName) || '导入的预设',
                 prompts: normalized.prompts,
                 params: clonePresetParams(normalized.params),
+                boundModel: normalized.boundModel,
+                boundModelProviderId: normalized.boundModelProviderId,
                 regexScripts: Array.isArray(data.regexScripts) ? data.regexScripts.filter(s => s && typeof s === 'object') : [],
                 stats: {
                     total: normalized.prompts.length,
@@ -1600,6 +1626,8 @@ window.RPHubUtils = {
             version: 1,
             name: normalized.name,
             params: { ...normalized.params },
+            ...(normalized.boundModel ? { boundModel: normalized.boundModel } : {}),
+            ...(normalized.boundModelProviderId ? { boundModelProviderId: normalized.boundModelProviderId } : {}),
             prompts: normalized.prompts.map(entry => ({ ...entry }))
         };
     };

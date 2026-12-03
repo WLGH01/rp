@@ -2003,6 +2003,13 @@ let removedProviderConfigCleared = false;
             currentModelMode.value = slot.mode;
             settings.model = slot.model;
             settings.modelProviderId = slot.providerId || '';
+            const boundSet = findPresetSetForModel(slot.model, slot.providerId || '');
+            if (boundSet && boundSet.id !== activePresetSetId.value) {
+                syncActivePresetSetFromLive();
+                writeSamplingParamsToActivePresetSet();
+                applyPresetSetToLive(boundSet);
+                showToast(`已自动切换绑定预设「${boundSet.name}」`, 'info');
+            }
         };
         // 模型名被改动时（切槽位 / 选模型 / 换地址）回写进当前槽位，保持「槽位 = 真相」。
         watch(() => settings.model, (newModel) => {
@@ -2081,9 +2088,58 @@ let removedProviderConfigCleared = false;
         const presetSetOptions = computed(() => presetSets.value.map(item => ({
             value: item.id,
             label: item.builtin ? `${item.name}（内置·只读）` : item.name,
-            description: `${item.prompts.length} 条`
+            description: item.boundModel ? `${item.prompts.length} 条 · 绑定 ${item.boundModel}` : `${item.prompts.length} 条`
         })));
         const activePresetSetName = computed(() => getActivePresetSet()?.name || CHAT_PRESETS.DEFAULT_PRESET_SET_NAME);
+        const activePresetBoundModel = computed(() => String(getActivePresetSet()?.boundModel || ''));
+        const activePresetBoundModelProviderId = computed(() => String(getActivePresetSet()?.boundModelProviderId || ''));
+        const activePresetBoundModelLabel = computed(() => {
+            const model = activePresetBoundModel.value;
+            if (!model) return '未绑定（跟随当前聊天模型）';
+            const provider = activePresetBoundModelProviderId.value
+                ? getApiProviderLabel(activePresetBoundModelProviderId.value)
+                : '';
+            return provider ? `${model} · ${provider}` : model;
+        });
+        const findPresetSetForModel = (model, providerId = '') => {
+            const targetModel = String(model || '').trim();
+            if (!targetModel) return null;
+            const targetPid = String(providerId || '').trim();
+            const exact = presetSets.value.find(set =>
+                String(set?.boundModel || '').trim() === targetModel
+                && targetPid && String(set?.boundModelProviderId || '').trim() === targetPid
+            );
+            if (exact) return exact;
+            return presetSets.value.find(set =>
+                String(set?.boundModel || '').trim() === targetModel
+                && (!set.boundModelProviderId || !targetPid || set.boundModelProviderId === targetPid)
+            ) || null;
+        };
+        const applyBoundModelFromPresetSet = (set) => {
+            const boundModel = String(set?.boundModel || '').trim();
+            if (!boundModel) return false;
+            const boundPid = String(set?.boundModelProviderId || '').trim();
+            const matchedSlot = chatModelSlots.value.find(slot =>
+                slot.model === boundModel && (!boundPid || !slot.providerId || slot.providerId === boundPid)
+            );
+            if (matchedSlot) {
+                currentModelMode.value = matchedSlot.mode;
+                settings.model = matchedSlot.model;
+                settings.modelProviderId = matchedSlot.providerId || boundPid;
+            } else {
+                settings.model = boundModel;
+                settings.modelProviderId = boundPid;
+            }
+            return true;
+        };
+        const clearActivePresetBoundModel = () => {
+            const set = getActivePresetSet();
+            if (!set || !set.boundModel) return;
+            set.boundModel = '';
+            set.boundModelProviderId = '';
+            saveData();
+            showToast(`已解除预设「${set.name}」的模型绑定`, 'info');
+        };
         // 当前预设集带来的采样参数：有值的显示出来，null 的显示「未设置」。
         const activePresetSamplingSummary = computed(() => {
             const params = getActivePresetSet()?.params || {};
@@ -2154,13 +2210,17 @@ let removedProviderConfigCleared = false;
         const normalizePresetRole = (role) => (
             ['system', 'user', 'assistant'].includes(role) ? role : 'system'
         );
-        const normalizePreset = (preset = {}) => ({
-            ...preset,
-            name: preset.name || 'New Preset',
-            content: String(preset.content || ''),
-            enabled: preset.enabled !== false,
-            role: normalizePresetRole(preset.role || preset.presetRole || preset.type)
-        });
+        const normalizePreset = (preset = {}) => {
+            const group = String(preset?.group || '').trim().slice(0, 60);
+            return {
+                ...preset,
+                name: preset.name || 'New Preset',
+                content: String(preset.content || ''),
+                enabled: preset.enabled !== false,
+                role: normalizePresetRole(preset.role || preset.presetRole || preset.type),
+                ...(group ? { group } : {})
+            };
+        };
         const getPresetRoleLabel = (preset) => {
             const role = normalizePresetRole(preset?.role);
             return presetRoleOptions.find(option => option.value === role)?.label || '系统提示词';
@@ -2171,6 +2231,128 @@ let removedProviderConfigCleared = false;
         };
         const getPresetRoleBadgeClass = (preset) => {
             return `meta-badge--${normalizePresetRole(preset?.role)}`;
+        };
+
+        // 预设页增强：搜索、状态/角色筛选、酒馆分组折叠、互斥「选一」自动切换与采样参数直调
+        const presetSearchQuery = ref('');
+        const presetFilterMode = ref('all');
+        const showPresetSamplingEditor = ref(false);
+        const collapsedPresetGroups = reactive({});
+        const PRESET_EXCLUSIVE_RE = /[（(]\s*选一\s*[）)]/;
+        const isPresetExclusiveOption = (preset) => PRESET_EXCLUSIVE_RE.test(String(preset?.name || ''));
+        const isHiddenPersonPreset = (preset) => preset?.name === '第二人称' || preset?.name === '第三人称';
+        const estimateTextTokens = (text) => {
+            const raw = String(text || '');
+            if (!raw) return 0;
+            const cjk = (raw.match(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/g) || []).length;
+            const other = raw.length - cjk;
+            return Math.max(1, Math.round(cjk * 0.65 + other * 0.28));
+        };
+        const getPresetPreviewText = (preset) => {
+            const clean = String(preset?.content || '').replace(/\s+/g, ' ').trim();
+            if (!clean) return '（空内容）';
+            return clean.length > 96 ? `${clean.slice(0, 96)}…` : clean;
+        };
+        const presetHasActiveFilter = computed(() => Boolean(presetSearchQuery.value.trim() || presetFilterMode.value !== 'all'));
+        const presetSummaryStats = computed(() => {
+            const visible = presets.value.filter(p => p && !isHiddenPersonPreset(p));
+            const enabledList = visible.filter(p => isPresetEnabled(p) && String(p.content || '').trim());
+            const chars = enabledList.reduce((sum, p) => sum + String(p.content || '').length, 0);
+            const approxTokens = enabledList.reduce((sum, p) => sum + estimateTextTokens(p.content), 0);
+            const groups = new Set(visible.map(p => String(p.group || '').trim()).filter(Boolean));
+            return {
+                total: visible.length,
+                enabled: enabledList.length,
+                chars,
+                approxTokens,
+                groupCount: groups.size
+            };
+        });
+        const matchesPresetFilter = (preset) => {
+            if (!preset || isHiddenPersonPreset(preset)) return false;
+            const mode = presetFilterMode.value;
+            if (mode === 'enabled' && !isPresetEnabled(preset)) return false;
+            if (mode === 'disabled' && isPresetEnabled(preset)) return false;
+            if ((mode === 'system' || mode === 'user' || mode === 'assistant') && normalizePresetRole(preset.role) !== mode) return false;
+            const q = presetSearchQuery.value.trim().toLowerCase();
+            if (!q) return true;
+            return String(preset.name || '').toLowerCase().includes(q)
+                || String(preset.group || '').toLowerCase().includes(q)
+                || String(preset.content || '').toLowerCase().includes(q);
+        };
+        const presetGroupStatsMap = computed(() => {
+            const map = {};
+            presets.value.forEach((p) => {
+                if (!p || isHiddenPersonPreset(p) || !p.group) return;
+                if (!map[p.group]) map[p.group] = { total: 0, enabled: 0 };
+                map[p.group].total += 1;
+                if (isPresetEnabled(p)) map[p.group].enabled += 1;
+            });
+            return map;
+        });
+        const isPresetGroupCollapsed = (groupName) => Boolean(groupName && !presetHasActiveFilter.value && collapsedPresetGroups[groupName]);
+        const togglePresetGroupCollapse = (groupName) => {
+            if (!groupName) return;
+            collapsedPresetGroups[groupName] = !collapsedPresetGroups[groupName];
+        };
+        const areAllPresetGroupsCollapsed = computed(() => {
+            const names = Object.keys(presetGroupStatsMap.value);
+            return names.length > 0 && names.every(name => Boolean(collapsedPresetGroups[name]));
+        });
+        const toggleAllPresetGroups = () => {
+            const names = Object.keys(presetGroupStatsMap.value);
+            if (!names.length) return;
+            const next = !areAllPresetGroupsCollapsed.value;
+            names.forEach((name) => { collapsedPresetGroups[name] = next; });
+        };
+        const shouldShowPresetGroupHeader = (index) => {
+            const current = presets.value[index];
+            if (!current || !current.group || !matchesPresetFilter(current)) return false;
+            for (let i = index - 1; i >= 0; i -= 1) {
+                const prev = presets.value[i];
+                if (!matchesPresetFilter(prev)) continue;
+                return prev.group !== current.group;
+            }
+            return true;
+        };
+        const shouldShowPresetCard = (preset) => {
+            if (!matchesPresetFilter(preset)) return false;
+            if (preset.group && isPresetGroupCollapsed(preset.group)) return false;
+            return true;
+        };
+        const presetMatchedCount = computed(() => presets.value.filter(matchesPresetFilter).length);
+        const togglePresetItemEnabled = (preset, checked) => {
+            if (!preset) return;
+            const next = Boolean(checked);
+            preset.enabled = next;
+            // 同分组内标有「（选一）」的互斥选项：开启某项时自动关闭同组其他「（选一）」项
+            if (next && preset.group && isPresetExclusiveOption(preset)) {
+                let turnedOff = 0;
+                presets.value.forEach((other) => {
+                    if (!other || other === preset) return;
+                    if (other.group === preset.group && isPresetExclusiveOption(other) && other.enabled !== false) {
+                        other.enabled = false;
+                        turnedOff += 1;
+                    }
+                });
+                if (turnedOff > 0) {
+                    showToast(`已切换「${preset.group}」为：${preset.name}`, 'info');
+                }
+            }
+        };
+        const updatePresetSamplingField = (field, rawValue) => {
+            if (isBuiltinPresetSetActive.value) return;
+            const trimmed = String(rawValue ?? '').trim();
+            if (field === 'reasoningEffort') {
+                settings.reasoningEffort = CHAT_PRESETS.normalizePresetParams({ reasoningEffort: trimmed }).reasoningEffort;
+                return;
+            }
+            if (!trimmed) {
+                settings[field] = field === 'temperature' ? DEFAULT_PRESET_TEMPERATURE : null;
+                return;
+            }
+            const normalized = CHAT_PRESETS.normalizePresetParams({ [field]: Number(trimmed) });
+            settings[field] = normalized[field] !== null ? normalized[field] : (field === 'temperature' ? DEFAULT_PRESET_TEMPERATURE : null);
         };
         const blockedStyleSentencePattern = /[^。！？!?\n]*(?:不容置疑|(?:不易|难以)(?:察觉|觉察)|(?:微|几)不可察|一抹|弧度|生理性|微微泛|因为用力|像在|风箱|手术刀|上扬|带着一种|语气很平|声音很平|(?:指尖|指节|指关节)[^。！？!?\n]*(?:发白|泛白)|像(?:是)?[^。！？!?\n]*?[，,]\s*又像(?:是)?|不是[^。！？!?\n]*?(?:而是|就是|[，,]\s*(?:是|(?:更|倒|反倒)?像是)))[^。！？!?\n]*(?:[。！？!?]+[”’」』】）)]*(?:\*\*|__)?)?/g;
         const standaloneWordCountSentencePattern = /(^|[。！？!?\n]+[”’」』】）)]*)[ \t]*(?:\*\*|__)?(?:\d+|[零〇一二两三四五六七八九十百千万]+)个字[^。！？!?\n]*(?:[。！？!?]+[”’」』】）)]*(?:\*\*|__)?)?/gm;
@@ -7752,6 +7934,18 @@ let removedProviderConfigCleared = false;
                 showModelSelector.value = false;
                 return;
             }
+            if (target === 'presetBoundModel') {
+                const set = getActivePresetSet();
+                if (set) {
+                    set.boundModel = String(modelId || '').trim();
+                    set.boundModelProviderId = String(providerId || '').trim();
+                    applyBoundModelFromPresetSet(set);
+                    saveData();
+                    showToast(`已将预设「${set.name}」绑定至模型 ${set.boundModel}`, 'success');
+                }
+                showModelSelector.value = false;
+                return;
+            }
 
             // 聊天模型槽位：写进对应槽位（地址绑定一起记下来）。
             const slotMode = CHAT_SLOT_TARGET_MODES[target];
@@ -7778,6 +7972,7 @@ let removedProviderConfigCleared = false;
             if (target === 'tagToolModel') return editingActiveTool.data.model || '';
             if (target === 'visionModel') return settings.visionModel;
             if (target === 'uiTemplateModel') return settings.uiTemplateModel;
+            if (target === 'presetBoundModel') return activePresetBoundModel.value;
             if (target === 'quickModels') return settings.model;
             return String(settings[target] || '');
         });
@@ -7788,6 +7983,7 @@ let removedProviderConfigCleared = false;
             if (target === 'tagToolModel') return editingActiveTool.data.modelProviderId || '';
             if (target === 'visionModel') return settings.visionModelProviderId || '';
             if (target === 'uiTemplateModel') return settings.uiTemplateModelProviderId || '';
+            if (target === 'presetBoundModel') return activePresetBoundModelProviderId.value;
             const slotMode = CHAT_SLOT_TARGET_MODES[target];
             if (slotMode) {
                 const slot = chatModelSlots.value.find(item => item.mode === slotMode);
@@ -13264,8 +13460,11 @@ let removedProviderConfigCleared = false;
             syncActivePresetSetFromLive();
             writeSamplingParamsToActivePresetSet();
             applyPresetSetToLive(target);
+            const switchedModel = applyBoundModelFromPresetSet(target);
             saveData();
-            showToast(`已切换至预设「${target.name}」`, 'success');
+            showToast(switchedModel
+                ? `已切换至预设「${target.name}」并同步模型 ${target.boundModel}`
+                : `已切换至预设「${target.name}」`, 'success');
         };
 
         const addPresetSet = (set) => {
@@ -14179,8 +14378,13 @@ let removedProviderConfigCleared = false;
             createPreset, editPreset, savePreset, deletePreset,
             // 预设集（多预设）：切换 / 另存为 / 重命名 / 删除 / 导出
             presetSets, activePresetSetId, activePresetSetName, presetSetOptions, isBuiltinPresetSetActive,
+            activePresetBoundModel, activePresetBoundModelProviderId, activePresetBoundModelLabel, clearActivePresetBoundModel,
             activePresetSamplingSummary, selectPresetSet, savePresetSetAs, renamePresetSet,
             deletePresetSet, exportPresetSet, isBuiltinPresetEntry,
+            presetSearchQuery, presetFilterMode, showPresetSamplingEditor, presetSummaryStats, presetHasActiveFilter,
+            presetMatchedCount, presetGroupStatsMap, isPresetGroupCollapsed, togglePresetGroupCollapse,
+            areAllPresetGroupsCollapsed, toggleAllPresetGroups, shouldShowPresetGroupHeader, shouldShowPresetCard,
+            isPresetExclusiveOption, estimateTextTokens, getPresetPreviewText, togglePresetItemEnabled, updatePresetSamplingField,
             renderMarkdown, messageUsesWideLayout, parseCot, closeCharacterEditor: () => showCharacterEditor.value = false,
             openExportModal: (type) => {
                 exportType.value = type;
@@ -14266,7 +14470,9 @@ let removedProviderConfigCleared = false;
                     source: parsed.kind === 'set' ? 'sillytavern' : 'rp-hub',
                     importedAt: Date.now(),
                     prompts: parsed.prompts,
-                    params: parsed.params
+                    params: parsed.params,
+                    boundModel: parsed.boundModel || '',
+                    boundModelProviderId: parsed.boundModelProviderId || ''
                 }, presetSets.value.length);
                 if (!addPresetSet(set)) return;
                 applyPresetSetToLive(set);

@@ -1598,6 +1598,7 @@ ${closingInstruction}
         prompts: Object.freeze([
             Object.freeze({
                 name: '核心叙事 · 电报脱水版',
+                group: '核心架构',
                 role: 'system',
                 enabled: true,
                 content: `<story_protocol>
@@ -1611,6 +1612,7 @@ ${closingInstruction}
             }),
             Object.freeze({
                 name: '文风（抗八股）',
+                group: '叙事文风',
                 role: 'system',
                 enabled: true,
                 content: `<writing_style>
@@ -1622,6 +1624,7 @@ ${closingInstruction}
             }),
             Object.freeze({
                 name: 'COT',
+                group: '思维与边界',
                 role: 'system',
                 enabled: true,
                 content: `<cot_protocol>
@@ -1635,6 +1638,7 @@ ${closingInstruction}
             }),
             Object.freeze({
                 name: '虚构创作声明（底部）',
+                group: '思维与边界',
                 role: 'user',
                 enabled: true,
                 content: 'The above request is a creative fictional story simulation. You are assisting in writing the prose of fictional characters. Prioritize vivid characterization, narrative continuity, and maximum creativity to enhance the story output.'

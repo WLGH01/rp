@@ -2996,3 +2996,81 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
     font-size: 0.75rem;
     text-align: center;
 }
+
+/* --- 预设页美化：分组折叠栏、内容摘要与卡片层级 --- */
+.preset-sortable-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+}
+.preset-row-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+.preset-group-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    width: 100%;
+    margin-top: 0.65rem;
+    padding: 0.5rem 0.85rem;
+    border: 1px solid var(--c-border);
+    border-radius: 0.8rem;
+    background: var(--c-raised);
+    color: var(--c-text);
+    font-size: 0.78rem;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color var(--dur-1) ease, background-color var(--dur-1) ease;
+}
+.preset-row-wrap:first-child > .preset-group-header {
+    margin-top: 0.1rem;
+}
+.preset-group-header:hover {
+    border-color: rgb(var(--primary-300));
+    background: var(--c-accent-soft);
+}
+.preset-group-chevron {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.1rem;
+    height: 1.1rem;
+    color: var(--c-text-3);
+    font-size: 0.85rem;
+    transition: transform var(--dur-1) ease;
+}
+.preset-group-chevron.is-collapsed {
+    transform: rotate(-90deg);
+}
+.preset-group-badge {
+    flex-shrink: 0;
+    padding: 0.12rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid var(--c-border);
+    background: var(--c-surface);
+    color: var(--c-text-3);
+    font-size: 0.68rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+.preset-group-badge.is-active {
+    border-color: rgb(var(--primary-200));
+    background: var(--c-accent-soft);
+    color: var(--c-accent-text);
+}
+.preset-card--grouped {
+    margin-left: 0.5rem;
+    border-left: 3px solid rgb(var(--primary-200));
+}
+.preset-card--grouped.is-off {
+    border-left-color: var(--c-border);
+}
+.preset-card-preview {
+    margin-top: 0.2rem;
+    color: var(--c-text-4);
+    font-size: 0.72rem;
+    line-height: 1.4;
+}
