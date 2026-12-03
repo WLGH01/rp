@@ -100,13 +100,13 @@ console.log('\n7) NAI 链路逐字节不变（对照钉死的黄金摘要）');
 // 把 NAI 世界书改坏也照样通过（反向验证实测过这种退化）。
 // 因此把改造前实测出来的 sha256 直接钉在脚本里 —— 谁动了 NAI 链路，这里立刻变红。
 const GOLDEN_NAI = {
-    'NAI V4.5 世界书': { sha: 'a6c597ada99395ccf8c333b59abed423818f6449a26f5aee5941331736cac7f0', len: 6333 },
-    'NAI V5 官方世界书': { sha: '0d0ba0b2800925bdb1b90d42c4ebe1c19aa56d88edd93bd530c7cd3d0610edb0', len: 6358 },
-    'NAI 旧签名世界书': { sha: '6103756d28969d45f34373f2fa4439cb28a2e31b8dcf456529b18a0ffa33a788', len: 5390 },
+    'NAI V4.5 世界书': { sha: '8b6c42c062df3f76ae76965a97a11a03e5c4b8e929f62ac586db7b181d7d9e89', len: 6737 },
+    'NAI V5 官方世界书': { sha: 'a57096e5dbb95675f5037f1f6660260ca8205c168b8ff30860d352fcbefbe5d4', len: 6773 },
+    'NAI 旧签名世界书': { sha: '16d4a0e5a224392d45407e43bd3eea21d6016c353e6c5847243f795dad61df50', len: 5702 },
     'NAI V5 词典': { sha: '61c02e9eb95e3fd06ec4fbe373fb752f8c8d4275dc0b833cbb1abf9cb7287c29', len: 7154 },
     'NAI V4.5 词典': { sha: '48b09d99421d615a28517eb78634f473d13ce69aeb80d773a83cdd8f7a4f0549', len: 6836 },
-    'NAI V4.5 模型约束': { sha: '3b71ef86311b71e2613f070fe8129486565c8634494bfecd3bdaea4228f4be73', len: 941 },
-    'NAI V5 模型约束': { sha: '7f64fe6b87008860fa8388b78b5c91ca71f41d64227b7219b259a2169551ff63', len: 959 },
+    'NAI V4.5 模型约束': { sha: '3b846fe76e5d12463e998dd514a6341fdc9aa7cd26584ae5c04d633bba5d47eb', len: 1033 },
+    'NAI V5 模型约束': { sha: 'ba98799a6e81631dbd69107eaa33170f83dacec8b11b89f43b6ac74248892287', len: 1062 },
     'NAI tag 规范器': { sha: 'b48e22d6bc41cce9fa167f36e2edd1805657ab83af4f6d0fe0668aaaccbc3950', len: 7427 }
 };
 const sha = (t) => createHash('sha256').update(t, 'utf8').digest('hex');

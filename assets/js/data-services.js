@@ -1493,6 +1493,49 @@ ${content}
         return match ? source.slice(0, match.index).trimEnd() : source;
     };
 
+    const extractBalancedJsonCandidate = (text) => {
+        const str = String(text || '');
+        const startIdx = str.search(/[{[]/);
+        if (startIdx === -1) return str.trim();
+        const openChar = str[startIdx];
+        const closeChar = openChar === '{' ? '}' : ']';
+        let depth = 0;
+        let inString = false;
+        let escaped = false;
+        for (let i = startIdx; i < str.length; i++) {
+            const ch = str[i];
+            if (inString) {
+                if (escaped) { escaped = false; continue; }
+                if (ch === '\\') { escaped = true; continue; }
+                if (ch === '"') inString = false;
+                continue;
+            }
+            if (ch === '"') { inString = true; continue; }
+            if (ch === openChar) depth++;
+            else if (ch === closeChar) {
+                depth--;
+                if (depth === 0) return str.slice(startIdx, i + 1).trim();
+            }
+        }
+        return str.slice(startIdx).trim();
+    };
+
+    const parseJsonLenient = (raw) => {
+        const direct = String(raw || '').trim();
+        try {
+            return JSON.parse(direct);
+        } catch (firstErr) {
+            const fenced = direct.match(/```(?:json)?\s*([\s\S]*?)```/i);
+            const candidate = extractBalancedJsonCandidate(fenced ? fenced[1] : direct);
+            const cleaned = candidate.replace(/,\s*([}\]])/g, '$1');
+            try {
+                return JSON.parse(cleaned);
+            } catch {
+                throw firstErr;
+            }
+        }
+    };
+
     const parseUiTemplateUpdates = (rawContent, expectedTemplates = []) => {
         const source = String(rawContent || '').trim()
             .replace(/^```(?:json)?\s*/i, '')
@@ -1501,16 +1544,45 @@ ${content}
         if (!source) return { updates: [] };
         let parsed;
         try {
-            parsed = JSON.parse(source);
+            parsed = parseJsonLenient(source);
         } catch (error) {
             const parseError = new SyntaxError(`JSON变量块格式错误：${error.message}`);
             parseError.jsonSource = source;
             throw parseError;
         }
-        if (expectedTemplates.length > 1 && Array.isArray(parsed)
-            && parsed.every(item => item && typeof item === 'object' && !Array.isArray(item)
-                && typeof item.id === 'string' && Object.prototype.hasOwnProperty.call(item, 'variables'))) {
-            return { updates: parsed.map(item => ({ id: item.id.trim(), variables: item.variables })) };
+        const isUpdateEntry = (item) => Boolean(
+            item && typeof item === 'object' && !Array.isArray(item)
+            && Object.prototype.hasOwnProperty.call(item, 'variables')
+            && (item.id === undefined || typeof item.id === 'string')
+        );
+        // 兼容 { updates: [...] } 包装格式
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Array.isArray(parsed.updates)) {
+            if (parsed.updates.every(isUpdateEntry)) {
+                return {
+                    updates: parsed.updates.map(item => ({
+                        id: typeof item.id === 'string' ? item.id.trim() : '',
+                        variables: item.variables
+                    }))
+                };
+            }
+        }
+        // 兼容单模板或多模板返回 [{ id, variables }] 数组格式
+        if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(isUpdateEntry)) {
+            return {
+                updates: parsed.map(item => ({
+                    id: typeof item.id === 'string' ? item.id.trim() : '',
+                    variables: item.variables
+                }))
+            };
+        }
+        // 兼容单模板返回 { id, variables } 对象格式
+        if (isUpdateEntry(parsed) && Object.keys(parsed).every(k => k === 'id' || k === 'variables')) {
+            return {
+                updates: [{
+                    id: typeof parsed.id === 'string' ? parsed.id.trim() : '',
+                    variables: parsed.variables
+                }]
+            };
         }
         return { updates: [{ id: '', variables: parsed }] };
     };

@@ -3858,9 +3858,11 @@ let removedProviderConfigCleared = false;
             if (currentCharacterIndex.value !== -1 && characters.value[currentCharacterIndex.value]) {
                 // Only update if different to avoid infinite loops or unnecessary updates
                 const char = characters.value[currentCharacterIndex.value];
-                const characterEntries = normalized.filter(entry => entry.scope !== 'global');
-                if (JSON.stringify(char.worldInfo) !== JSON.stringify(characterEntries)) {
-                    char.worldInfo = characterEntries;
+                if (!char._summary) {
+                    const characterEntries = normalized.filter(entry => entry.scope !== 'global');
+                    if (JSON.stringify(char.worldInfo) !== JSON.stringify(characterEntries)) {
+                        char.worldInfo = characterEntries;
+                    }
                 }
             }
         }, { deep: true });
@@ -3877,9 +3879,11 @@ let removedProviderConfigCleared = false;
             }
             if (currentCharacterIndex.value !== -1 && characters.value[currentCharacterIndex.value]) {
                 const char = characters.value[currentCharacterIndex.value];
-                const characterScripts = normalized.filter(script => script.scope !== 'global');
-                if (JSON.stringify(char.regexScripts) !== JSON.stringify(characterScripts)) {
-                    char.regexScripts = characterScripts;
+                if (!char._summary) {
+                    const characterScripts = normalized.filter(script => script.scope !== 'global');
+                    if (JSON.stringify(char.regexScripts) !== JSON.stringify(characterScripts)) {
+                        char.regexScripts = characterScripts;
+                    }
                 }
             }
         }, { deep: true });
@@ -8963,11 +8967,22 @@ let removedProviderConfigCleared = false;
         };
 
         const clearChat = () => {
-            confirmAction('确定要清空聊天记录吗？记忆也将一并清空，此操作无法撤销。', () => {
+            confirmAction('确定要清空聊天记录吗？记忆也将一并清空，此操作无法撤销。', async () => {
                 clearPendingChatImages();
                 clearPendingCardInteraction();
                 abortConversationBackgroundWork();
                 resetChatRenderWindow();
+                // 若当前角色仍是摘要态，先拉取完整详情，确保开场白/角色正则/角色世界书完整保留
+                if (currentCharacterIndex.value >= 0 && characters.value[currentCharacterIndex.value]?._summary) {
+                    const loadedChar = await ensureCharacterDetailLoaded(currentCharacterIndex.value);
+                    if (loadedChar) {
+                        _isApplyingCharacterScopedData = true;
+                        applyCharacterScopedResources(loadedChar);
+                        finishApplyingCharacterScopedData();
+                        enforceSpecialRules();
+                        enforceVoiceRules();
+                    }
+                }
                 chatHistory.value = [];
                 if (currentCharacter.value && currentCharacter.value.first_mes) {
                     chatHistory.value.push({
@@ -8981,7 +8996,7 @@ let removedProviderConfigCleared = false;
                 if (acpState.authenticated || settings.modelProviderId === acpProvider.ACP_PROVIDER_ID) {
                     resetCurrentAcpSession(true);
                 }
-                saveData();
+                saveData({ saveCharacters: false });
                 showToast('聊天记录、记忆和变量记录已清空', 'success');
             });
         };
@@ -9180,14 +9195,17 @@ let removedProviderConfigCleared = false;
                 ? Math.max(4, Math.min(10, uiTemplateAnalysisDepth))
                 : 4;
             const sourceMessages = getPostprocessedChatMessages(contextMessages, { includeSystem: false })
-                .map(m => ({
-                    role: m.role,
-                    name: m.role === 'user' ? user.name : (m.name || currentCharacter.value.name),
-                    content: replaceUserNamePlaceholder(appendMessageImageDescriptions(
-                        m,
-                        parseCot(stripUiTemplateUpdateBlock(m.content || '')).main
-                    ))
-                }));
+                .map(m => {
+                    const strippedMain = parseCot(stripUiTemplateUpdateBlock(m.content || '')).main;
+                    const cleanBody = (typeof window.RPHubModules?.perf?.stripHeavyMarkupForMemory === 'function')
+                        ? window.RPHubModules.perf.stripHeavyMarkupForMemory(strippedMain)
+                        : strippedMain;
+                    return {
+                        role: m.role,
+                        name: m.role === 'user' ? user.name : (m.name || currentCharacter.value.name),
+                        content: replaceUserNamePlaceholder(appendMessageImageDescriptions(m, cleanBody || strippedMain))
+                    };
+                });
             const recentMessages = sourceMessages.slice(-normalizedUiTemplateAnalysisDepth);
 
             const fallbackModel = (settings.uiTemplateModel || '').trim();
@@ -9218,12 +9236,13 @@ let removedProviderConfigCleared = false;
 
                 await Promise.all(templates.map(async (template) => {
                     const model = fallbackModel;
+                    const uiTarget = resolveProviderRequestTarget(model, settings.uiTemplateModelProviderId);
                     try {
                         const currentVariableJson = JSON.stringify(template.variableState || {}, null, 2);
                         const variableSchemaText = stringifyUiSchema(template.variableSchema).trim();
                         const result = await requestTrackedChatCompletion({
                             providerId: settings.uiTemplateModelProviderId,
-                            model, temperature: 0.4, stream: false,
+                            model, temperature: 0.2, stream: false,
                             messages: [
                                 {
                                     role: 'system',
@@ -9237,6 +9256,7 @@ let removedProviderConfigCleared = false;
                                 },
                                 { role: 'user', content: JSON.stringify({ recentMessages }, null, 2) }
                             ],
+                            ...(uiTarget.kind === 'acp' ? { reasoningEffort: 'minimal', resetSession: true } : {}),
                             signal: updateRun.signal
                         }, 'ui_template');
                         if (!isCurrentRun()) return;
@@ -11815,10 +11835,11 @@ let removedProviderConfigCleared = false;
 
         const isMessageThinkingOrRunning = (message) => {
             const isLast = chatHistory.value && chatHistory.value[chatHistory.value.length - 1] === message;
-            if (isLast && isThinking.value) return true;
-            if (getCurrentThinkingToolCall(message)) return true;
+            if (!isLast) return false;
+            if (isThinking.value) return true;
+            if ((isGenerating.value || isRemoteGenerating.value) && getCurrentThinkingToolCall(message)) return true;
             const cotInfo = parseCot(message.content || '');
-            if (isLast && (isGenerating.value || isRemoteGenerating.value) && cotInfo.cot && !cotInfo.isFinished) {
+            if ((isGenerating.value || isRemoteGenerating.value) && cotInfo.cot && !cotInfo.isFinished) {
                 return true;
             }
             return false;
@@ -14673,7 +14694,9 @@ let removedProviderConfigCleared = false;
                 _isApplyingCharacterScopedData = true;
                 currentCharacterIndex.value = lastActiveCharacterId.value;
                 resetChatRenderWindow();
-                const char = characters.value[currentCharacterIndex.value];
+                // 恢复上次活跃角色前必须先拉取完整角色卡详情，避免仅用摘要态导致开场白/角色世界书/角色正则缺失
+                const char = (await ensureCharacterDetailLoaded(currentCharacterIndex.value))
+                    || characters.value[currentCharacterIndex.value];
 
                 // Load Chat History for this character
                 try {
