@@ -4,8 +4,8 @@
 (function () {
     const ACP_PROVIDER_ID = 'antigravity-acp';
     const DEFAULT_ACP_ENDPOINT = '/api/v1/acp';
-    const DEFAULT_TIMEOUT_MS = 120000;
-    const CONTROL_TIMEOUT_MS = 15000;
+    const DEFAULT_TIMEOUT_MS = 300000;
+    const CONTROL_TIMEOUT_MS = 30000;
     const LOGIN_TIMEOUT_MS = 180000;
 
     const AUTH_METHOD_LABELS = Object.freeze({
@@ -106,7 +106,10 @@
             return 'ACP 桥接服务未就绪（返回 404），请确认服务已更新并正确配置了 /api/v1/acp 或远程桥接地址';
         }
         if (statusCode === 504 || lower.includes('timeout') || lower.includes('超时')) {
-            return 'Antigravity ACP 响应超时，请稍后重试';
+            const stageMatch = raw.match(/（([^）]+)）/);
+            return stageMatch
+                ? `Antigravity ACP 响应超时（${stageMatch[1]}），请稍后重试`
+                : 'Antigravity ACP 响应超时，请稍后重试';
         }
         if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('load failed')) {
             return '无法连接到 Antigravity ACP 桥接服务，请确认本地/电脑端桥接进程正在运行、地址可达且防火墙已放行';
@@ -175,7 +178,7 @@
     const fetchStatus = ({ endpoint = '', bridgeToken = '', includeQuota = true, refresh = false, signal } = {}) => {
         const base = resolveAcpBaseUrl(endpoint);
         const query = `?quota=${includeQuota ? '1' : '0'}${refresh ? '&refresh=1' : ''}`;
-        return fetchControlJson(`${base}/status${query}`, { method: 'GET', bridgeToken, timeoutMs: 25000, signal });
+        return fetchControlJson(`${base}/status${query}`, { method: 'GET', bridgeToken, timeoutMs: 45000, signal });
     };
 
     const fetchModels = async ({ endpoint = '', bridgeToken = '', refresh = false, signal } = {}) => {
@@ -183,7 +186,7 @@
         const data = await fetchControlJson(`${base}/models${refresh ? '?refresh=1' : ''}`, {
             method: 'GET',
             bridgeToken,
-            timeoutMs: 30000,
+            timeoutMs: 45000,
             signal
         });
         const models = Array.isArray(data?.models) ? data.models : [];
@@ -457,6 +460,11 @@
                     dispatchEvent();
                     return;
                 }
+                if (line.startsWith(':')) {
+                    // SSE 注释心跳（: ping），仅保持连接存活，不重置业务空闲超时。
+                    return;
+                }
+                touch();
                 if (line.startsWith('event:')) {
                     currentEvent = line.slice(6).trim() || 'message';
                 } else if (line.startsWith('data:')) {
@@ -477,7 +485,6 @@
             try {
                 while (true) {
                     const chunk = await reader.read();
-                    touch();
                     if (chunk.done) break;
                     feed(decoder.decode(chunk.value, { stream: true }));
                     if (streamError) break;

@@ -124,6 +124,8 @@ export const createRphubServer = (overrides = {}) => {
             }
         });
     });
+    // 关闭 Node 默认 300s requestTimeout，防止长流式 SSE（ACP / 实时事件 / LLM 代理）被误杀
+    server.requestTimeout = 0;
 
     const close = async () => {
         eventBus.dispose();

@@ -21,7 +21,8 @@ const parseCot = (text) => {
     if (parseCotCache.has(text)) return parseCotCache.get(text);
 
     // 重复开标签仍属于分析；只有真正的闭合标签才能放行正文。
-    const tokens = /<(html|script|style|ui_template_updates)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|<!--[\s\S]*?(?:-->|$)|```[\s\S]*?(?:```|$)|`[^`\r\n]*`|<\s*(\/?)\s*(thinking|think|cot)\s*>|<\/?[a-zA-Z][\w:-]*(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
+    // 兼容 Gemini / Claude 可能输出的 <thought> / <antThinking> 以及标准 <thinking> / <think> / <cot>。
+    const tokens = /<(html|script|style|ui_template_updates)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|<!--[\s\S]*?(?:-->|$)|```[\s\S]*?(?:```|$)|`[^`\r\n]*`|<\s*(\/?)\s*(thinking|think|thought|antthinking|cot)\s*>|<\/?[a-zA-Z][\w:-]*(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
     const openTags = [];
     const ranges = [];
     let blockStart = 0;
@@ -51,7 +52,7 @@ const parseCot = (text) => {
         cursor = match.index + match[0].length;
     }
     // 流式拆开的标签暂不展示，下一段到达后会重新解析完整文本。
-    append(text.slice(cursor).replace(/<\s*\/?\s*(?:t|th|thi|thin|think|thinki|thinkin|thinking|c|co|cot)?\s*$/i, ''));
+    append(text.slice(cursor).replace(/<\s*\/?\s*(?:t|th|thi|thin|think|thinki|thinkin|thinking|tho|thou|thoug|though|thought|a|an|ant|antt|antth|antthi|antthin|antthink|antthinki|antthinkin|antthinking|c|co|cot)?\s*$/i, ''));
 
     if (openTags.length) ranges.push({ start: blockStart, end: text.length });
     const rawCot = cotContent.trim();

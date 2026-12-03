@@ -26,11 +26,12 @@ const PROTOCOL_VERSION = 1;
 const CLIENT_INFO = { name: 'RPHub', version: '2.0.3' };
 const MAX_CACHED_SESSIONS = 4;
 const SESSION_IDLE_TTL_MS = 10 * 60 * 1000;
-const DEFAULT_INIT_TIMEOUT_MS = 15000;
-const DEFAULT_RPC_TIMEOUT_MS = 30000;
+const DEFAULT_INIT_TIMEOUT_MS = 30000;
+const DEFAULT_RPC_TIMEOUT_MS = 60000;
 const DEFAULT_AUTH_TIMEOUT_MS = 180000;
 const DEFAULT_HEADLESS_LOGIN_TTL_MS = 5 * 60 * 1000;
-const DEFAULT_CHAT_IDLE_TIMEOUT_MS = 120000;
+const DEFAULT_CHAT_IDLE_TIMEOUT_MS = 300000;
+const CANCEL_GRACE_TIMEOUT_MS = 6000;
 
 // 脱敏日志：防止任何意外的 token/bearer/key/oauth code 字符串落入控制台。
 export const sanitizeLogText = (value, maxLen = 400) => {
@@ -1063,6 +1064,8 @@ export class AcpRuntimeBridge {
             let cancelSent = false;
             let timedOut = false;
             let idleTimer = null;
+            let cancelGraceTimer = null;
+            let forceSettlePrompt = null;
             const idleLimit = Math.max(5000, Number(timeoutMs) || DEFAULT_CHAT_IDLE_TIMEOUT_MS);
 
             const sendCancel = () => {
@@ -1071,6 +1074,12 @@ export class AcpRuntimeBridge {
                 try {
                     this._sendNotification('session/cancel', { sessionId });
                 } catch { }
+                // 若 Runtime 在收到 session/cancel 后仍未及时结束 session/prompt，
+                // 宽限期满后强制结束本轮，避免全局 _turnQueue 永久卡死导致后续所有请求超时。
+                clearTimeout(cancelGraceTimer);
+                cancelGraceTimer = setTimeout(() => {
+                    forceSettlePrompt?.({ stopReason: 'cancelled', _forcedCancel: true });
+                }, CANCEL_GRACE_TIMEOUT_MS);
             };
 
             const touchIdleTimer = () => {
@@ -1120,11 +1129,17 @@ export class AcpRuntimeBridge {
 
             try {
                 // 不给 _sendRequest 设总时长硬超时，由 idleTimer 按「无响应间隔」控制超时，
-                // 持续流式输出的长 RP 回复不会被误杀。
-                const promptResult = await this._sendRequest('session/prompt', {
+                // 持续流式输出的长 RP 回复不会被误杀；但取消/超时后有宽限兜底，防止 _turnQueue 死锁。
+                const forceCancelPromise = new Promise((resolve) => {
+                    forceSettlePrompt = resolve;
+                });
+                const promptRpcPromise = this._sendRequest('session/prompt', {
                     sessionId,
                     prompt: currentPlan.promptBlocks
                 }, 0);
+                // 防止强制退出后底层 RPC 晚到 reject 造成 unhandledRejection
+                promptRpcPromise.catch(() => {});
+                const promptResult = await Promise.race([promptRpcPromise, forceCancelPromise]);
 
                 if (timedOut) {
                     const err = new Error('Antigravity ACP 响应超时，请稍后重试');
@@ -1183,6 +1198,8 @@ export class AcpRuntimeBridge {
                 throw error;
             } finally {
                 clearTimeout(idleTimer);
+                clearTimeout(cancelGraceTimer);
+                forceSettlePrompt = null;
                 signal?.removeEventListener('abort', onAbort);
                 this.activeTurnsBySession.delete(sessionId);
                 this.activeTurnsById.delete(turnId);

@@ -251,6 +251,12 @@ export const createAcpHttpHandler = ({
                     ...resolveCors(req)
                 });
                 res.flushHeaders?.();
+                // 定期发送 SSE 注释心跳，防止长思考期间被反代/路由器/浏览器断连。
+                const heartbeatTimer = setInterval(() => {
+                    if (!res.writableEnded && !res.destroyed) {
+                        res.write(': ping\n\n');
+                    }
+                }, 15000);
 
                 try {
                     const result = await acpBridge.runChatTurn({
@@ -296,6 +302,7 @@ export const createAcpHttpHandler = ({
                         });
                     }
                 } finally {
+                    clearInterval(heartbeatTimer);
                     res.off('close', onClientClose);
                     if (!res.writableEnded) res.end();
                 }

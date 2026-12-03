@@ -12,6 +12,9 @@
 
 FROM nginx:alpine
 
+LABEL net.unraid.docker.icon="https://github.com/WLGH01.png" \
+      net.unraid.docker.webui="http://[IP]:[PORT:80]/"
+
 # 同步服务只用 Node 内置模块（零 npm 依赖）；同时通过 Google 官方安装脚本内置
 # Antigravity CLI（agy，官方自动匹配 linux_amd64_musl / linux_arm64_musl 并校验 SHA-512），
 # 让 Unraid / Docker 容器开箱即可使用原生 Google Antigravity ACP Provider。

@@ -848,13 +848,18 @@
                                         </label>
                                     </div>
                                     <div v-if="isGeminiModel" class="rounded-xl bg-gray-50">
-                                        <label class="flex cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold text-gray-600 transition-colors hover:bg-gray-100">
+                                        <label v-if="!isCurrentChatModelAcp" class="flex cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold text-gray-600 transition-colors hover:bg-gray-100">
                                             <span>Gemini抗截断</span>
                                             <span class="relative inline-flex flex-none items-center">
                                                 <input v-model="settings.preventTruncation" @change="$event.target.checked && (settings.stream = true)" type="checkbox" class="settings-toggle-input sr-only">
                                                 <span class="settings-toggle settings-toggle--compact settings-toggle--solid"></span>
                                             </span>
                                         </label>
+                                        <div v-else class="flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs text-gray-400"
+                                            title="Google Antigravity ACP 使用官方原生流式通道，不走 OpenAI 网关的 output_reply 抗截断，也不影响 COT 分析过程">
+                                            <span class="font-semibold">Gemini抗截断</span>
+                                            <span class="text-[11px]">ACP 原生免开关</span>
+                                        </div>
                                     </div>
                                 </div>
                             </div>

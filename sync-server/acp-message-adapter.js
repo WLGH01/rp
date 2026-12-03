@@ -79,6 +79,7 @@ export const buildRpSystemPrompt = (systemSegments = []) => {
         'Follow the RPHub system instructions, character card, worldbook entries, and conversation context below faithfully.',
         'Important constraints:',
         '- Output ONLY the roleplay / requested text response directly.',
+        '- Preserve ALL RPHub formatting tags required by the instructions below (such as <cot>/<thinking> analysis blocks, image###...### tags, [[voice:...]] tags, <ui_template_updates>, and <rphub_tool_call> blocks when tools are provided).',
         '- Do NOT invoke coding, filesystem, shell, terminal, or workspace tools.',
         '- Do NOT mention local directories, repositories, IDE tools, or coding-agent workflows.'
     ].join('\n');
@@ -113,7 +114,23 @@ export const splitRphubMessages = (messages = []) => {
         if (!raw || typeof raw !== 'object') continue;
         const role = normalizeRole(raw.role);
         const name = String(raw.name || '').trim();
-        const { text, images } = extractMessageParts(raw.content);
+        const extracted = extractMessageParts(raw.content);
+        let text = extracted.text;
+        const images = extracted.images;
+        if (role === 'assistant' && Array.isArray(raw.tool_calls) && raw.tool_calls.length) {
+            const callBlocks = raw.tool_calls.map((call) => {
+                const fnName = String(call?.function?.name || call?.name || '').trim();
+                if (!fnName) return '';
+                let argsVal = call?.function?.arguments ?? call?.arguments ?? {};
+                if (typeof argsVal === 'string') {
+                    try { argsVal = JSON.parse(argsVal); } catch { /* keep raw string */ }
+                }
+                return `<rphub_tool_call>${JSON.stringify({ name: fnName, arguments: argsVal })}</rphub_tool_call>`;
+            }).filter(Boolean).join('\n');
+            if (callBlocks) {
+                text = text.trim() ? `${text.trim()}\n${callBlocks}` : callBlocks;
+            }
+        }
         const trimmed = text.trim();
 
         if (role === 'system') {

@@ -1887,7 +1887,9 @@ let removedProviderConfigCleared = false;
 
         const currentModelMode = ref('quality');
         const isGeminiModel = computed(() => /gemini/i.test(String(settings.model || '')));
-        const isTruncationEnabled = computed(() => isGeminiModel.value && settings.preventTruncation);
+        const isCurrentChatModelAcp = computed(() => resolveProviderRequestTarget(settings.model, settings.modelProviderId).kind === 'acp');
+        // ACP 原生流式不走 OpenAI output_reply 工具抗截断，不能误关 COT 预设。
+        const isTruncationEnabled = computed(() => isGeminiModel.value && !isCurrentChatModelAcp.value && settings.preventTruncation);
         // 槽位：{ model, providerId }。providerId 是「这条槽位往哪个地址发请求」的唯一依据，
         // 与设置页里正在编辑的地址（settings.apiProviderId）解耦。
         const chatModelSlots = computed(() => {
@@ -8730,14 +8732,52 @@ let removedProviderConfigCleared = false;
             }
         }));
 
-        const buildActiveToolSystemPrompt = (tools) => {
+        const buildActiveToolSystemPrompt = (tools, { isAcp = false } = {}) => {
             if (tools.length === 0) return '';
             return BUILTIN_PROMPTS.buildActiveToolSystemPrompt({
                 tools,
                 reminder: getActiveToolLatestUserReminder(),
                 aggressivenessLabel: getActiveToolAggressivenessLabel(),
-                maxRounds: ACTIVE_TOOL_MAX_AUTO_CONTINUE
+                maxRounds: ACTIVE_TOOL_MAX_AUTO_CONTINUE,
+                isAcp
             });
+        };
+        const ACP_TOOL_CALL_BLOCK_RE = /<rphub_tool_call>\s*([\s\S]*?)\s*<\/rphub_tool_call>/gi;
+        const stripAcpToolCallTags = (text, isGeneratingState = false) => {
+            let out = String(text || '').replace(ACP_TOOL_CALL_BLOCK_RE, '');
+            if (isGeneratingState) {
+                const openIdx = out.toLowerCase().lastIndexOf('<rphub_tool_call');
+                if (openIdx !== -1) out = out.slice(0, openIdx);
+            }
+            return out;
+        };
+        const extractAcpToolCalls = (rawText, allowedTools = []) => {
+            const source = String(rawText || '');
+            const allowedNames = new Set((Array.isArray(allowedTools) ? allowedTools : []).map(t => t?.callName).filter(Boolean));
+            const toolCalls = [];
+            let index = 0;
+            for (const match of source.matchAll(ACP_TOOL_CALL_BLOCK_RE)) {
+                if (toolCalls.length >= 5) break;
+                const jsonText = String(match[1] || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+                if (!jsonText) continue;
+                try {
+                    const parsed = JSON.parse(jsonText);
+                    const name = String(parsed?.name || parsed?.tool || parsed?.function?.name || '').trim();
+                    if (!name || (allowedNames.size && !allowedNames.has(name))) continue;
+                    const rawArgs = parsed?.arguments ?? parsed?.args ?? parsed?.function?.arguments ?? {};
+                    const argsString = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs || {});
+                    toolCalls.push({
+                        id: `acp_call_${generateUUID()}`,
+                        index: index++,
+                        type: 'function',
+                        function: { name, arguments: argsString }
+                    });
+                } catch {
+                    // 忽略无法解析的工具块
+                }
+            }
+            const cleanedText = toolCalls.length ? source.replace(ACP_TOOL_CALL_BLOCK_RE, '').trim() : source;
+            return { toolCalls, cleanedText };
         };
         const usesThinkingCotTag = (model) => /(?:deepseek|glm|kimi)/i.test(String(model || ''));
         const getMessageThinkingText = (message, includeNativeReasoning = true) => {
@@ -8784,7 +8824,7 @@ let removedProviderConfigCleared = false;
             const obfuscateInput = !isAcpRequest && /gemini/i.test(String(requestModel || ''));
             const latestUserMessage = [...chatHistory.value].reverse().find(message => message?.role === 'user');
             const latestUserIndex = chatHistory.value.indexOf(latestUserMessage);
-            const requestTools = (!isAcpRequest && activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE) ? getEnabledActiveTools() : [];
+            const requestTools = (activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE) ? getEnabledActiveTools() : [];
 
             if (!currentCharacter.value) {
                 showToast('请先选择一个角色', 'error');
@@ -8901,7 +8941,7 @@ let removedProviderConfigCleared = false;
                 && postprocessedChatHistory.length > memorySettings.summaryKeepFloors;
             if (memoryCitationEnabled) systemPromptParts.push(BUILTIN_PROMPTS.memoryCitationInstruction);
 
-            const activeToolPrompt = buildActiveToolSystemPrompt(requestTools);
+            const activeToolPrompt = buildActiveToolSystemPrompt(requestTools, { isAcp: isAcpRequest });
             if (activeToolPrompt) systemPromptParts.push(activeToolPrompt);
             else if (activeToolDepth > 0) systemPromptParts.push('本轮工具调用已结束，请依据已有结果完成回复，不再调用工具；无法确认的信息明确说明。');
 
@@ -9353,6 +9393,21 @@ let removedProviderConfigCleared = false;
                     }
                 }, activeToolDepth > 0 ? 'tool_continuation' : 'chat');
                 if (requestSignal.aborted) throw createAbortReason();
+                if (isAcpRequest && requestTools.length > 0 && !responseResult.toolCalls.length && responseResult.content) {
+                    const extracted = extractAcpToolCalls(responseResult.content, requestTools);
+                    if (extracted.toolCalls.length > 0) {
+                        responseResult.toolCalls = extracted.toolCalls;
+                        responseResult.content = extracted.cleanedText;
+                        responseResult.assistantMessage = {
+                            role: 'assistant',
+                            content: extracted.cleanedText,
+                            tool_calls: extracted.toolCalls
+                        };
+                        if (assistantMessage && typeof assistantMessage.content === 'string') {
+                            assistantMessage.content = stripAcpToolCallTags(assistantMessage.content, false).trim();
+                        }
+                    }
+                }
                 if (activeToolDepth > 0 && !responseResult.toolCalls.length && !responseResult.content.trim()) {
                     throw new Error('工具调用完成，但 API 未返回正文，请重新尝试。');
                 }
@@ -10586,7 +10641,10 @@ let removedProviderConfigCleared = false;
                     ],
                     signal
                 }, 'tag_lookup');
-                const firstLine = String(result?.content || '')
+                const cleanedTagReply = parseCot(String(result?.content || '')).main
+                    .replace(/^```(?:text|markdown)?\s*/i, '')
+                    .replace(/\s*```$/, '');
+                const firstLine = cleanedTagReply
                     .split('\n')
                     .map(line => line.trim())
                     .filter(Boolean)[0] || '';
@@ -13778,7 +13836,7 @@ let removedProviderConfigCleared = false;
         });
         // 解析并截断生成的包含 HTML UI 的正文，避免闪屏问题
         const processMainContent = (mainText, isGeneratingState) => {
-            mainText = stripUiTemplateUpdateBlock(mainText);
+            mainText = stripAcpToolCallTags(stripUiTemplateUpdateBlock(mainText), isGeneratingState);
             if (!isGeneratingState) return { text: mainText, showSpinner: false };
             const imageStart = cardUtils.findLastUnprotectedMatch(mainText, /image###/gi)?.index ?? -1;
             if (imageStart !== -1) {
@@ -14012,7 +14070,7 @@ let removedProviderConfigCleared = false;
             adminGenerateInvite, adminRevokeInvite, importLegacyServerData, importLegacyBrowserData,
             showCharacterExportModal, openCharacterExportModal, confirmCharacterExport, // Character Export Modal
             updateModalRef, latestUpdateConfig,
-            showConfirmModal, confirmMessage, modelMode, isGeminiModel, isTruncationEnabled, isPresetEnabled, chatModelSlots, selectChatModelSlot, reasoningEffortSlider, reasoningEffortLabel, showNoMemoryNeededModal, // Export for template
+            showConfirmModal, confirmMessage, modelMode, isGeminiModel, isCurrentChatModelAcp, isTruncationEnabled, isPresetEnabled, chatModelSlots, selectChatModelSlot, reasoningEffortSlider, reasoningEffortLabel, showNoMemoryNeededModal, // Export for template
             isGenerating, isRemoteGenerating, remoteEstimatedTime, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, isRecognizingImages, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
             user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             // 生图方式与 SD 专用

@@ -137,6 +137,7 @@ const server = http.createServer((req, res) => {
     });
     res.end(notFound);
 });
+server.requestTimeout = 0;
 
 const shutdown = () => {
     log('[ACP Bridge] 正在关闭...');
