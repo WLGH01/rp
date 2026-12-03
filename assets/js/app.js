@@ -1267,6 +1267,13 @@ let removedProviderConfigCleared = false;
                         await scrollChatToBottom();
                     } catch { }
                 }
+            } else if (evt.entity === 'classic_memories' && !isGenerating.value && !isClassicBatchExtracting.value && currentCharacter.value?.uuid) {
+                const activeScope = getStoryBranchScopeId(currentCharacter.value.uuid);
+                if (evt.scopeId === activeScope) {
+                    try {
+                        await loadCharacterMemories(activeScope, ' (remote sync)');
+                    } catch { }
+                }
             } else if (evt.entity === 'settings') {
                 serverClient.ensureBundleLoaded(true).then(syncSecretStatusFromServer).catch(() => {});
             }
@@ -13121,19 +13128,24 @@ let removedProviderConfigCleared = false;
             }
             if (!isCurrentRequest()) return false;
             abortConversationBackgroundWork();
-            await flushPendingChatHistorySave();
-            if (!isCurrentRequest()) return false;
+            // 同步快照当前角色状态（必须在任何 await 之前抓取）：
+            // 切卡时 selectCharacter 会后台异步调用本函数并立即把 chatHistory / classicMemories
+            // 切换为新角色数据；若在 await flushPendingChatHistorySave() 之后再读响应式 ref，
+            // 会把新角色的记忆/聊天记录错误写回旧角色的 storyScopeId，导致旧角色记忆被覆盖清空。
             updateCurrentStoryBranchSummary();
-            const historySource = chatHistory.value;
-            const classicMemorySource = classicMemories.value;
+            const historySource = Array.isArray(chatHistory.value) ? [...chatHistory.value] : [];
+            const classicMemoriesLoadedAtSnapshot = _classicMemoriesLoaded;
+            const classicMemorySource = Array.isArray(classicMemories.value) ? [...classicMemories.value] : [];
             const branchState = {
                 activeBranchId: activeStoryBranchId.value,
                 branches: cloneForStorage(storyBranches.value)
             };
             saveGlobalUiTemplateRuntimeForCharacter();
+            await flushPendingChatHistorySave();
             await saveChatHistoryNow(storyScopeId, historySource);
-            await saveClassicMemoriesNow(storyScopeId, classicMemorySource);
-            if (!isCurrentRequest()) return false;
+            if (classicMemoriesLoadedAtSnapshot) {
+                await saveClassicMemoriesNow(storyScopeId, classicMemorySource);
+            }
             await Promise.all([
                 saveStoryBranchesForCharacter(char, branchState),
                 saveMemorySettingsNow(),
@@ -13502,8 +13514,10 @@ let removedProviderConfigCleared = false;
             const previousCharacterIndex = currentCharacterIndex.value;
             abortClassicBatchExtraction();
             if (previousCharacterIndex !== -1) {
-                // 不阻塞新角色卡读取，后台异步落盘上一个角色的分支摘要
-                saveCurrentStoryBranchState(switchEpoch).catch(() => {});
+                // 不阻塞新角色卡读取，后台异步落盘上一个角色的快照；
+                // 并挂到 _characterSwitchSavePromise，确保下一次切回该角色时先等落盘完成。
+                const prevSave = saveCurrentStoryBranchState(switchEpoch).catch(() => {});
+                _characterSwitchSavePromise = _characterSwitchSavePromise.then(() => prevSave, () => prevSave);
             }
             if (!isLatestSwitch()) return;
 
@@ -13604,7 +13618,8 @@ let removedProviderConfigCleared = false;
                 if (isNewImport) showAutoImageGenModal.value = true;
             }
 
-            _characterSwitchSavePromise = setStoredValue('last_active_char', index).catch(() => {});
+            const saveLastActiveChar = () => setStoredValue('last_active_char', index).catch(() => {});
+            _characterSwitchSavePromise = _characterSwitchSavePromise.then(saveLastActiveChar, saveLastActiveChar);
             return isLatestSwitch();
             } finally {
                 if (isLatestSwitch()) switchingCharacterIndex.value = -1;

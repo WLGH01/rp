@@ -501,7 +501,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             'dynamic pose', 'vanishing point', 'horizon'
         ]],
         ['视线 · 朝向', [
-            'looking at viewer', 'looking back', 'looking to the side',
+            'looking at viewer', 'looking back', 'looking to the side', 'sideways glance',
             'looking down', 'looking up', 'looking ahead', 'looking afar', 'looking at object',
             'looking outside', 'looking over eyewear', 'eye contact'
         ]],
@@ -516,22 +516,31 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             'empty eyes', 'sparkle', 'lipstick'
         ]],
         ['姿势 · 动作', [
-            'standing', 'sitting', 'kneeling', 'squatting', 'lying', 'on back', 'on stomach',
-            'on side', 'wariza', 'seiza', 'indian style', 'crossed legs', 'spread legs', 'legs apart',
-            'walking', 'running', 'jumping', 'crawling', 'leaning forward', 'leaning back',
-            'bent over', 'stretching', 'arched back', 'head back', 'arms up', 'arms behind back',
-            'arm up', 'hand up', 'hands on own hips', 'hand on own chest', 'crossed arms',
-            'clenched hand', 'holding', 'knees up', 'on floor', 'sitting on lap',
-            'straddling', 'sleeping', 'eating', 'drinking', 'cooking', 'bathing', 'showering',
-            'reading', 'writing', 'dancing', 'fighting'
+            'standing', 'sitting', 'kneeling', 'on one knee', 'squatting', 'lying', 'on back',
+            'on stomach', 'on side', 'sprawled', 'all fours', 'fetal position', 'wariza', 'seiza',
+            'indian style', 'crossed legs', 'spread legs', 'legs apart', 'walking', 'running',
+            'jumping', 'crawling', 'leaning', 'leaning forward', 'leaning back', 'against wall',
+            'bent over', 'stretching', 'arched back', 'head back', 'head tilt', 'arms up',
+            'arms behind back', 'arms at sides', 'arm up', 'hand up', 'hands up',
+            'hands on own hips', 'hand on own chest', 'hand on own face', 'hand to own mouth',
+            'hand over own mouth', 'covering face', 'finger to mouth', 'crossed arms',
+            'clenched hand', 'hand in pocket', 'hands in pockets', 'hands on lap', 'hand on own knee',
+            'holding', 'knees up', 'on floor', 'sitting on lap', 'straddling', 'floating hair',
+            'sleeping', 'eating', 'drinking', 'cooking', 'bathing', 'showering', 'reading',
+            'writing', 'dancing', 'fighting'
         ]],
         ['互动 · 双人以上', [
-            'hug', 'hug from behind', 'holding hands', "hand on another's shoulder",
-            "hand on another's head", "hand on another's face", "hands on another's hips",
-            'arm around waist', "grabbing another's hair", "grabbing another's chin",
-            "grabbing another's hand", "grabbing another's arm", "grabbing another's ass",
-            "grabbing another's breast", 'grabbing from behind', 'headpat', 'kiss', 'kissing cheek',
-            'face-to-face', 'carrying', 'princess carry', 'piggyback', 'lap pillow', 'on lap',
+            'hug', 'hug from behind', 'holding hands', 'interlocked fingers',
+            "hand on another's shoulder", "hand on another's head", "hand on another's face",
+            "hand on another's chest", "hand on another's waist", "hands on another's hips",
+            "hand on another's thigh", "hand on another's neck", 'arm around waist',
+            "grabbing another's hair", "grabbing another's chin", "grabbing another's hand",
+            "grabbing another's arm", "grabbing another's ass", "grabbing another's breast",
+            'grabbing from behind', 'collar grab', 'clothes grab', 'clothes pull', 'neck grab',
+            'shoulder grab', 'skirt pull', 'shirt pull', 'strangling', 'kabedon', 'pinned',
+            'headpat', 'kiss', 'kissing cheek', 'cheek-to-cheek', 'forehead-to-forehead',
+            'face-to-face', 'back-to-back', 'leaning on person', 'sitting on person', 'leg lock',
+            'carrying', 'princess carry', 'piggyback', 'lap pillow', 'on lap',
             'looking at another', 'reaching towards viewer', 'outstretched hand', 'beckoning',
             'waving', 'salute', 'peace sign', 'thumbs up', 'pointing', 'pointing at viewer',
             'patting', 'groping', 'pulling', 'pushing', 'tackle', 'wrestling', 'licking', 'biting'
@@ -553,10 +562,10 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             'bare shoulders', 'off shoulder', 'sleeveless', 'strapless', 'cleavage', 'underboob',
             'sideboob', 'clothes lift', 'skirt lift', 'shirt lift', 'dress lift', 'panty pull',
             'panty lift', 'undressing', 'partially undressed', 'unbuttoned', 'open clothes',
-            'loose clothes', 'tight clothes', 'torn clothes', 'wet clothes', 'wet shirt',
-            'see-through clothes', 'no bra', 'no panties', 'topless', 'bottomless', 'nude',
-            'completely nude', 'wardrobe malfunction', 'nipple slip', 'areola slip', 'upskirt',
-            'cameltoe'
+            'loose clothes', 'tight clothes', 'taut clothes', 'wind lift', 'torn clothes',
+            'wet clothes', 'wet shirt', 'see-through clothes', 'no bra', 'no panties', 'topless',
+            'bottomless', 'nude', 'completely nude', 'wardrobe malfunction', 'nipple slip',
+            'areola slip', 'upskirt', 'cameltoe'
         ]],
         ['身体 · 种族特征', [
             'breasts', 'large breasts', 'medium breasts', 'small breasts', 'flat chest', 'nipples',
@@ -837,36 +846,36 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         if (key === 'anima') {
             return [
                 '<模型约束 · Anima（Forge 架构档位 anima）>',
-                '- 文本编码器是 Qwen3-0.6B + T5（接近大语言模型），**天生更懂自然语言**：官方模型卡明确它在「标签、自然语言、以及两者的组合」上训练。最优解是**混合模式** —— 用标签控制结构与精度，用自然语言描述氛围与构图。',
-                '- 三层结构：① 硬锚点（真实 Danbooru 标签：人数、角色名、作品名、发色瞳色、服装、姿势）② 视觉短语（cherry blossom blizzard 这类短词组）③ 自然语言叙事（完整英文句子写空间关系、互动动作、光影与构图取景）。',
-                '- 预算：Forge 为 Anima 保留的**最小上下文是 512 token**（写超了不是截断，上下文会跟着变长）；数量下限见上方「信息量下限」一节，纯自然语言至少写满 2 句，太短会出意外结果，也不要为凑数堆词。',
-                '- 标签顺序：[质量/元信息/年代/安全级别] → [人数] → [角色] → [作品] → [画师] → [一般标签]；同一段内的顺序随意。',
+                '- 文本编码器是 Qwen3-0.6B + T5（接近大语言模型），**天生更懂自然语言**：官方模型卡明确它在「标签、自然语言、以及两者的组合」上训练。最优解是**混合模式** —— 用精炼 Danbooru 标签锁定硬特征，用自然语言精确刻画空间动作与分镜。',
+                '- 三层结构：① 硬锚点（真实 Danbooru 标签：人数、角色名、作品名、固定外貌、当下服装状态、核心姿势/互动 tag）② 视觉短语（如 dappled sunlight / wind-blown hair）③ 自然语言分镜（2～3 句完整英文句子写清空间位置、动作轨迹、接触点与光影）。',
+                '- 预算与长度：Forge 为 Anima 保留的保底上下文是 512 token；**最低不少于 45 个 Danbooru tag + 2～3 句英文自然语言（合计最低 120 token，建议 150～320 token，稳控在 512 token 内）**。训练时做过随机 tag dropout，宁可把核心动作和接触点写准，也不要靠重复近义词灌水。',
+                '- 标签顺序：[质量/元信息/年代/安全级别] → [人数] → [角色] → [作品] → [画师] → [一般标签] → [自然语言分镜句]。',
                 '- 画师标签必须加 `@` 前缀（如 `@big chungus`）——官方明说不加 `@` 效果会非常弱。本站画师串由系统自动拼在最前面，你只写剧情需要的画面标签。',
-                '- 权重用 `(tag:2)` 这类括号语法，**需要比 SDXL 更高的权重**才明显；不要用 NovelAI 的 `1.3::tag::`（在 SD 里只是普通字符）。',
-                '- 安全级别用 `safe` / `sensitive` / `nsfw` / `explicit`（不是 `rating:*`）；质量词用 `masterpiece, best quality` 或 `score_7` 这一族（score 系列是全小写加下划线的唯一例外；Aesthetic 版官方建议不要用 score 词）。',
-                '- 训练时做过随机 tag dropout：不必把每个相关标签都写满，宁可把关键信息写清楚。',
-                '- 多人画面**没有角色分栏**：不要写 `|`。用 `2girls` / `1boy` 这类人数标签，并且**每个角色都要写出外观**（只写角色名模型会串味）。',
-                '- 剧情分镜与动作叙事（Anima 强项）：在 Danbooru 硬锚点（固定外貌、当前服装/凌乱或湿身状态）后，务必用 **2~3 句完整英文电影分镜句**直接写清：摄影机机位与景别（如 low-angle medium shot / over-the-shoulder close-up / dutch angle）、角色重心与四肢动态轨迹、双手接触点、视线落点及情绪微表情，拒绝静态正面证件照。'
+                '- 权重用 `(tag:1.5)`～`(tag:2)` 括号语法，**需要比 SDXL 更高的权重**才明显；不要用 NovelAI 的 `1.3::tag::`（在 SD 里只是普通字符）。',
+                '- 安全级别用 `safe` / `sensitive` / `nsfw` / `explicit`（不是 `rating:*`）；质量词用 `masterpiece, best quality` 或 `score_7` 这一族（Aesthetic 版官方建议不要用 score 词）。',
+                '- 多人画面**没有角色分栏**：不要写 `|`。用 `2girls` / `1boy` 这类人数标签，**每个角色都要写出可辨识外观**，并在自然语言句中明确「谁在左/右/前/后、谁的哪只手碰对方哪个部位」，防止串味。',
+                '- **剧情动作与分镜精度（Anima 强项）**：在 Danbooru 硬锚点后，务必用 **2～3 句完整英文电影分镜句**直接写清：① 摄影机机位与景别（如 low-angle medium shot / over-the-shoulder close-up / dutch angle）② 角色重心倾角、四肢动态轨迹与发力方向 ③ 左右手各自具体去向与物理接触点 ④ 头部偏转、视线落点、微表情及衣发受力动态，拒绝静态正面证件照。'
             ].join('\n');
         }
         if (key === 'xl') {
             return [
                 '<模型约束 · SDXL（Forge 架构档位 xl）>',
-                '- 文本编码器是 CLIP，在 Danbooru / e621 标签上训练，对**标签**的亲和力最高：主结构一律用标签，不要写成段英文。',
-                '- 分块：CLIP 每 75 个 token 一段，超出部分会**另起一段**（不是截断），所以最关键的标签要写在最前面；数量下限见上方「信息量下限」一节。',
-                '- **前 30 token 黄金位**：把最能体现本段剧情的「机位视角 + 动态姿势 + 核心互动动作」（如 `from below, dynamic pose, leaning forward, grabbing wrist, looking at another`）紧跟人数与角色名写在最前面，再接固定外貌、当前服装状态，最后用 `BREAK` 隔开背景与光线，防止动作被长串服饰稀释。',
-                '- 长提示词想让后面的内容重新起一段时写 `BREAK`（本站归一化会保留它）。',
-                '- 权重用括号语法 `(tag:1.2)` 加权、`(tag:0.8)` 减权；**不要用 NovelAI 的 `1.3::tag::`**（SD 里只是普通字符）。不要全篇加权。',
-                '- 标签顺序：人数 → 角色名（同人角色）→ 作品 → 画师 → 一般标签；NoobAI 系的推荐前缀是 `masterpiece, best quality, newest, absurdres, highres, safe` 这一类，但质量词与画师串由本站参数控制，不要自己重复堆。',
+                '- 文本编码器是 CLIP，在 Danbooru / e621 标签上训练，对**标签**亲和力最高：主结构一律用精准 Danbooru 标签，不要写成段英文。',
+                '- 分块与长度：CLIP 每 75 token 一段，过长会稀释单标签权重。**最低不少于 35 个 tag（建议 45～75 个 tag，约 100～180 CLIP token，控制在 2～3 个分块内）**；严禁用 10～20 个词敷衍，也**不要为凑数堆到 100+ tag**。',
+                '- **前 30 token 黄金位（动作防稀释核心）**：把决定本帧剧情的「人数 → 同人角色名 → 机位景别 + 动态姿势 + 核心互动接触点」（如 `from below, cowboy shot, dynamic pose, leaning forward, grabbing another\'s arm, looking at another`）写在最前面，再接固定外貌与当前服装状态，最后用 `BREAK` 隔开背景、道具与光线，防止核心动作被长串服饰稀释。',
+                '- **动作拆解精度**：禁止只写笼统的 `standing` / `sitting`。必须用组合 tag 落齐：躯干重心（`leaning forward` / `arched back` / `on one knee`）+ 左右手去向与接触点（`hand in pocket` / `finger to mouth` / `hand on another\'s chin` / `collar grab`）+ 头部与视线（`head tilt` / `sideways glance` / `looking back`）+ 动态细节（`floating hair` / `wind lift` / `taut clothes`）。',
+                '- 权重用括号语法 `(tag:1.2)` 加权、`(tag:0.8)` 减权，仅对 1～2 个最关键动作或机位轻度加权（1.15～1.35）；**不要用 NovelAI 的 `1.3::tag::`**，不要全篇加权。',
+                '- 标签顺序：人数 → 角色名（同人角色）→ 作品 → 机位/核心动作 → 外貌/服装 → `BREAK` → 场景/光线；质量词与画师串由本站参数控制，不要自己重复堆。',
                 '- 角色名里的括号必须转义成 `\\(` `\\)`（如 `hatsune miku \\(vocaloid\\)`），否则会被当成权重语法。',
-                '- 多人画面**没有角色分栏**：不要写 `|`。用 `2girls` / `1boy` 这类人数标签，并把**同一个角色的外观标签连在一起**写（先写 A 的头发/瞳色/服装，再写 B 的），靠标签相邻防止串味。',
-                '- 安全级别用 `safe` / `sensitive` / `nsfw` / `explicit`（不是 `rating:*`）。成人向要显式写身体与状态标签（nude / nipples / spread legs 等），不要用含蓄说法。'
+                '- 多人画面**没有角色分栏**：不要写 `|`。用 `2girls` / `1boy` 这类人数标签，把**同一角色的外貌、服装与动作标签紧邻连写**（先 A 后 B，可用 `BREAK` 轻度分隔），靠标签相邻防止串味。',
+                '- 安全级别用 `safe` / `sensitive` / `nsfw` / `explicit`（不是 `rating:*`）。成人向要显式写身体与状态标签（`nude` / `nipples` / `spread legs` 等），不要用含蓄说法。'
             ].join('\n');
         }
         return [
             '<模型约束 · Stable Diffusion（Forge）>',
-            '- 提示词用英文：主结构用 Danbooru 标签，可以用自然语言补充氛围与构图，两者可以混写。',
-            '- 权重用括号语法 `(tag:1.2)`；长提示词想让后面的内容重新起一段时写 `BREAK`。**不要用 NovelAI 的 `1.3::tag::`**（SD 里只是普通字符）。',
+            '- 提示词用英文：主结构用 Danbooru 标签，可用简短视觉短语补充氛围与构图；最低不少于 35 个 tag（建议 45～75 个 tag）。',
+            '- 把机位景别、核心姿势与互动接触点放在最前面，用 `BREAK` 隔开背景与光线，防止动作被长串服饰稀释。',
+            '- 权重用括号语法 `(tag:1.2)`；**不要用 NovelAI 的 `1.3::tag::`**（SD 里只是普通字符）。',
             '- 角色名里的括号必须转义成 `\\(` `\\)`，否则会被当成权重语法。',
             '- 不要写 `|` 分栏（那是 NovelAI 的语法）。多人画面用 `2girls` / `1boy` 这类人数标签，并把每个角色的外观标签连在一起写。',
             '- 安全级别用 `safe` / `sensitive` / `nsfw` / `explicit`（不是 `rating:*`）。'
@@ -891,23 +900,25 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     const buildSdAutoImageGenPrompt = ({ count: imageGenCount, arch = '', tagLookupTool = '' } = {}) => {
         const key = normalizeSdPromptArch(arch);
         const archRules = buildSdImageModelPromptRules({ arch: key });
-        // 信息量下限按架构给（Anima 200 token；SDXL / 其余 SD 按 CLIP 的真实特性）。
+        // 信息量与长度下限按架构真实编码特性分流（避免过度灌水稀释权重）：
+        //   Anima（Qwen3+T5）：≥45 tag + 2~3 句自然语言分镜，合计 ≥120 token（建议 150~320 token，512 内最稳）
+        //   SDXL / 通用 SD（CLIP 75-token 分块）：≥35 tag（建议 45~75 tag，约 100~180 CLIP token）
         const floorLine = key === 'anima'
-            ? '- 每张图的提示词合计**不少于 200 个 token**（约 120～200 个标签；纯自然语言至少 2 句）；Forge 给 Anima 的保底上下文是 512 token，够用就好，不要为凑数堆词。'
-            : '- 每张图的提示词合计**不少于 100 个 tag（约 120 个 token 以上）**；CLIP 每 75 个 token 分一段，写长了会稀释单个标签的权重，宁可精炼也不要灌水。';
+            ? '- 每张图采用「Danbooru 硬锚点 + 自然语言分镜」混合写法：**不少于 45 个 Danbooru tag + 2～3 句完整英文自然语言**（合计最低 120 token，建议 150～320 token，稳控在 512 token 保底上下文内）；信息密度优先，绝不用重复废词凑数。'
+            : '- 每张图的提示词合计**不少于 35 个 tag（建议 45～75 个 tag，约 100～180 CLIP token，控制在 2～3 个 75-token 分块内）**；严禁用 10～20 个词敷衍，也**不要为凑数堆到 100+ tag**——CLIP 写太长会稀释核心动作与构图权重。';
         return `${AUTO_IMAGE_GEN_MECHANICS(imageGenCount)}
 
 <生图提示词硬规则>
-# 一、信息量下限（达不到就是糊图，必须重写到达标再输出）
+# 一、信息量与长度预算（精炼高密度，既不敷衍也不灌水）
 ${floorLine}
-- 画面里**看得见的**一项都不许省：① 有几个人、分别是谁 ② 每个人的固定外貌 ③ 每个人此刻穿什么、脱到哪一步 ④ 姿势与手部动作 ⑤ 表情与视线 ⑥ 人物之间/人物与物品的交互 ⑦ 镜头 ⑧ 地点与背景结构 ⑨ 时间、天气、光线 ⑩ 剧情特有状态（伤、汗、湿、凌乱、道具位置）。
+- 画面里**看得见的**核心维度一项都不许省：① 人数与身份 ② 每个人的固定外貌 ③ 此刻服装与穿脱/凌乱状态 ④ 精确姿势（躯干重心 + 左右手去向与接触点） ⑤ 表情、头部角度与视线落点 ⑥ 人物间/人物与物品的物理交互 ⑦ 景别、机位与构图焦点 ⑧ 地点与背景结构 ⑨ 时间、天气、光线 ⑩ 剧情特有状态（伤、汗、湿、凌乱、道具位置）。
 
 # 二、多人画面：没有角色分栏，禁止写 |
 - **一律不要写 \`|\`**：SD 链路不解析它，写进去只是一个普通字符，白白占额度还会干扰构图。
 - 用人数 tag（1girl / 2girls / 1boy / 2boys / multiple girls）说明人数。
 - 每个角色都要写出**可辨识的外观**（发色发型、瞳色、体型、此刻的服装），并把同一个角色的标签**连在一起**写；只写角色名或只写人数，模型会把人物特征混在一起。
 - 角色的先后顺序 = 画面里的位置顺序（先左到右、再上到下），要与剧情里的站位一致。
-- 互动写成画面里看得见的动作标签（hug / holding hands / hand on another's shoulder / carrying）；谁对谁做了什么，Anima 用一句自然语言补清楚，SDXL 靠标签相邻表达。
+- 互动写成画面里看得见的物理接触与动作标签（hug / holding hands / grabbing another's arm / hand on another's chin / kabedon / carrying）；谁对谁做了什么，Anima 用自然语言分镜句写清主被动与接触部位，SDXL 靠前 30 token 黄金位与标签相邻表达。
 - 单人画面或空镜（风景 / 静物）不必强调人数。
 
 # 三、用词：优先抄《生图Tag词典》里的真实 tag
@@ -917,31 +928,31 @@ ${floorLine}
 - 同义词只留一个：写了 holding hands 就不要再写 hand in hand。
 
 # 四、权重与排除（SD / Forge 语法）
-- 加权：\`(tag:1.2)\`；减权：\`(tag:0.8)\`。**不要用 NovelAI 的 \`1.3::tag::\`**。
-- 需要让后面的内容重新起一段时写 \`BREAK\`（长提示词尤其有用）。
+- 加权：\`(tag:1.2)\`（Anima 需 \`(tag:1.5)\`～\`(tag:2)\`）；减权：\`(tag:0.8)\`。**不要用 NovelAI 的 \`1.3::tag::\`**。
+- 需要让后面的内容重新起一段时写 \`BREAK\`（SDXL 用来把主体/动作与背景光线隔离尤其有效）。
 - 容易被顺带画出来的东西用反向标签明确排除：no bra、no panties、no text；其余交给本站的负面提示词。
 
-# 五、输出前自检（逐条过，删掉互斥项）
+# 五、输出前自检（逐条过，删掉互斥项与不可见项）
 - 取景只留一个：close-up / upper body / lower body / full body / cowboy shot。
 - 机位方向只留一个：from above / from below / from behind / from side / facing viewer（人物回头时可以再加 looking back）。
 - 同一角色不要同时 sitting 与 standing、不要同时 nude 与 dressed。
+- 遮挡与构图边界：背对（from behind）且未回头时移除瞳色与正面表情；仅下半身取景时移除上衣与面部 tag；蒙眼/遮脸时移除瞳色。
 - 单人画面里不要出现第二人的部位 tag（如 another's hand）。
 - 提示词里**没有 \`|\`、没有 \`::\`、没有中文、没有换行、没有 markdown**。
 - 只写画面里**看得见**的东西：不要写内心、回忆、幻想、声音、气味、比喻、台词原文和下一步计划。
 </生图提示词硬规则>
 
-注意：如为 nsfw 场景，必须显式写 explicit / nsfw 与身体状态标签（nude、nipples、spread legs、cum 之类），不要用含蓄说法；同人/已有作品角色的官方角色名放在角色标签最前面。
+注意：如为 nsfw 场景，必须显式写 explicit / nsfw 与身体状态标签（nude、nipples、spread legs、cum 之类），不要用含蓄说法；同人/已有作品角色的官方角色名放在角色标签最前面（括号转义为 \`\\(\` \`\\)\`）。
 ${tagLookupTool ? `\n不确定某个概念的准确 tag 时，先调用 \`${tagLookupTool}\` 工具查它的真实拼写与别称，拿到结果再写提示词；查不到就用词典里最接近的 tag，**不要编**。\n` : ''}
 ${archRules}
 ### 提示词生成指导
-先结合当前正文还原画面，再逐项检查人物数量与身份、固定外貌、当下服装、姿势、动作细节、表情与视线、人物/物品/环境交互、镜头构图、地点背景、时间光线及剧情状态；即使画面简单，也不得省略决定人物形象、动作、构图和场景的必要信息。
-- **剧情动作定格（禁止站桩证件照）**：每张图必须定格在紧邻上一段落正在发生的**动作峰值或情绪转折瞬间**，严禁画成正面站直看镜头微笑的摆拍照；同一轮多张图必须切换景别与机位（如中景互动 ↔ 近景特写/过肩/俯仰角/POV），避免连续多图构图雷同。
-- **姿势四要素落地**：不要只写笼统的 standing / sitting，必须补全「重心与躯干朝向 + 双手动作与接触点 + 头部角度与视线落点 + 动态细节（衣摆/发丝飘动、拉扯、倚靠）」。
+先结合当前正文还原画面，再逐项检查人物数量与身份、固定外貌、当下服装、精确姿势、手部与互动接触点、表情与视线、镜头构图、地点背景、时间光线及剧情状态。
+- **剧情动作定格（禁止站桩证件照）**：每张图必须定格在紧邻上一段落正在发生的**动作峰值或情绪转折瞬间**，严禁画成正面站直看镜头微笑的摆拍照；同一轮多张图必须切换景别与机位（如中景互动 ↔ 近景特写/过肩/俯仰角/斜角/POV），避免连续多图构图雷同。
+- **动作精度五要素**：不要只写笼统的 standing / sitting，必须落齐「① 躯干倾角与重心支撑 ② 左右手各自去向与物理接触点（区分双手同步/单手非同步） ③ 头部偏转与视线落点（非必要不默认看镜头） ④ 人物/道具相对位置与主被动关系 ⑤ 动态物理细节（衣摆/发丝受力、拉扯、倚靠）」。
 - **服装与状态随剧情同步**：角色外貌固定不变，但服装穿脱、凌乱、湿透、汗水、伤痕、红晕与手持道具必须严格对应**当前剧情时刻**，不得自动回退到初始满血装扮。
-镜头必须写明观察方向、取景范围与视觉焦点【如：from below, lower body, between legs；from above, upper body, looking at viewer】，并写明地点【如：dining room, gym, bedroom, indoors, home, beach】、时间【morning, noon, night】及对应光线。
-**稳定身份特征必须保持一致**；只根据场景、构图和实际可见范围临时移除不可见或冲突的 tag，不得改动角色本身的设定。剧情未明确换地点或推进时间时，重复相同的地点、时段、天气、光线与背景结构等核心环境 tag。
+- **场景与身份连续性**：镜头写明观察方向、取景范围与视觉焦点（如 \`from below, lower body, looking down\` / \`from above, upper body, looking up\`），并写明地点、时段与对应光线；剧情未换地点或推进时间时，保持相同核心环境 tag。
 
-特别提示：出现 user 或主角参与时，禁止出现主角的脸部和头部；必须使用第一视角（POV）相关提示词。禁止出现用户/主角名字（包括中文、英文、拼音和 {{user}}）；同人角色本人的官方角色名仍按上方规则放在最前面。
+特别提示：出现 user 或主角参与时，禁止出现主角的脸部和头部；必须使用第一视角（POV）相关提示词（如 \`pov, pov hands\`）。禁止出现用户/主角名字（包括中文、英文、拼音和 {{user}}）；同人角色本人的官方角色名仍按上方规则放在最前面。
 </auto_image_gen>`;
     };
 
@@ -968,32 +979,29 @@ ${archRules}
         if (name.startsWith('nai-diffusion-5')) {
             return [
                 '<模型约束 · NovelAI V5>',
-                '- 预算：V5 Curated 约 703 / V5 Full 约 1471（base + 角色段合计），够用就好，别刻意写满。',
-                '- tag 数量：base + 角色段**合计 70 个以上**（base ≥25、每个角色段 ≥30）；上限是 703 / 1471，写满反而糊，信息量比数量重要。',
-                '- 成人向：写 rating:explicit + 身体状态 tag 即可，不需要靠重复堆词。',
+                '- 预算与长度：V5 Curated 上限约 703 / V5 Full 约 1471（含画师串与所有分段），**单人 ≥40 个 tag（建议 50～80 个）；多人分栏时 base ≥20 个 tag、每个角色段 ≥25 个 tag（建议 25～40 个）+ 1～2 句英文自然语言分镜**，总长度控制在 **200～480 token** 最聚焦，写满反而发糊。',
+                '- 成人向：写 rating:explicit + 具体身体/状态 tag 即可，不需要靠重复堆词。',
                 '- V5 专属可以直接用：复杂度（low/medium/high/ultra complexity）、depthness、透明背景（transparent background / has alpha / alpha transparency）、location、visual novel 系列、year XXXX。',
                 '- 多角色（最多 22 个）：用 | 分段 ——「人数与场景 | 角色1 | 角色2」。人数 tag（2girls/1boy）只写在第一段；每个角色段开头写 girl/boy/other（不带数字），只写这个角色本人。',
                 positionLine || '- 定位可选：段首写 @左上/上/右上/左/中/右/左下/下/右下，或 @0.3,0.7（0~1 归一化坐标）；V5 定位自由。',
-                '- 互动动作标明主被动：主动方 source#hug、被动方 target#hug、互相 mutual#hug（该语法不总可靠，再用一句自然语言补清楚谁对谁做了什么）。',
-                '- 自然语言理解明显更强：在 Danbooru tag 骨架之外，用 **1~2 句精准英文自然语言**写明摄影机视角（如 low-angle / over-the-shoulder / dutch angle）、角色身体重心与肢体力学、双手接触位置、视线交汇与环境动态（风吹衣发、光影落点），比纯堆静态 tag 更贴合剧情。',
-                '- nsfw 比 V4.5 好使，写清楚即可，不要靠重复堆词。',
-                '- 画面里要写字：提示词里加 text, english text，并在 base 段的**最末尾**写 `Text: 内容`（多段之间空一行；Text: 之后不要再写别的 tag，否则会画进图里）。V5 能渲染英文/日文/中文，文字额度是独立的一份（Curated ≈374、Full ≈750，含空格与换行，官方模型页写作 token、文字渲染页写作字符，按更保守的字符理解）；提示词里用自然语言说明文字颜色/位置会更准（如 speech bubble 已足够则不必）。'
+                '- 互动动作标明主被动：主动方 `source#动作`、被动方 `target#动作`、互相 `mutual#动作`，并配合自然语言写清「谁的哪只手碰对方哪个部位、身体相对位置」。',
+                '- **自然语言与动作分镜（V5 强项）**：在 Danbooru tag 骨架之外，用 **1～2 句精准英文自然语言**写明摄影机视角（如 low-angle / over-the-shoulder / dutch angle）、角色重心与肢体力学、双手接触位置、视线交汇与环境动态（风吹衣发、光影落点），比纯堆静态 tag 更贴合剧情。',
+                '- 画面里要写字：提示词里加 text, english text，并在 base 段的**最末尾**写 `Text: 内容`（多段之间空一行；Text: 之后不要再写别的 tag，否则会画进图里）。V5 能渲染英文/日文/中文，文字额度独立（Curated ≈374、Full ≈750 字符）。'
             ].join('\n');
         }
         if (name.startsWith('nai-diffusion-4')) {
             return [
                 '<模型约束 · NovelAI V4.5>',
-                '- 预算：base + 所有角色段**合计约 512 个 T5 token**，超了会被截断（画面直接跑偏），写完自查。',
-                '- tag 数量：合计 **60 个以上**（base ≥25、每个角色段 ≥30），但**不要超过 512 T5 token**；宁可精炼也不能被截断 —— 被截断等于后半段全丢。',
+                '- 预算与防截断：base + 所有角色段 + 画师串**合计硬上限 512 个 T5 token**，超了会被硬截断（后半段角色直接丢失）。**单人 ≥35 个 tag（建议 45～70 个）；多人分栏时 base ≥18 个 tag、每个角色段 ≥22 个 tag（建议 25～35 个，总计 ≤95 个 tag）**，正文提示词控制在 **150～360 T5 token**，给画师串留足余量。',
                 '- 成人向：必须显式写 rating:explicit 与身体状态 tag（nude、nipples、spread legs、cum…），V4.5 不会自己补；含蓄说法一律无效。',
                 '- **不要写 V5 专属 tag**：complexity 系列、depthness、has alpha 这一类 V4.5 没有，写了只是白占额度。',
                 '- **不要写中文与 emoji**：V4.5 用 T5 词表，非拉丁字符基本不支持，会白占额度或直接丢字；全部用英文 tag。',
-                '- 多角色（最多 6 个）：用 | 分段 ——「人数与场景 | 角色1 | 角色2」。人数 tag（2girls/1boy）只写在第一段；每个角色段开头写 girl/boy/other（不带数字），只写这个角色本人（这一段是防串味的关键）。',
+                '- 多角色（最多 6 个）：用 | 分段 ——「人数与场景 | 角色1 | 角色2」。人数 tag（2girls/1boy）只写在第一段；每个角色段开头写 girl/boy/other（不带数字），只写这个角色本人（防串味关键）。',
                 positionLine || '- 定位可选：段首写 @左上/上/右上/左/中/右/左下/下/右下（V4/V4.5 是 5×5 网格，只能落在格点上）或 @0.1,0.5。',
-                '- 互动动作标明主被动：主动方 source#hug、被动方 target#hug、互相 mutual#hug（不总可靠，再用自然语言补一句）。',
-                '- 自然语言理解弱：姿势/互动**必须落到具体 tag**（重心、躯干朝向、谁的手放在哪、视线落点、镜头机位）；对最决定剧情的 1~2 个核心动作或机位（如 `1.2::from below::`、`1.2::grabbing wrist::`）做轻度加权，防止退化成正面站桩照；nsfw 也要显式写部位与状态 tag，别用含蓄说法。',
+                '- 互动动作标明主被动：主动方 `source#动作`、被动方 `target#动作`、互相 `mutual#动作`，必须**成对写进各自角色段**，并写清具体接触部位 tag（如 `grabbing another\'s arm`、`hand on another\'s chin`、`collar grab`）。',
+                '- **自然语言理解弱 → 动作必须落到组合 tag**：禁止只写笼统 `standing`/`sitting`，必须用具体 tag 写清「躯干倾角与重心 + 左右手去向与接触点 + 头部角度与视线落点 + 镜头机位」；对最决定本帧剧情的 1～2 个核心动作或机位（如 `1.2::from below::`、`1.25::grabbing another\'s arm::`）做轻度加权（1.15～1.35），防止退化成正面站桩照。',
                 '- 同一个角色只写一套互不矛盾的姿势，别把 standing / sitting 这类冲突 tag 写在一起。',
-                '- 画面里要写字（可选能力）：加 text, english text 并在 base 段最末尾写 `Text: 内容`；**V4.5 只认英文、且 ≤118 个字符**（含空格换行），中日文一定写不出来，别浪费额度。不需要文字时在提示词里写 no text 更稳（质量标签本身也带 no text）。'
+                '- 画面里要写字（可选能力）：加 text, english text 并在 base 段最末尾写 `Text: 内容`；**V4.5 只认英文、且 ≤118 个字符**（含空格换行），中日文写不出来；不需要文字时写 no text 更稳。'
             ].join('\n');
         }
         if (name.startsWith('nai-diffusion-3') || name.startsWith('nai-diffusion-furry-3')) {
@@ -1021,11 +1029,11 @@ ${archRules}
         return `${AUTO_IMAGE_GEN_MECHANICS(imageGenCount)}
 
 <生图提示词硬规则>
-# 一、信息量下限（达不到就是糊图，必须重写到达标再输出）
-- 每张图的提示词合计**不少于 60 个 tag**（V4.5 约 250～450 个 T5 token；V5 约 350～650 token）；上限是模型预算，不必刻意写满，但**绝不能**用 5～10 个 tag 交差。
-- 第一段（base）不少于 25 个 tag：人数 tag、地点与背景结构、关键道具、镜头（取景范围 + 观察方向 + 焦点）、整体光线与氛围。
-- 每个角色段不少于 30 个 tag，按这个顺序写：girl/boy/other → 同人角色名（如有）→ 发色发型 → 瞳色 → 身材特征 → 此刻穿的每一件衣服 → 表情 → 视线 → 姿势 → 手在做什么 → 与谁/什么物体互动 → 只有这个角色才有的细节（伤、汗、饰品、道具）。
-- 输出前逐项过一遍，画面里**看得见的**一项都不许省：① 有几个人、分别是谁 ② 每个人的固定外貌 ③ 每个人此刻穿什么、脱到哪一步 ④ 姿势与手部动作 ⑤ 表情与视线 ⑥ 人物之间/人物与物品的交互 ⑦ 镜头 ⑧ 地点与背景结构 ⑨ 时间、天气、光线 ⑩ 剧情特有状态（伤、汗、湿、凌乱、道具位置）。
+# 一、信息量与长度预算（精炼高密度，既不敷衍也不超限）
+- 单人画面合计**不少于 35 个 tag（建议 45～75 个）**；多人分栏时 **base ≥18 个 tag、每个角色段 ≥22 个 tag（建议 25～35 个）**。V4.5 正文提示词控制在 **150～360 T5 token**（含画师串严禁超过 512 token 截断线）；V5 控制在 **200～480 token**（可附加 1～2 句英文自然语言分镜）。绝不能用 5～15 个 tag 交差，也不要为凑数堆砌冗余近义词。
+- 第一段（base）：人数 tag、地点与背景结构、关键公共道具、镜头（取景范围 + 观察方向 + 视觉焦点）、整体时间天气与光线氛围。
+- 每个角色段按视觉权重顺序写：girl/boy/other → 同人角色名（如有）→ 核心姿势与手部/互动动作 → 表情与视线 → 发色发型、瞳色、身材特征 → 此刻穿的每一件衣服及穿脱/凌乱状态 → 该角色独有的剧情细节（伤、汗、湿、饰品、道具）。
+- 输出前逐项过一遍，画面里**看得见的**一项都不许省：① 有几个人、分别是谁 ② 每个人的固定外貌 ③ 每个人此刻穿什么、脱到哪一步 ④ 精确姿势（躯干重心 + 左右手去向与接触点） ⑤ 表情、头部角度与视线落点 ⑥ 人物间/人物与物品的物理交互 ⑦ 景别、机位与构图焦点 ⑧ 地点与背景结构 ⑨ 时间、天气、光线 ⑩ 剧情特有状态（伤、汗、湿、凌乱、道具位置）。
 
 # 二、两人以上必须写 Character Prompt（禁止把所有人塞进一段）
 - 画面里有 2 个及以上角色时，一律用 | 分栏：「人数与场景 | 角色1 | 角色2 …」，| 两边各留一个空格。
@@ -1033,91 +1041,43 @@ ${archRules}
 - 每个角色段以 girl / boy / other 开头（**不带数字**），随后只写这一个角色本人的信息；不许把 A 的头发写进 B 的段里。
 - 人数 tag（1girl / 2girls / 1boy / 2boys…）只写在 base；角色段里的 girl/boy 不带数字。
 - 角色段的先后顺序 = 画面里的位置顺序（先左到右、再上到下），要与剧情里的站位一致。
-- 角色之间有互动时：主动方写 source#动作、被动方写 target#动作、双方同做写 mutual#动作，同时把动作 tag 本身照常写出来（例：hug, source#hug）；互动写进**各自的角色段**，不要把互动全堆在 base 里。
+- 角色之间有互动时：主动方写 \`source#动作\`、被动方写 \`target#动作\`、双方同做写 \`mutual#动作\`，同时把动作与接触部位 tag 照常写出来（例：\`hug, source#hug\`、\`grabbing another's arm, source#grabbing\`）；互动写进**各自的角色段**，不要把互动全堆在 base 里。
 - 只有 1 个角色或空镜（风景/静物）时不必分栏，一段平铺即可。
 
 # 三、用词：只抄《生图Tag词典》里的真实 tag
 - 每张图的 tag 必须来自随本条一起注入的 <image_tag_lexicon>；词典里没有的，换一个**词典里有的、意思最接近**的 tag。
-- **严禁自造英文短语或整句英文**（如 a girl sitting on a chair looking at the camera）：V4.5 走 T5 词表，这类句子它认不出来，只会让构图和人物一起跑偏。V5 可以用**一句**自然语言补充姿势或互动，但主结构仍然是 tag。
-- 不要写下划线（写 long hair，不写 long_hair）；不要写画师名（画师串由本站自动拼在最前面）。
+- **严禁在 V4.5 里自造英文短语或整句英文**（如 a girl sitting on a chair looking at the camera）：V4.5 走 T5 词表，这类句子它认不出来，只会让构图和人物一起跑偏。V5 可以在 tag 骨架之外用 **1～2 句**精准英文自然语言补充镜头、肢体力学与互动，但主结构仍然是真实 tag。
+- 不要写下划线（写 long hair，不写 long_hair）；不要写画师名（画师串由本站自动拼在最前面）。同人/已有作品角色把官方英文名放该角色段最前面（下划线替换为空格）。
 - 质量词（best quality / very aesthetic 之类）由本站参数控制，除非用户明确要求，否则不要自己加。
 - 同义词只留一个：写了 holding hands 就不要再写 hand in hand。
 
 # 四、权重与排除（NovelAI 官方语法）
-- 加权：1.3::tag::（常用 1.15～1.4；最难的关键元素最高 1.5，不要全篇加权）。
-- 减权：0.6::tag::；排除单个元素：-1::tag::（写在 base 最前面）。
-- 容易被顺带画出来的东西用 no+tag 明确排除：no bra、no panties、no text。
+- 加权：\`1.3::tag::\`（常用 1.15～1.4；最难的关键动作/机位最高 1.5，不要全篇加权，**不要用旧版 \`{{{tag}}}\` 语法**）。
+- 减权：\`0.6::tag::\`；排除单个元素：\`-1::tag::\`（写在对应段或 base 最前面）。
+- 容易被顺带画出来的东西用 no+tag 明确排除：\`no bra\`、\`no panties\`、\`no text\`。
 - 权重与排除写在**对应的那一段**里：角色独有的特征不要写到 base。
 
-# 五、输出前自检（逐条过，删掉互斥项）
+# 五、输出前自检（逐条过，删掉互斥项与不可见项）
 - 取景只留一个：close-up / upper body / lower body / full body / cowboy shot。
 - 机位方向只留一个：from above / from below / from behind / from side / facing viewer（人物回头时可以再加 looking back）。
 - 同一角色不要同时 sitting 与 standing、不要同时 nude 与 dressed。
+- 可视与遮挡边界：背对（from behind）且未回头时移除瞳色与正面表情；仅下半身（lower body）时移除上衣与面部 tag；蒙眼/遮脸（blindfold / covering face）时移除瞳色。
 - 单人画面里不要出现第二人的部位 tag（如 another's hand）。
-- 多人画面里每个动作都要能归到具体角色段；有互动的必须成对出现 source#/target#（或 mutual#）。
-- 只写画面里**看得见**的东西：不要写内心、回忆、幻想、声音、气味、比喻、台词原文和下一步计划。
+- 多人画面里每个动作都要能归到具体角色段；有互动的必须成对出现 \`source#\`/\`target#\`（或 \`mutual#\`）。
+- 只写画面里**看得见**的东西：不要写内心、回忆、幻想、声音、气味、比喻、台词原文和下一步计划；对话内容需转译为可见物理动作（如“你看我今天穿的裙子”→ \`skirt lift, looking at viewer\`）。
 </生图提示词硬规则>
 
-注意：如为nsfw场景，必须显式写 rating:explicit（官方示例里用过 rating:general 这一族）与身体/状态 tag（nude、nipples、spread legs、cum 之类），不要用含蓄说法；同人/已有作品角色的官方角色名仍放在该角色段最前面。
+注意：如为 nsfw 场景，必须显式写 \`rating:explicit\` 与身体/状态 tag（nude、nipples、spread legs、cum 之类），不要用含蓄说法；同人/已有作品角色的官方角色名放在该角色段最前面。
 ${tagLookupTool ? `\n不确定某个概念的准确 tag 时，先调用 \`${tagLookupTool}\` 工具查它的真实拼写与别称，拿到结果再写提示词；查不到就用词典里最接近的 tag，**不要编**。\n` : ''}
 ${modelRules ? `\n${modelRules}\n` : ''}
 ### 提示词生成指导
-先结合当前正文还原画面，再逐项检查人物数量与身份、固定外貌、当下服装、姿势、动作细节、表情与视线、人物/物品/环境交互、镜头构图、地点背景、时间光线及剧情状态；即使画面简单，也不得省略决定人物形象、动作、构图和场景的必要信息。
-- **剧情动作定格（禁止站桩证件照）**：每张图必须定格在紧邻上一段落正在发生的**动作峰值或情绪转折瞬间**，严禁画成正面站直看镜头微笑的摆拍照；同一轮多张图必须切换景别与机位（如中景互动 ↔ 近景特写/过肩/俯仰角/POV），避免连续多图构图雷同。
-- **姿势四要素落地**：不要只写笼统的 standing / sitting，必须补全「重心与躯干朝向 + 双手动作与接触点 + 头部角度与视线落点 + 动态细节（衣摆/发丝飘动、拉扯、倚靠）」。
-- **服装与状态随剧情同步**：角色外貌固定不变，但服装穿脱、凌乱、湿透、汗水、伤痕、红晕与手持道具必须严格对应**当前剧情时刻**，不得自动回退到初始满血装扮。
-人物细节、姿势、动作、交互和衣物按下方角色结构组织；镜头必须写明观察方向、取景范围与视觉焦点【如：从下往上的下半身、从上往下的上半身、lower_body,between_legs,between_breasts,pantyshot,looking_at_viewer】，并写明地点【如：diningroom,gym,bedroom,indoors,home,beach】、时间【morning,noon,night】及对应光线。
+先结合当前正文还原画面，再逐项检查人物数量与身份、固定外貌、当下服装、精确姿势、手部与互动接触点、表情与视线、镜头构图、地点背景、时间光线及剧情状态。
+- **剧情动作定格（禁止站桩证件照）**：每张图必须定格在紧邻上一段落正在发生的**动作峰值或情绪转折瞬间**，严禁画成正面站直看镜头微笑的摆拍照；同一轮多张图必须切换景别与机位（如中景互动 ↔ 近景特写/过肩/俯仰角/斜角/POV），避免连续多图构图雷同。
+- **动作精度五要素**：不要只写笼统的 standing / sitting，必须落齐「① 躯干倾角与重心支撑（leaning forward / arched back / on one knee 等） ② 左右手各自去向与物理接触点（明确区分双手同步 \`hands up\` 与单手非同步 \`arm up, hand in pocket\`） ③ 头部偏转与视线落点（head tilt / sideways glance / looking at another，非必要不默认看镜头） ④ 人物/道具相对位置与主被动关系 ⑤ 动态物理细节（floating hair / wind lift / taut clothes / clothes pull）」。
+- **服装与状态随剧情同步**：角色稳定身份特征（发色、瞳色、体型、专属装饰）保持一致，但服装穿脱、凌乱、湿透、汗水、伤痕、红晕与手持道具必须严格对应**当前剧情时刻**，不得自动回退到初始满血装扮。
+- **场景与连续性**：镜头写明观察方向、取景范围与视觉焦点（如 \`from below, lower body, looking down\` / \`from above, upper body, looking up\`），并写明地点、时段与对应光线；剧情未明确换地点或推进时间时，保持相同核心环境 tag。
 
-<Tag_注意事项>
-# Tag规范
-- 只使用英文Tag，禁用中文。同人/已有作品角色必须把官方英文名或常用角色Tag放在提示词最前面。
-- 将复合概念拆成绘图模型能直接理解的独立Tag：【如：月下→moonlight,night】
-- 对“不提及也容易生成”的画面元素，使用“no+Tag”明确排除：【如：穿衣但不穿胸罩→no bra；穿短裙但不穿内裤→no panties】
-
-# 可视内容边界
-只描述画面中客观可见的人、物、背景和正在发生的物理动作；严禁加入人物内心、回忆、幻想、预告、计划、比喻或其他无法直接画出的内容。根据镜头与遮挡移除不可见或互相冲突的Tag，不要同时描述画面看不到的部位。
-【如：构图变化：全身→仅下半身→移除"shirt, expression"等上半身Tag】
-【如：人物视线：正面→背对→移除"eye color"等面部Tag→再添加：from behind】
-【如：遮挡视线：脸庞遮盖/蒙眼→移除"eye color"等眼部Tag，添加：face covered/blindfold】
-【如：对话转动作：“你看，我今天穿内裤了。”→撩裙子,可见内裤→lifting skirt,panties】
-</Tag_注意事项>
-
-### 角色提示词组织
-以Character 1 Prompt为示例。每个清晰入镜的角色都要按下列项目形成独立且完整的描述，不能只写名字或单一特征：
-身份：
- - 主体标识：【如：girl、boy、other】
- - 同人角色：提示词第一项必须是英文全名\\\\(作品名\\\\)或常用角色Tag（下划线_替换成空格，/转义为\\\\），再接外貌、服装、动作等Tag
-特征：
- - 基础特征：发型、发色、瞳色、罩杯【如：white hair,1girl,1boy】
- - 专属特征：年龄、职业、性格、皮肤、种族及服装特色【如：mesugaki,ojousama,china_dress,gothic,glasses】
-**稳定身份特征必须保持一致；仅根据场景、构图和实际可见范围临时移除不可见或冲突的Tag，不得把角色本身的设定改掉。**
-互动动作与细节：
-  - 姿势与行为【如：standing,on back,on stomach,kneeling,bathing,cooking,fighting,showering,sleeping,spitting,walking,toilet_use,grinding,fingering,licking_penis,spread legs,wariza,sitting_in_tree,lotus_position,sitting_on_rock,sitting_on_stairs,folded,cameltoe】
-  - 动作细节【如：hands_on_own_chest,arms_behind_back,penis_grab,pulled_by_self,skirt_pull,clothes_lift,covering_chest_by_hand,finger_to_mouth,hands_on_lap】
-  - 自身【如：hands on own ass、grab own ass、arms behind back、covering chest by hand】
-  - 对方【如：hand on others' chest 、grabbing another's hair 、penis grab、covering another's eyes、princess carry】
-  - 物品【如：holding doorknob、clothes lift、sex toy on floor、bowl in front of girl、dildo in mouth】
-  - 环境【如：partially submerged】
-  - 衣物细节【如：XX半脱、露出XX】
-**同步/非同步：【如：双手举高→raising hands；单手举高→raising hand, hand in pocket】**
-表情：
- - 视线：【如：looking at viewer】
- - 面部：【如：open mouth】
- - 表情：【如：smile、blush、crying、tearing_clothes、disgust、angry、kubrick_stare】
- - 生理反应：【wet、pussy juice、cum、dripping】
-**画面中每个入镜人物都必须添加符合当前剧情状态的表情Tag，不得省略。**
-
-<Tag_智能调整>
-# 完整度与排序：确认每个可见主体和场景信息均已覆盖，再删除重复、不可见或冲突的Tag。按视觉焦点由高到低排序，主体与核心动作最详细，次要背景适度描述，相关Tag相邻；不得为了精简省略决定身份、动作、场景或构图的关键Tag。
-# 场景连续性：准确保留人物外貌、着装状态、道具和相对位置。剧情未明确换地点或明显推进时间时，重复相同的地点、时段、天气、光线、背景结构及主要道具等核心环境Tag，只更新正文明确改变的动作、表情和镜头。
-# 角色一致性：稳定身份特征不得改变；仅因构图和遮挡临时移除不可见Tag。同人或固定角色使用准确且稳定的专属特征组合，对常驻特征【如：特定发型、异色瞳、专属装饰物】使用最高权重{{{Tag}}}。
-
-<生成格式>
-image###英文Tag###
-</生成格式>
-</Tag_智能调整>
-
-特别提示：出现user或主角参与时，禁止出现主角的脸部和头部；必须使用第一视角(POV）相关提示词，并作为Character Prompt添加。禁止出现用户/主角名字（包括中文、英文、拼音和{{user}}）；同人角色本人的官方角色名仍按上方规则放在最前面。\n</auto_image_gen>`;
+特别提示：出现 user 或主角参与时，禁止出现主角的脸部和头部；必须使用第一视角（POV）相关提示词（如 \`pov, pov hands\`），并按需作为独立角色段添加。禁止出现用户/主角名字（包括中文、英文、拼音和 {{user}}）；同人角色本人的官方角色名仍按上方规则放在最前面。\n</auto_image_gen>`;
     };
 
     const prompts = Object.freeze({
