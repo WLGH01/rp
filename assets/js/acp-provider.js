@@ -108,8 +108,11 @@
         if (lower.includes('content safety filter') || lower.includes('prohibited use policy') || lower.includes('could not be submitted')) {
             return '内容被模型上游安全过滤器拦截（常见于 Claude 下开启破限/NSFW 提示词），请关闭敏感预设或切换至 Gemini 模型后重试';
         }
-        if (statusCode === 429 || lower.includes('resource_exhausted') || lower.includes('code 429')) {
+        if (statusCode === 429 || lower.includes('resource_exhausted') || lower.includes('code 429') || lower.includes('http 429') || lower.includes('too many requests')) {
             return 'Google Antigravity 返回 429（RESOURCE_EXHAUSTED）：可能是当前模型瞬时限流，或预设/提示词触发了 Google 上游过滤（即使剩余额度未归零也可能出现），请稍后重试或切换模型/精简预设';
+        }
+        if (code === 'ACP_MODEL_UNAVAILABLE' || statusCode === 503 || lower.includes('model unavailable')) {
+            return 'Google Antigravity 上游模型暂时不可用并已熔断重试循环，请稍后重试或切换其他模型';
         }
         if (statusCode === 504 || lower.includes('timeout') || lower.includes('超时')) {
             const stageMatch = raw.match(/（([^）]+)）/);

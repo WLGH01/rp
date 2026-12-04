@@ -76,16 +76,71 @@ const isSessionNotFoundError = (error) => {
     return /session.*not found|unknown session|invalid session|session.*closed/.test(msg);
 };
 
-// Antigravity Runtime 会把上游 API 错误/风控提示以 "⚠ ..." 文本流形式发回，
+// Antigravity Runtime 会把上游 API 错误/风控提示以 "⚠ ..." 或重试横幅文本流形式发回，
 // 并在内部持续重试数分钟导致卡死超时。识别后立即中止并转为结构化错误，不污染对话正文。
-const ACP_SOFT_ERROR_RE = /^\s*(?:⚠|The prompt could not be submitted|Generative AI Prohibited Use policy|Your prompt contains sensitive words)/i;
+const ACP_SOFT_ERROR_RE = /^\s*(?:⚠|The prompt could not be submitted|Generative AI Prohibited Use policy|Your prompt contains sensitive words|Model unavailable,\s*retrying|RESOURCE_EXHAUSTED\b|HTTP\s+429\b|Too Many Requests\b)/i;
+const ACP_LOG_429_RETRY_LINE_RE = /(?:retrying\s+in\b|attempt\s+\d+(?:\s*\/\s*\d+)?\s+failed|Model unavailable,\s*retrying)[^\n]*(?:ResourceExhausted|HTTP\s+429|code\s+429|status(?:\s+code)?\s*=?\s*429|RESOURCE_EXHAUSTED|Too Many Requests)/gi;
+const ACP_LOG_429_ATTEMPT2_RE = /(?:attempt\s+[2-9]\d*(?:\s*\/\s*\d+)?\s+failed[^\n]*(?:ResourceExhausted|HTTP\s+429|code\s+429|status(?:\s+code)?\s*=?\s*429|RESOURCE_EXHAUSTED|Too Many Requests)|Model unavailable,\s*retrying[^\n]*attempt\s+[2-9]\d*)/i;
+const ACP_LOG_SAFETY_BLOCK_RE = /blocked by content safety filters/i;
+
+export const detectAcpLogAbortSignal = (delta, { allowSafetyCheck = true } = {}) => {
+    const text = String(delta || '');
+    if (!text) return null;
+    if (allowSafetyCheck && ACP_LOG_SAFETY_BLOCK_RE.test(text)) {
+        return {
+            kind: 'content_safety',
+            message: '⚠ A response attempt was blocked by content safety filters'
+        };
+    }
+    if (ACP_LOG_429_ATTEMPT2_RE.test(text)) {
+        const isModelUnavailableOnly = /Model unavailable,\s*retrying/i.test(text)
+            && !/(?:ResourceExhausted|HTTP\s+429|code\s+429|status(?:\s+code)?\s*=?\s*429|RESOURCE_EXHAUSTED|Too Many Requests)/i.test(text);
+        return {
+            kind: isModelUnavailableOnly ? 'model_unavailable_loop' : 'rate_limit_loop',
+            message: isModelUnavailableOnly
+                ? '⚠ Model unavailable, retrying loop detected by ACP log watcher.'
+                : '⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).'
+        };
+    }
+    const retry429Matches = text.match(ACP_LOG_429_RETRY_LINE_RE);
+    if (retry429Matches && retry429Matches.length >= 2) {
+        return {
+            kind: 'rate_limit_loop',
+            message: '⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).'
+        };
+    }
+    return null;
+};
+
+const extractLogFileArg = (args = []) => {
+    if (!Array.isArray(args)) return '';
+    for (let i = 0; i < args.length; i += 1) {
+        const arg = String(args[i] || '');
+        if ((arg === '--log-file' || arg === '--cli_log_file') && args[i + 1]) {
+            return String(args[i + 1]).trim();
+        }
+        if (arg.startsWith('--log-file=')) return arg.slice('--log-file='.length).trim();
+        if (arg.startsWith('--cli_log_file=')) return arg.slice('--cli_log_file='.length).trim();
+    }
+    return '';
+};
+
 const classifyAcpSoftError = (text) => {
     const raw = sanitizeLogText(String(text || '').trim(), 300);
     const lower = raw.toLowerCase();
     const err = new Error(raw || 'Antigravity ACP 返回上游错误');
-    if (lower.includes('resource_exhausted') || lower.includes('code 429') || lower.includes('quota')) {
+    if (
+        lower.includes('resource_exhausted')
+        || lower.includes('code 429')
+        || lower.includes('http 429')
+        || lower.includes('too many requests')
+        || lower.includes('quota')
+    ) {
         err.statusCode = 429;
         err.code = 'RESOURCE_EXHAUSTED';
+    } else if (lower.includes('model unavailable')) {
+        err.statusCode = 503;
+        err.code = 'ACP_MODEL_UNAVAILABLE';
     } else if (lower.includes('verification required') || lower.includes('valid license') || lower.includes('#3501')) {
         err.statusCode = 403;
         err.code = 'ACP_ACCOUNT_RESTRICTED';
@@ -147,7 +202,10 @@ export class AcpRuntimeBridge {
         this.dataDir = options.dataDir || process.env.DATA_DIR || os.tmpdir();
         this.homeDir = options.homeDir ? path.resolve(options.homeDir) : '';
         this.workspaceDir = options.workspaceDir || path.join(this.dataDir, 'acp-workspace');
-        this.logFilePath = this.customArgsProvided ? '' : path.join(this.workspaceDir, 'acp-runtime.log');
+        const configuredLogFile = String(options.logFilePath || '').trim() || extractLogFileArg(this.args);
+        this.logFilePath = configuredLogFile || (this.customArgsProvided ? '' : path.join(this.workspaceDir, 'acp-runtime.log'));
+        this.cancelGraceTimeoutMs = Math.max(100, Number(options.cancelGraceTimeoutMs) || CANCEL_GRACE_TIMEOUT_MS);
+        this.logWatchIntervalMs = Math.max(50, Number(options.logWatchIntervalMs) || 1500);
         this.probeCooldownMs = Math.max(0, Number(options.probeCooldownMs ?? 60_000));
         this.log = typeof options.log === 'function' ? options.log : (...args) => console.log(new Date().toISOString(), ...args);
         this.enableUsageCli = options.enableUsageCli ?? !process.env.ACP_ARGS_JSON;
@@ -238,7 +296,8 @@ export class AcpRuntimeBridge {
             this._cleanupProcessState(new Error('重新初始化 ACP Runtime'));
 
             let child;
-            const spawnArgs = this.logFilePath && !this.args.includes('--log-file')
+            const hasLogFlag = this.args.some(arg => arg === '--log-file' || arg === '--cli_log_file' || String(arg).startsWith('--log-file=') || String(arg).startsWith('--cli_log_file='));
+            const spawnArgs = this.logFilePath && !this.customArgsProvided && !hasLogFlag
                 ? [...this.args, '--log-file', this.logFilePath]
                 : this.args;
             if (this.logFilePath) {
@@ -1141,11 +1200,11 @@ export class AcpRuntimeBridge {
                     this._sendNotification('session/cancel', { sessionId });
                 } catch { }
                 // 若 Runtime 在收到 session/cancel 后仍未及时结束 session/prompt，
-                // 宽限期满后强制结束本轮，避免全局 _turnQueue 永久卡死导致后续所有请求超时。
+                // 宽限期满后强制结束本轮并回收僵死子进程，避免后台残留 429 死循环与 _turnQueue 永久卡死。
                 clearTimeout(cancelGraceTimer);
                 cancelGraceTimer = setTimeout(() => {
                     forceSettlePrompt?.({ stopReason: 'cancelled', _forcedCancel: true });
-                }, CANCEL_GRACE_TIMEOUT_MS);
+                }, this.cancelGraceTimeoutMs);
             };
 
             const touchIdleTimer = () => {
@@ -1203,15 +1262,15 @@ export class AcpRuntimeBridge {
             this.activeTurnsById.set(turnId, turnRecord);
             touchIdleTimer();
 
-            // 监控官方 agy 日志：一旦上游连续 2 次返回假 429 或明确触发内容安全拦截，
-            // 立即快速失败并取消重试，避免 agy 在后台无声重试 5 轮卡死 130+ 秒。
+            // 监控官方 agy 日志：一旦上游连续 2 次返回 429/模型不可用重试循环或明确触发内容安全拦截，
+            // 立即快速失败并取消重试，避免 agy 在后台无声重试数分钟甚至陷入死循环。
             if (this.logFilePath) {
                 logWatchTimer = setInterval(() => {
-                    if (softErrorText || cancelSent || fullText) return;
+                    if (softErrorText || cancelSent) return;
                     try {
                         const stat = fsSync.statSync(this.logFilePath);
                         if (stat.size <= logStartOffset) return;
-                        const readLen = Math.min(stat.size - logStartOffset, 32768);
+                        const readLen = Math.min(stat.size - logStartOffset, 65536);
                         const fd = fsSync.openSync(this.logFilePath, 'r');
                         const buf = Buffer.alloc(readLen);
                         try {
@@ -1220,19 +1279,22 @@ export class AcpRuntimeBridge {
                             fsSync.closeSync(fd);
                         }
                         const delta = buf.toString('utf8');
-                        if (/blocked by content safety filters/i.test(delta)) {
-                            softErrorText = '⚠ A response attempt was blocked by content safety filters';
-                            this.log('[ACP upstream] 检测到上游内容安全过滤拦截，立即结束等待');
-                            sendCancel();
-                        } else if (/attempt [2-9]\d* failed[^\n]*(?:ResourceExhausted|HTTP 429|RESOURCE_EXHAUSTED)/i.test(delta)) {
-                            softErrorText = '⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).';
-                            this.log('[ACP upstream] 检测到上游连续 429 重试循环，快速中止避免 130s 卡死');
+                        const signalHit = detectAcpLogAbortSignal(delta, { allowSafetyCheck: !fullText });
+                        if (signalHit) {
+                            softErrorText = signalHit.message;
+                            if (signalHit.kind === 'content_safety') {
+                                this.log('[ACP upstream] 检测到上游内容安全过滤拦截，立即结束等待');
+                            } else if (signalHit.kind === 'model_unavailable_loop') {
+                                this.log('[ACP upstream] 检测到上游 Model unavailable 重试循环，快速中止避免卡死');
+                            } else {
+                                this.log('[ACP upstream] 检测到上游连续 429 重试循环，快速中止避免卡死');
+                            }
                             sendCancel();
                         }
                     } catch {
                         // 日志读取异常不影响主流程
                     }
-                }, 1500);
+                }, this.logWatchIntervalMs);
             }
 
             try {
@@ -1248,6 +1310,14 @@ export class AcpRuntimeBridge {
                 // 防止强制退出后底层 RPC 晚到 reject 造成 unhandledRejection
                 promptRpcPromise.catch(() => {});
                 const promptResult = await Promise.race([promptRpcPromise, forceCancelPromise]);
+
+                if (promptResult?._forcedCancel) {
+                    // 关键熔断：若 agy 子进程无视 session/cancel（例如上游 429 死循环或进程卡死），
+                    // 必须强制终止并清理旧进程，杜绝后台继续空转重试与 pendingRequests 泄漏；
+                    // 下一轮请求会由 ensureConnected() 自动拉起全新干净的 agy 进程。
+                    this.log('[ACP] Runtime 未在宽限期内响应 session/cancel，强制终止并回收子进程以阻断后台重试循环');
+                    this._cleanupProcessState(new Error('ACP Runtime 取消超时，已强制回收进程'));
+                }
 
                 if (softErrorText) {
                     throw classifyAcpSoftError(softErrorText);

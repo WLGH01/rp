@@ -28,7 +28,7 @@ import {
     resolveAcpModelAndThought,
     splitRphubMessages
 } from '../sync-server/acp-message-adapter.js';
-import { AcpRuntimeBridge, sanitizeLogText } from '../sync-server/acp-runtime.js';
+import { AcpRuntimeBridge, detectAcpLogAbortSignal, sanitizeLogText } from '../sync-server/acp-runtime.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -258,6 +258,37 @@ check('sanitizeLogText 脱敏 Bearer / OAuth / Refresh Token / API Key / OAuth c
     assert.ok(clean.includes('[REDACTED]'));
 });
 
+check('detectAcpLogAbortSignal 精准识别 429 / Model unavailable 重试循环而不误杀单次 429', () => {
+    assert.equal(
+        detectAcpLogAbortSignal('I1203 20:57:05 machine_generate.go:596] Run: attempt 1 failed (HTTP 429), retrying in 4s'),
+        null,
+        '首次瞬时 429 不应提前误杀'
+    );
+    assert.equal(
+        detectAcpLogAbortSignal('I1203 20:57:09 machine_generate.go:596] Run: attempt 2 failed (transport error (ResourceExhausted, HTTP 429)), retrying in 5s')?.kind,
+        'rate_limit_loop'
+    );
+    assert.equal(
+        detectAcpLogAbortSignal([
+            'retrying in 1s: Too Many Requests',
+            'retrying in 2s: status=429'
+        ].join('\n'))?.kind,
+        'rate_limit_loop'
+    );
+    assert.equal(
+        detectAcpLogAbortSignal('Model unavailable, retrying in 4s (attempt 2/9)')?.kind,
+        'model_unavailable_loop'
+    );
+    assert.equal(
+        detectAcpLogAbortSignal('A response attempt was blocked by content safety filters')?.kind,
+        'content_safety'
+    );
+    assert.equal(
+        detectAcpLogAbortSignal('A response attempt was blocked by content safety filters', { allowSafetyCheck: false }),
+        null
+    );
+});
+
 // =========================================================================
 // 2. 构建 Mock 官方 ACP stdio Runtime，测试 AcpRuntimeBridge 全流程
 // =========================================================================
@@ -266,12 +297,15 @@ console.log('\n[2] Mock ACP stdio Runtime 与 AcpRuntimeBridge 端到端测试')
 const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'rphub-acp-test-'));
 const mockAcpScript = path.join(tmpRoot, 'mock-acp-server.mjs');
 const mockAcpSource = `
+import fs from 'node:fs';
 import readline from 'node:readline';
 
 let authenticated = process.env.MOCK_ACP_PREAUTH === '1';
 let sessionSeq = 0;
 const sessions = new Map();
 const activeTimers = new Map();
+const logFlagIdx = process.argv.indexOf('--log-file');
+const mockLogFile = logFlagIdx >= 0 ? process.argv[logFlagIdx + 1] : '';
 
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
 const availableModels = [
@@ -411,6 +445,29 @@ rl.on('line', (line) => {
         // 测试：完全卡住不发包（触发空闲超时）
         if (promptText.includes('[HANG_FOREVER]')) {
             activeTimers.set(sessionId, { rpcId: msg.id, timers: [] });
+            return;
+        }
+
+        // 测试：模拟上游 429 重试横幅文本流（无 ⚠ 前缀也应立刻熔断）
+        if (promptText.includes('[SOFT_429_BANNER]')) {
+            const timers = [];
+            timers.push(setTimeout(() => {
+                send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'RESOURCE_EXHAUSTED (HTTP 429): Too Many Requests' } } } });
+            }, 20));
+            activeTimers.set(sessionId, { rpcId: msg.id, timers });
+            return;
+        }
+
+        // 测试：模拟极端情况——日志出现连续 429 重试且子进程无视 session/cancel（验证强杀与自动重启恢复）
+        if (promptText.includes('[LOG_429_IGNORE_CANCEL]')) {
+            if (mockLogFile) {
+                fs.appendFileSync(mockLogFile, [
+                    'I1204 21:40:01 machine_generate.go:596] Run: attempt 1 failed (transport error (ResourceExhausted, HTTP 429)), retrying in 4s',
+                    'I1204 21:40:05 machine_generate.go:596] Run: attempt 2 failed (transport error (ResourceExhausted, HTTP 429)), retrying in 6s',
+                    ''
+                ].join('\\n'), 'utf8');
+            }
+            // 故意不注册进 activeTimers，模拟底层进程卡死/无视 session/cancel
             return;
         }
 
@@ -585,6 +642,21 @@ try {
         assert.equal(caught?.name, 'TimeoutError');
     });
 
+    await checkAsync('软错误 429 重试横幅立即熔断并抛出 429', async () => {
+        let caught = null;
+        try {
+            await bridge.runChatTurn({
+                conversationKey: 'char-soft429::main',
+                model: 'gemini-4-neon-high',
+                messages: [{ role: 'user', content: '[SOFT_429_BANNER]' }]
+            });
+        } catch (error) {
+            caught = error;
+        }
+        assert.equal(caught?.statusCode, 429);
+        assert.equal(caught?.code, 'RESOURCE_EXHAUSTED');
+    });
+
     await checkAsync('logout 清理本地会话与模型缓存并回到未授权状态', async () => {
         const res = await bridge.logout();
         assert.equal(res.ok, true);
@@ -594,6 +666,53 @@ try {
     });
 } finally {
     await bridge.dispose();
+}
+
+const forcedCancelLog = path.join(tmpRoot, 'forced-cancel-acp.log');
+const forcedCancelBridge = new AcpRuntimeBridge({
+    binary: process.execPath,
+    args: [mockAcpScript, '--log-file', forcedCancelLog],
+    dataDir: path.join(tmpRoot, 'forced-cancel-data'),
+    enableUsageCli: false,
+    cancelGraceTimeoutMs: 250,
+    logWatchIntervalMs: 80,
+    log: () => {}
+});
+try {
+    await checkAsync('429 日志循环且子进程无视 session/cancel 时，强制终止僵死进程并在下轮自动拉起新进程', async () => {
+        await forcedCancelBridge.authenticate({ methodId: 'oauth-personal' });
+        const stuckPid = forcedCancelBridge.child?.pid;
+        assert.ok(stuckPid > 0, '应已拉起 ACP 子进程');
+
+        let caught = null;
+        try {
+            await forcedCancelBridge.runChatTurn({
+                conversationKey: 'char-stuck429::main',
+                model: 'gemini-4-neon-high',
+                messages: [{ role: 'user', content: '[LOG_429_IGNORE_CANCEL]' }],
+                timeoutMs: 10000
+            });
+        } catch (error) {
+            caught = error;
+        }
+        assert.equal(caught?.statusCode, 429);
+        assert.equal(caught?.code, 'RESOURCE_EXHAUSTED');
+        assert.equal(forcedCancelBridge.isProcessAlive(), false, '僵死子进程必须已被强制回收');
+        assert.equal(forcedCancelBridge.pendingRequests.size, 0, 'pendingRequests 必须彻底清空无泄漏');
+
+        // 下一轮应自动拉起全新子进程并正常完成（Mock 未持久化登录，先重新 authenticate）
+        await forcedCancelBridge.authenticate({ methodId: 'oauth-personal' });
+        const recoveredPid = forcedCancelBridge.child?.pid;
+        assert.ok(recoveredPid > 0 && recoveredPid !== stuckPid, '应已拉起全新的 ACP 子进程');
+        const okRes = await forcedCancelBridge.runChatTurn({
+            conversationKey: 'char-stuck429::main',
+            model: 'gemini-4-neon-high',
+            messages: [{ role: 'user', content: '恢复后的正常对话' }]
+        });
+        assert.ok(okRes.content.includes('恢复后的正常对话'));
+    });
+} finally {
+    await forcedCancelBridge.dispose();
 }
 
 // =========================================================================
@@ -805,6 +924,7 @@ await checkAsync('index.html / app.js / docker 配置接线完整', async () => 
     assert.ok(nginxConf.includes('location /api/v1/acp/') && nginxConf.includes('proxy_buffering off;'), 'nginx 必须为 ACP SSE 关闭缓冲');
     assert.ok(dockerfile.includes('sync-server/acp-runtime.js') && dockerfile.includes('sync-server/acp-http-handler.js') && dockerfile.includes('sync-server/acp-message-adapter.js'), 'Dockerfile 必须打包 ACP 桥接模块');
     assert.ok(dockerfile.includes('https://antigravity.google/cli/install.sh') && dockerfile.includes('ACP_BINARY=/usr/local/bin/agy'), 'Dockerfile 必须通过官方安装脚本内置 agy');
+    assert.ok(dockerfile.includes('ARG AGY_CACHE_BUST') && dockerfile.includes('/usr/local/bin/agy --version'), 'Dockerfile 必须支持 AGY_CACHE_BUST 刷新并打印 agy 版本');
     const acpPoolSrc = await fs.readFile(path.join(ROOT, 'server/acp/acp-pool.js'), 'utf8');
     assert.ok(acpPoolSrc.includes('acp-home') && acpPoolSrc.includes('config.usersDir'), 'acp-pool.js 必须按 user_id 隔离持久化 ACP 目录');
     assert.ok(entrypoint.includes('/app/server/index.js'), 'entrypoint.sh 必须启动多租户服务端 server/index.js');
