@@ -824,7 +824,7 @@ const app = createApp({
             // 请求参数同名对应），这里展开进来，避免两边各写一份默认值而漂移。
             ...(window.RPHubTts?.DEFAULTS || {})
         });
-        const v5UnsupportedImageStyles = new Set(['r18', 'lolita25d', 'anime']);
+        const v5UnsupportedImageStyles = new Set(['anime']);
         // 「生图版本」（NAI 的 V4.5/V5）只有 NovelAI 认识，SD 与 ComfyUI 各有自己的模型选择。
         // 注意：判断必须写「只对 novelai 成立」，而不是「不是 SD」——
         // 后者在新增第三个生图方式时会把它一起显示出来（NAI 版本串到 ComfyUI 的 bug 就是这么来的）。
@@ -14641,9 +14641,9 @@ let removedProviderConfigCleared = false;
             settings.activePresetSetId = activeSet.id;
             // 载入阶段不能让 watcher 把「刚载入的条目」当成用户改动写回预设集。
             _applyingPresetSet = true;
-            // 用户/导入的预设：条目与采样参数原样载入，下面的内置条目只补它缺的那几条。
+            // 用户/导入的预设：条目与采样参数原样载入，不做任何内置条目合并或追加。
             // 默认预设：条目同样原样载入（用户改过的东西必须留下来），
-            // 代码内置内容由 syncBuiltinPresetEntries 按「有没有被改过」合并进来。
+            // 代码内置内容由下方按「有没有被改过」合并进来。
             presets.value = activeSet.prompts.map(preset => normalizePreset({ ...preset }));
             applyPresetSamplingParams(activeSet);
 
@@ -14692,18 +14692,12 @@ let removedProviderConfigCleared = false;
             });
 
             // 默认预设的条目 = 核心条目（排在最前）+ 用户自己加的条目。
-            // 用户删掉的核心条目不再补回来；用户/导入的预设则保留自己的条目，内置那几条只补缺。
+            // 用户删掉的核心条目不再补回来；用户/导入的预设完全保留自身条目，绝不追加内置默认条目。
             const keepImported = !activeSet.builtin;
             if (activeSet.builtin) {
                 presets.value = [
                     ...orderedBuiltinPresets.filter(preset => !removedBuiltinNames.has(preset.name)),
                     ...presets.value.filter(preset => preset && !builtinPresetNameSet.has(preset.name))
-                ];
-            } else {
-                const overriddenNames = new Set(presets.value.map(preset => preset?.name));
-                presets.value = [
-                    ...presets.value,
-                    ...orderedBuiltinPresets.filter(preset => !overriddenNames.has(preset.name))
                 ];
             }
 
@@ -14712,12 +14706,13 @@ let removedProviderConfigCleared = false;
             //   1. 用户改过的条目一律保留，代码不再覆盖；
             //   2. 用户删掉的条目不再补回来；
             //   3. 其余条目内容跟随代码升级，只保留用户的开关选择。
+            // 注意：用户/导入的预设不做任何内置合并或补齐。
             const syncManagedPreset = (spec) => {
+                if (keepImported) return null;
                 const names = new Set([spec.name, ...(spec.aliases || [])]);
                 const index = presets.value.findIndex(preset => names.has(preset?.name));
                 if (index !== -1) {
                     const entry = presets.value[index];
-                    if (keepImported) return entry;
                     removedBuiltinNames.delete(entry.name);
                     if (isPresetEntryModified(entry.name, entry.content)) return entry;
                     entry.content = spec.content;
@@ -14803,7 +14798,7 @@ let removedProviderConfigCleared = false;
                 dynamicBaseline[name] !== undefined && dynamicBaseline[name] !== content
             );
             const syncDynamicPresetContent = () => {
-                if (keepImported) return;
+                if (!getActivePresetSet()?.builtin) return;
                 const useThinkingOpening = usesThinkingCotTag(settings.model);
                 const uiTemplateAnalysisEnabled = isUiTemplateAnalysisEnabled();
                 const cotPresetContent = buildCotPresetContent({

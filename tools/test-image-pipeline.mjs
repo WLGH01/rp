@@ -1733,9 +1733,11 @@ assertTrue('四条链路（网关 / 官方 / SD / ComfyUI）都还在取画师�
 assertTrue('角色卡生成器同步时也传预设列表',
     /getImageStyleArtists\(\s*mainSettings\.imageStyle,\s*mainSettings\.customImageArtists,\s*mainSettings\.imageStylePresets\s*\)/.test(
         readFileSync(join(root, 'character/index.html'), 'utf8')));
-// V5 只过滤内置的少数风格，不能把自定义预设一起打回内置风格
+// V5 只过滤内置的少数风格，不能把自定义预设一起打回内置风格，且保留 2.5D唯美风 / 2.5D唯美风（萝）
 assertTrue('V5 模型过滤不误伤自定义预设',
     /nai-diffusion-5-full'[\s\S]{0,150}!isCustomImageStyle\.value[\s\S]{0,150}v5UnsupportedImageStyles\.has/.test(appJs));
+assertTrue('V5 模型保留 2.5D唯美风（r18）与 2.5D唯美风（萝）（lolita25d）',
+    !/v5UnsupportedImageStyles\s*=\s*new Set\(\[[^\]]*['"](?:r18|lolita25d)['"]/.test(appJs));
 
 // --- 18. 内置生图预设不可删除 ---
 section('18) 内置生图预设：只有自定义的能删除');
@@ -2536,8 +2538,11 @@ assertTrue('导入酒馆预设后立即切换生效并提示统计',
     /applyPresetSetToLive\(set\);/.test(appJs) && /跳过 \$\{stats\.skippedMarkers\} 个占位标记/.test(appJs));
 assertTrue('导入预设自带的正则按作用域入库',
     /cardUtils\.normalizeImportedRegexScript\(/.test(appJs) && /regexScripts\.value = \[\.\.\.regexScripts\.value, \.\.\.normalized\]/.test(appJs));
-assertTrue('导入/用户预设不覆盖同名条目（只补不改）',
-    /if \(keepImported\) return entry;/.test(appJs) && /const keepImported = !activeSet\.builtin;/.test(appJs));
+assertTrue('导入/用户预设启动时不合并也不追加任何内置默认条目',
+    /const syncManagedPreset = \(spec\) => \{\s*if \(keepImported\) return null;/.test(appJs)
+    && /const keepImported = !activeSet\.builtin;/.test(appJs)
+    && !/\.\.\.orderedBuiltinPresets\.filter\(preset => !overriddenNames\.has\(preset\.name\)\)/.test(appJs)
+    && /const syncDynamicPresetContent = \(\) => \{\s*if \(!getActivePresetSet\(\)\?\.builtin\) return;/.test(appJs));
 assertTrue('预设选择器与操作按钮已在预设页接线',
     mainIndex.includes('@update:model-value="selectPresetSet"')
     && mainIndex.includes('@click="savePresetSetAs"')
