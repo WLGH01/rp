@@ -618,7 +618,8 @@ export class AcpRuntimeBridge {
 
     /**
      * 探测官方 ACP Runtime 状态、授权状态、订阅层级、模型能力与额度摘要。
-     * 注意：原生 ACP 协议不提供剩余额度字段，includeQuota=true 时通过官方 CLI `agy usage --json` 查询（默认 60s TTL 缓存）。
+     * 注意：原生 ACP 协议不提供剩余额度字段，仅在调用方显式传 includeQuota=true（手动查询）时才调用官方 CLI `agy usage --json`。
+     * includeQuota=false 时绝不调用 CLI，仅透传进程内已缓存的最近一次手动查询结果。
      */
     async getStatus({ includeQuota = false, refreshModels = false, forceQuota = false } = {}) {
         try {
@@ -705,7 +706,9 @@ export class AcpRuntimeBridge {
             }
         }
 
-        const quota = includeQuota ? await this._probeQuotaSummary({ force: Boolean(forceQuota || refreshModels) }) : null;
+        const quota = includeQuota
+            ? await this._probeQuotaSummary({ force: Boolean(forceQuota) })
+            : this.cachedQuota;
         return {
             ok: true,
             status: 'ready',
@@ -814,9 +817,9 @@ export class AcpRuntimeBridge {
 
         const capturedUrl = await urlPromise;
         if (!capturedUrl && exited && exitCode === 0) {
-            // 已经处于有效登录状态，直接刷新
+            // 已经处于有效登录状态，直接刷新状态与模型（不自动调用 agy usage CLI 查询额度）
             this._cleanupProcessState(new Error('刷新登录后的 ACP Runtime'));
-            const status = await this.getStatus({ includeQuota: true, refreshModels: true });
+            const status = await this.getStatus({ includeQuota: false, refreshModels: true });
             return { ok: status.authenticated, methodId: 'oauth-personal', status };
         }
 
@@ -887,7 +890,8 @@ export class AcpRuntimeBridge {
         this.lastQuotaAt = 0;
         this.lastAuthOkAt = 0;
         this._lastRefreshProbeAt = 0;
-        const status = await this.getStatus({ includeQuota: true, refreshModels: true, forceQuota: true });
+        // 登录完成后仅刷新授权状态与模型，不自动调用 agy usage CLI 查询额度
+        const status = await this.getStatus({ includeQuota: false, refreshModels: true });
         return {
             ok: Boolean(status.authenticated),
             status
@@ -921,11 +925,11 @@ export class AcpRuntimeBridge {
         if (tier && typeof tier === 'object') {
             this.cachedTier = { id: String(tier.id || ''), name: String(tier.name || '') };
         }
-        // 登录成功后立即探测一次模型清单与状态
+        // 登录成功后立即探测一次模型清单与状态（不自动调用 agy usage CLI 查询额度）
         this.cachedQuota = null;
         this.lastQuotaAt = 0;
         this._lastRefreshProbeAt = 0;
-        const status = await this.getStatus({ includeQuota: true, refreshModels: true, forceQuota: true });
+        const status = await this.getStatus({ includeQuota: false, refreshModels: true });
         return {
             ok: status.authenticated,
             methodId: chosen,

@@ -121,9 +121,10 @@ export const createAcpHttpHandler = ({
 
         if (req.method === 'GET' && subPath === '/status') {
             try {
-                const includeQuota = url.searchParams.get('quota') !== '0';
+                // 额度查询需调用官方 CLI `agy usage --json`，默认关闭，仅在前端手动点击查询时显式传 quota=1 才触发。
+                const includeQuota = url.searchParams.get('quota') === '1';
                 const refreshModels = url.searchParams.get('refresh') === '1';
-                const forceQuota = refreshModels || url.searchParams.get('forceQuota') === '1';
+                const forceQuota = includeQuota && (url.searchParams.get('forceQuota') === '1' || refreshModels);
                 const status = await acpBridge.getStatus({ includeQuota, refreshModels, forceQuota });
                 return respondJson(req, res, 200, { ...status, bridgeMode: mode, tokenProtected: Boolean(expectedToken) });
             } catch (error) {

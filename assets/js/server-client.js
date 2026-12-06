@@ -475,6 +475,12 @@
         timeoutMs: pingOnly ? 12_000 : 30_000,
         signal
     });
+    const fetchProxyQuota = ({ apiUrl, providerId, apiKey, signal } = {}) => apiRequest('/v1/proxy/quota', {
+        method: 'POST',
+        body: { apiUrl, providerId, apiKey },
+        timeoutMs: 25_000,
+        signal
+    });
 
     window.RPHubServer = Object.freeze({
         apiBase: API_BASE,
@@ -512,6 +518,7 @@
         createServerStorageAdapter,
         connectEvents,
         disconnectEvents,
-        fetchProxyModels
+        fetchProxyModels,
+        fetchProxyQuota
     });
 })();

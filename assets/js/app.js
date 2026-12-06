@@ -1482,6 +1482,9 @@ let removedProviderConfigCleared = false;
             modelsCount: 0,
             activeSessions: 0,
             quota: null,
+            quotaUpdatedAt: 0,
+            quotaLoading: false,
+            quotaError: '',
             bridgeMode: '',
             pendingAuthUrl: '',
             pendingLoginSessionId: '',
@@ -1514,11 +1517,21 @@ let removedProviderConfigCleared = false;
             }
             acpState.modelsCount = Number(payload.modelsCount) || 0;
             acpState.activeSessions = Number(payload.activeSessions) || 0;
-            if (payload.quota !== undefined) acpState.quota = payload.quota;
+            if (Array.isArray(payload.quota)) {
+                acpState.quota = payload.quota;
+                acpState.quotaError = '';
+            } else if (payload.authenticated === false || payload.status === 'unauthenticated') {
+                acpState.quota = null;
+                acpState.quotaUpdatedAt = 0;
+                acpState.quotaError = '';
+            }
+            if (Number.isFinite(Number(payload.quotaCachedAt)) && Number(payload.quotaCachedAt) > 0) {
+                acpState.quotaUpdatedAt = Number(payload.quotaCachedAt);
+            }
             acpState.error = String(payload.error || '');
             if (acpState.authenticated) clearPendingAcpLogin();
         };
-        const refreshAcpStatus = async ({ includeQuota = true, refresh = false, silent = false } = {}) => {
+        const refreshAcpStatus = async ({ includeQuota = false, refresh = false, forceQuota = false, silent = false } = {}) => {
             const conn = resolveAcpConnectionConfig();
             if (!conn.endpoint) {
                 acpState.status = 'error';
@@ -1533,8 +1546,9 @@ let removedProviderConfigCleared = false;
                 const payload = await acpProvider.fetchStatus({
                     endpoint: conn.endpoint,
                     bridgeToken: conn.bridgeToken,
-                    includeQuota,
-                    refresh
+                    includeQuota: Boolean(includeQuota),
+                    refresh: Boolean(refresh),
+                    forceQuota: Boolean(forceQuota)
                 });
                 applyAcpStatusPayload(payload);
                 return payload;
@@ -1548,6 +1562,45 @@ let removedProviderConfigCleared = false;
                 acpState.loading = false;
             }
         };
+        // 仅在用户主动点击按钮时手动查询 ACP 额度，绝不自动轮询或后台调用 agy usage CLI。
+        const refreshAcpQuota = async ({ silent = false } = {}) => {
+            if (acpState.quotaLoading) return null;
+            const conn = resolveAcpConnectionConfig();
+            if (!conn.endpoint) {
+                acpState.quotaError = '请先配置 ACP 连接地址';
+                if (!silent) showToast(acpState.quotaError, 'warning');
+                return null;
+            }
+            acpState.quotaLoading = true;
+            acpState.quotaError = '';
+            try {
+                const payload = await acpProvider.fetchStatus({
+                    endpoint: conn.endpoint,
+                    bridgeToken: conn.bridgeToken,
+                    includeQuota: true,
+                    refresh: false,
+                    forceQuota: true
+                });
+                applyAcpStatusPayload(payload);
+                if (Array.isArray(payload?.quota) && payload.quota.length) {
+                    acpState.quotaUpdatedAt = Number(payload.quotaCachedAt) || Date.now();
+                    if (!silent) showToast('已更新 Google Antigravity ACP 额度', 'success');
+                } else if (payload?.authenticated === false) {
+                    acpState.quotaError = payload?.error || 'Google Antigravity 尚未登录';
+                    if (!silent) showToast(acpState.quotaError, 'warning');
+                } else {
+                    acpState.quotaError = '未能从 agy CLI 获取额度信息（可能当前版本或桥接配置已禁用 usage 查询）';
+                    if (!silent) showToast(acpState.quotaError, 'warning');
+                }
+                return payload;
+            } catch (error) {
+                acpState.quotaError = error?.message || '查询 ACP 额度失败';
+                if (!silent) showToast(acpState.quotaError, 'error');
+                return null;
+            } finally {
+                acpState.quotaLoading = false;
+            }
+        };
         const setAcpConnectionMode = (mode) => {
             const next = mode === 'remote' ? 'remote' : 'local';
             if (settings.acpConnectionMode === next) return;
@@ -1556,7 +1609,7 @@ let removedProviderConfigCleared = false;
             acpState.error = '';
             acpState.status = 'unknown';
             if (next === 'local' || resolveAcpEndpointUrl()) {
-                refreshAcpStatus({ includeQuota: true, refresh: false, silent: true });
+                refreshAcpStatus({ includeQuota: false, refresh: false, silent: true });
             }
         };
         const startAcpLogin = async (options = {}) => {
@@ -1670,6 +1723,8 @@ let removedProviderConfigCleared = false;
                     acpState.status = 'unauthenticated';
                     acpState.tierName = '';
                     acpState.quota = null;
+                    acpState.quotaUpdatedAt = 0;
+                    acpState.quotaError = '';
                     acpState.modelsCount = 0;
                     acpState.activeSessions = 0;
                     acpState.lastSessionId = '';
@@ -1711,7 +1766,7 @@ let removedProviderConfigCleared = false;
             settings.apiKey = settings.apiProviderKeys[current.id] || '';
             showApiProviderSelector.value = false;
             if (current.kind === 'acp' || acpProvider.isAcpProviderId(current.id)) {
-                refreshAcpStatus({ includeQuota: true, refresh: false, silent: true });
+                refreshAcpStatus({ includeQuota: false, refresh: false, silent: true });
             }
         };
         normalizeApiProviderSettings();
@@ -3200,17 +3255,21 @@ let removedProviderConfigCleared = false;
         ));
         const CHARACTER_SCOPED_STORAGE_NAMES = ['chat', 'classic_memories', 'branches'];
         const {
+            classifyUsageProvider,
             clearTokenUsageHistory,
             displayedTokenUsageHistory,
             filteredTokenUsageHistory,
+            formatCacheHitRate,
             formatTokenAggregate,
             formatLatestTokenCount,
             formatTokenCount,
             formatTokenUsageTime,
+            getRecordCacheHitRate,
             getTokenUsageCategory,
             getUncachedInputTokens,
             recordApiUsage,
             showTokenUsageTimeFilter,
+            summarizeUsageRecords,
             tokenUsageFilter,
             tokenUsageHistory,
             tokenUsagePage,
@@ -3270,7 +3329,14 @@ let removedProviderConfigCleared = false;
                         acpState.lastSessionReused = Boolean(info?.reused);
                     },
                     onUsage: (usage, metrics) => recordApiUsage(usage, {
-                        type, model: rest.model, apiUrl: target.url, apiKey: '', ...metrics
+                        type,
+                        model: rest.model,
+                        apiUrl: target.url,
+                        apiKey: '',
+                        providerId: target.providerId || acpProvider.ACP_PROVIDER_ID,
+                        providerKind: 'acp',
+                        providerName: getApiProviderLabel(target.providerId || acpProvider.ACP_PROVIDER_ID) || 'Google Antigravity ACP',
+                        ...metrics
                     })
                 });
             }
@@ -3287,8 +3353,16 @@ let removedProviderConfigCleared = false;
                 ...rest,
                 ...(reasoningEffort ? { reasoningEffort } : {})
             };
+            const resolvedProviderKind = classifyUsageProvider({ providerId: target.providerId, apiUrl: target.url });
             return requestChatCompletion({ ...request, onUsage: (usage, metrics) => recordApiUsage(usage, {
-                type, model: request.model, apiUrl: target.url, apiKey: useProxy ? '' : target.apiKey, ...metrics
+                type,
+                model: request.model,
+                apiUrl: target.url,
+                apiKey: useProxy ? '' : target.apiKey,
+                providerId: target.providerId || '',
+                providerKind: resolvedProviderKind,
+                providerName: getApiProviderLabel(target.providerId) || '',
+                ...metrics
             }) });
         };
         const {
@@ -11210,8 +11284,16 @@ let removedProviderConfigCleared = false;
                     : payload
             });
             recordApiUsage(getApiUsagePayload(data), {
-                type: 'embedding', model, apiUrl, apiKey, isStream: false,
-                durationMs: Date.now() - requestStartedAt, outputCharacters: 0
+                type: 'embedding',
+                model,
+                apiUrl,
+                apiKey,
+                providerId: target.providerId || '',
+                providerKind: classifyUsageProvider({ providerId: target.providerId, apiUrl }),
+                providerName: getApiProviderLabel(target.providerId) || '',
+                isStream: false,
+                durationMs: Date.now() - requestStartedAt,
+                outputCharacters: 0
             });
             const rows = Array.isArray(data.data) ? [...data.data] : [];
             rows.sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
@@ -14716,9 +14798,315 @@ let removedProviderConfigCleared = false;
 
         // 聊天框处折叠的预设设置卡（默认折叠）
         const showChatPresetCardPanel = ref(false);
-        const chatPresetCardTab = ref('regex'); // 'regex' | 'scripts' | 'prompts' | 'params'
+        const chatPresetCardTab = ref('regex'); // 'regex' | 'scripts' | 'prompts' | 'params' | 'usage'
         const chatPresetRegexSearch = ref('');
         const chatPresetPromptSearch = ref('');
+
+        // 对话框折叠栏：仅展示当前聊天所用通道的额度 / Token / 缓存命中率（ACP 仅手动刷新，DeepSeek 仅展示总余额）
+        const chatUsageTimeRange = ref('24h'); // '24h' | '7d' | 'all'
+        const apiQuotaSnapshots = reactive({});
+
+        const CHAT_USAGE_TIME_MS = Object.freeze({
+            '24h': 24 * 60 * 60 * 1000,
+            '7d': 7 * 24 * 60 * 60 * 1000
+        });
+
+        const activeChatProviderInfo = computed(() => {
+            const target = resolveProviderRequestTarget(settings.model, settings.modelProviderId);
+            const category = target.kind === 'acp'
+                ? 'acp'
+                : classifyUsageProvider({ providerId: target.providerId, apiUrl: target.url });
+            return {
+                category,
+                providerId: String(target.providerId || ''),
+                providerName: getApiProviderLabel(target.providerId) || (category === 'acp' ? 'Google Antigravity ACP' : (category === 'deepseek' ? 'DeepSeek' : 'API')),
+                model: String(settings.model || '').trim(),
+                url: String(target.url || ''),
+                ready: isProviderTargetReady(target)
+            };
+        });
+
+        const formatQuotaCurrency = (amount, currency = 'CNY') => {
+            if (!Number.isFinite(amount)) return '—';
+            const code = String(currency || '').toUpperCase();
+            const prefix = code === 'USD' ? '$' : (code === 'CNY' || code === 'RMB' ? '¥' : `${code ? code + ' ' : ''}`);
+            const abs = Math.abs(amount);
+            const decimals = abs >= 100 ? 2 : (abs >= 1 ? 2 : 4);
+            return `${prefix}${amount.toFixed(decimals)}`;
+        };
+
+        const formatShortClockTime = (timestamp) => {
+            const ts = Number(timestamp);
+            if (!Number.isFinite(ts) || ts <= 0) return '';
+            const d = new Date(ts);
+            const now = new Date();
+            const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+            if (sameDay) {
+                return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+            }
+            return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+        };
+
+        const formatAcpQuotaResetTime = (raw) => {
+            const text = String(raw || '').trim();
+            if (!text) return '';
+            const ts = Date.parse(text);
+            if (!Number.isFinite(ts)) return text;
+            const diffMs = ts - Date.now();
+            if (diffMs <= 0) return '即将重置';
+            const totalMin = Math.ceil(diffMs / 60000);
+            if (totalMin < 60) return `${totalMin}m 后重置`;
+            const hours = Math.floor(totalMin / 60);
+            const mins = totalMin % 60;
+            if (hours < 24) return mins ? `${hours}h${mins}m 后重置` : `${hours}h 后重置`;
+            const days = Math.floor(hours / 24);
+            const remHours = hours % 24;
+            return remHours ? `${days}天${remHours}h 后重置` : `${days}天后重置`;
+        };
+
+        // 浏览器直连 DeepSeek 官方 /user/balance（仅在未开启服务端代理时回退，仅手动点击触发）
+        const probeDirectDeepSeekBalance = async ({ apiUrl, apiKey }) => {
+            const originRoot = String(apiUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/i, '');
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 12000);
+            try {
+                const res = await fetch(`${originRoot}/user/balance`, {
+                    method: 'GET',
+                    headers: { Accept: 'application/json', Authorization: `Bearer ${apiKey}` },
+                    signal: controller.signal
+                });
+                const text = await res.text();
+                let data = null;
+                try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+                if (res.ok && data && Array.isArray(data.balance_infos) && data.balance_infos.length) {
+                    const preferred = data.balance_infos.find(item => String(item?.currency || '').toUpperCase() === 'CNY') || data.balance_infos[0];
+                    const totalBalance = Number(preferred?.total_balance);
+                    return {
+                        ok: true,
+                        supported: true,
+                        providerType: 'deepseek',
+                        currency: String(preferred?.currency || 'CNY').toUpperCase(),
+                        isAvailable: data.is_available !== false,
+                        totalBalance: Number.isFinite(totalBalance) ? totalBalance : null,
+                        fetchedAt: Date.now()
+                    };
+                }
+                return {
+                    ok: false,
+                    supported: true,
+                    providerType: 'deepseek',
+                    error: res.status === 401 ? 'DeepSeek 鉴权失败（HTTP 401）' : `DeepSeek 余额查询失败（HTTP ${res.status || '网络/CORS'}）`,
+                    fetchedAt: Date.now()
+                };
+            } catch (err) {
+                return {
+                    ok: false,
+                    supported: true,
+                    providerType: 'deepseek',
+                    error: err?.message || 'DeepSeek 余额查询失败（网络或跨域受限）',
+                    fetchedAt: Date.now()
+                };
+            } finally {
+                clearTimeout(timer);
+            }
+        };
+
+        const refreshApiProviderQuota = async (providerId = 'deepseek', { silent = false } = {}) => {
+            const pid = String(providerId || 'deepseek').trim();
+            if (!pid) return null;
+            if (apiQuotaSnapshots[pid]?.loading) return null;
+            const target = resolveProviderRequestTarget('', pid);
+            if (!target.url) {
+                const msg = '请先在「设置 → API 连接与服务」填写 DeepSeek API 地址';
+                apiQuotaSnapshots[pid] = { ...(apiQuotaSnapshots[pid] || {}), loading: false, error: msg, updatedAt: Date.now() };
+                if (!silent) showToast(msg, 'warning');
+                return null;
+            }
+            const useProxy = shouldUseServerLlmProxy(target);
+            if (!useProxy && !String(target.apiKey || '').trim()) {
+                const msg = `请先在设置中填写「${getApiProviderLabel(pid) || pid}」的 API Key`;
+                apiQuotaSnapshots[pid] = { ...(apiQuotaSnapshots[pid] || {}), loading: false, error: msg, updatedAt: Date.now() };
+                if (!silent) showToast(msg, 'warning');
+                return null;
+            }
+            apiQuotaSnapshots[pid] = { ...(apiQuotaSnapshots[pid] || {}), loading: true, error: '', message: '' };
+            try {
+                const data = serverAuth.enabled
+                    ? await serverClient.fetchProxyQuota({
+                        apiUrl: target.url,
+                        providerId: pid,
+                        apiKey: useProxy ? '' : target.apiKey
+                    })
+                    : await probeDirectDeepSeekBalance({
+                        apiUrl: target.url,
+                        apiKey: target.apiKey
+                    });
+                const next = {
+                    loading: false,
+                    ok: data?.ok !== false,
+                    supported: Boolean(data?.supported),
+                    providerType: String(data?.providerType || 'deepseek'),
+                    currency: String(data?.currency || 'CNY'),
+                    isAvailable: data?.isAvailable !== false,
+                    totalBalance: Number.isFinite(Number(data?.totalBalance)) ? Number(data.totalBalance) : null,
+                    updatedAt: Number(data?.fetchedAt) || Date.now(),
+                    error: data?.ok === false ? String(data?.error || '查询失败') : '',
+                    message: String(data?.message || '')
+                };
+                apiQuotaSnapshots[pid] = next;
+                if (!silent) {
+                    if (next.error) showToast(next.error, 'warning');
+                    else if (next.supported) showToast('已更新 DeepSeek 账户总余额', 'success');
+                }
+                return next;
+            } catch (error) {
+                const errMsg = error?.message || '查询 DeepSeek 余额失败';
+                apiQuotaSnapshots[pid] = {
+                    ...(apiQuotaSnapshots[pid] || {}),
+                    loading: false,
+                    error: errMsg,
+                    updatedAt: Date.now()
+                };
+                if (!silent) showToast(errMsg, 'error');
+                return null;
+            }
+        };
+
+        const chatUsageTimeScopedHistory = computed(() => {
+            const rangeMs = CHAT_USAGE_TIME_MS[chatUsageTimeRange.value];
+            if (!rangeMs) return tokenUsageHistory.value;
+            const cutoff = Date.now() - rangeMs;
+            return tokenUsageHistory.value.filter(record => {
+                const ts = Number(record?.timestamp);
+                return Number.isFinite(ts) && ts >= cutoff;
+            });
+        });
+
+        // 严格只统计当前聊天正在使用的通道/提供商的记录
+        const chatUsageScopedRecords = computed(() => {
+            const info = activeChatProviderInfo.value;
+            return chatUsageTimeScopedHistory.value.filter(record => {
+                const cat = classifyUsageProvider(record);
+                if (cat !== info.category) return false;
+                if (info.category === 'openai' && info.providerId) {
+                    if (record.providerId) return record.providerId === info.providerId;
+                    if (info.url && record.apiUrl) {
+                        return record.apiUrl.replace(/\/+$/, '') === info.url.replace(/\/+$/, '');
+                    }
+                }
+                return true;
+            });
+        });
+
+        const chatUsageSummary = computed(() => {
+            const records = chatUsageScopedRecords.value;
+            const stats = summarizeUsageRecords(records);
+            const latestRecord = records.find(r => r.type === 'chat' || r.type === 'tool_continuation') || records[0] || null;
+            const latestCacheHitRate = latestRecord ? getRecordCacheHitRate(latestRecord) : null;
+            // DeepSeek V3/R1 官方公开阶梯参考估算（人民币：缓存命中 0.2 元/M、未命中 2 元/M、输出 3 元/M，仅作参考）
+            const deepseekEstimatedCny = (
+                (stats.inputTokens / 1e6) * 2
+                + (stats.cacheReadTokens / 1e6) * 0.2
+                + (stats.outputTokens / 1e6) * 3
+            );
+            const deepseekSavedCny = (stats.cacheReadTokens / 1e6) * (2 - 0.2);
+            return {
+                ...stats,
+                latestRecord,
+                latestCacheHitRate,
+                deepseekEstimatedCny,
+                deepseekSavedCny
+            };
+        });
+
+        // 根据当前聊天所选 ACP 模型匹配对应的额度分组，未命中时回落为所有分组中的最低剩余比例
+        const acpCurrentModelQuotaPercent = computed(() => {
+            const groups = Array.isArray(acpState.quota) ? acpState.quota : [];
+            if (!groups.length) return null;
+            const modelLower = String(settings.model || '').toLowerCase();
+            const pickMinBucketPct = (list) => {
+                let lowest = null;
+                list.forEach(group => {
+                    (Array.isArray(group?.buckets) ? group.buckets : []).forEach(bucket => {
+                        const frac = Number(bucket?.remainingFraction);
+                        if (!Number.isFinite(frac)) return;
+                        const pct = Math.max(0, Math.min(100, Math.round(frac * 100)));
+                        if (lowest === null || pct < lowest) lowest = pct;
+                    });
+                });
+                return lowest;
+            };
+            if (modelLower) {
+                const familyMatchers = [
+                    { modelRe: /claude|sonnet|opus|haiku/, groupRe: /claude/i },
+                    { modelRe: /gemini/, groupRe: /gemini/i },
+                    { modelRe: /gpt|oss|openai/, groupRe: /gpt|openai|oss/i }
+                ];
+                const hit = familyMatchers.find(m => m.modelRe.test(modelLower));
+                if (hit) {
+                    const matchedGroups = groups.filter(g => hit.groupRe.test(String(g?.name || '')));
+                    const matchedPct = pickMinBucketPct(matchedGroups);
+                    if (matchedPct !== null) return matchedPct;
+                }
+            }
+            return pickMinBucketPct(groups);
+        });
+
+        // 聊天框折叠栏胶囊：始终反映当前聊天所用模型/通道的额度与用量
+        const chatBarUsagePill = computed(() => {
+            const info = activeChatProviderInfo.value;
+            const channel = info.category;
+            const shortTag = channel === 'acp' ? 'ACP' : (channel === 'deepseek' ? 'DeepSeek' : (info.providerName || 'API'));
+            const summary = chatUsageSummary.value;
+            const latest = summary.latestRecord;
+            const hitRate = summary.latestCacheHitRate !== null ? summary.latestCacheHitRate : summary.cacheHitRate;
+
+            let quotaText = '';
+            if (channel === 'acp' && acpCurrentModelQuotaPercent.value !== null) {
+                quotaText = `余${acpCurrentModelQuotaPercent.value}%`;
+            } else if (channel === 'deepseek') {
+                const snap = apiQuotaSnapshots.deepseek;
+                if (snap?.supported && Number.isFinite(snap.totalBalance)) {
+                    quotaText = formatQuotaCurrency(snap.totalBalance, snap.currency);
+                }
+            }
+
+            const tokenCount = latest
+                ? ((getUncachedInputTokens(latest) || 0) + (latest.cacheReadTokens || 0) + (latest.outputTokens || 0))
+                : (summary.totalTokens || 0);
+
+            return {
+                channel,
+                shortTag,
+                quotaText,
+                hitRate,
+                hitRateText: hitRate !== null ? formatCacheHitRate(hitRate) : '',
+                tokenText: tokenCount > 0 ? formatLatestTokenCount(tokenCount) : '',
+                hasData: Boolean(quotaText || hitRate !== null || tokenCount > 0)
+            };
+        });
+
+        const toggleChatUsageDrawer = () => {
+            showChatModelSelector.value = false;
+            if (showChatPresetCardPanel.value && chatPresetCardTab.value === 'usage') {
+                showChatPresetCardPanel.value = false;
+                return;
+            }
+            chatPresetCardTab.value = 'usage';
+            showChatPresetCardPanel.value = true;
+        };
+
+        const toggleChatPresetDrawer = () => {
+            showChatModelSelector.value = false;
+            if (showChatPresetCardPanel.value && chatPresetCardTab.value !== 'usage') {
+                showChatPresetCardPanel.value = false;
+                return;
+            }
+            if (chatPresetCardTab.value === 'usage') {
+                chatPresetCardTab.value = 'regex';
+            }
+            showChatPresetCardPanel.value = true;
+        };
 
         let tavernHelperRuntime = null;
 
@@ -15864,6 +16252,7 @@ let removedProviderConfigCleared = false;
             showTokenUsageTimeFilter, tokenUsageTimeFilterOptions, tokenUsageTimeFilterLabel,
             filteredTokenUsageHistory, tokenUsageStats, displayedTokenUsageHistory,
             latestMainTokenUsage, formatLatestTokenCount,
+            classifyUsageProvider, formatCacheHitRate, getRecordCacheHitRate,
             getUncachedInputTokens, formatTokenCount, formatTokenAggregate, formatTokenUsageTime, getTokenUsageCategory, clearTokenUsageHistory,
             storageStats, refreshStorageStats, cleanupUnusedStorage, formatStorageSize,
             avatarShrink, shrinkAvatars,
@@ -15880,7 +16269,7 @@ let removedProviderConfigCleared = false;
             hiddenChatMessageCount, loadEarlierChatMessages,
             firstUserMessageIndex, lastSelfMessageIndex,
             isGenerating, isRemoteGenerating, remoteEstimatedTime, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, isRecognizingImages, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
-            user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
+            user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, refreshAcpQuota, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             // 生图方式与 SD 专用
             isSdProvider, imageProviderOptions, sdCapabilities, refreshSdCapabilities, sdModelOptions, sdVaeOptions, sdSamplerOptions, sdSchedulerOptions,
             // Forge 专属：UI Preset（架构档位）+ Text Encoder 多选 + Shift/Distilled CFG
@@ -15993,6 +16382,10 @@ let removedProviderConfigCleared = false;
             saveEditingTavernHelperScript, deleteTavernHelperScript, importTavernHelperScripts, exportTavernHelperScripts,
             loadTavernHelperVarJson, saveTavernHelperVarJson, clearTavernHelperLogs,
             showChatPresetCardPanel, chatPresetCardTab, chatPresetRegexSearch, chatPresetPromptSearch,
+            chatUsageTimeRange, apiQuotaSnapshots, activeChatProviderInfo,
+            chatUsageSummary, acpCurrentModelQuotaPercent, chatBarUsagePill,
+            refreshApiProviderQuota, toggleChatUsageDrawer, toggleChatPresetDrawer,
+            formatQuotaCurrency, formatShortClockTime, formatAcpQuotaResetTime,
             activePresetRegexScripts, filteredChatPresetRegexScripts, enabledActivePresetRegexCount,
             filteredChatPresetPrompts, toggleActivePresetRegex,
             parseCot: parseCotMemo, closeCharacterEditor: () => showCharacterEditor.value = false,

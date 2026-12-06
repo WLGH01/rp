@@ -482,31 +482,88 @@
                 return Number.isFinite(timestamp) && timestamp >= cutoff;
             });
         });
+        const { classifyUsageProvider, computeCacheHitRate, formatCacheHitRate } = window.RPHubUtils || {};
+        const safeClassifyUsageProvider = (record) => {
+            if (typeof classifyUsageProvider === 'function') return classifyUsageProvider(record);
+            const kind = String(record?.providerKind || '').trim().toLowerCase();
+            const pid = String(record?.providerId || '').trim().toLowerCase();
+            const url = String(record?.apiUrl || '').trim().toLowerCase();
+            if (kind === 'acp' || pid === 'antigravity-acp' || /\/acp(?:\/|$|\?)/.test(url)) return 'acp';
+            if (kind === 'deepseek' || pid === 'deepseek' || url.includes('api.deepseek.com')) return 'deepseek';
+            return 'openai';
+        };
+        const safeComputeCacheHitRate = (inputTokens, cacheReadTokens) => {
+            if (typeof computeCacheHitRate === 'function') return computeCacheHitRate(inputTokens, cacheReadTokens);
+            if (!Number.isFinite(inputTokens) || inputTokens <= 0 || !Number.isFinite(cacheReadTokens)) return null;
+            return Math.min(1, Math.max(0, cacheReadTokens / inputTokens)) * 100;
+        };
+        const safeFormatCacheHitRate = (rate) => (
+            typeof formatCacheHitRate === 'function' ? formatCacheHitRate(rate) : (Number.isFinite(rate) ? `${rate.toFixed(1)}%` : '—')
+        );
         const getUncachedInputTokens = (record) => {
             if (!Number.isFinite(record?.inputTokens)) return null;
             const cached = Number.isFinite(record.cacheReadTokens) ? record.cacheReadTokens : 0;
             return Math.max(0, record.inputTokens - cached);
         };
-        const tokenUsageStats = computed(() => filteredTokenUsageHistory.value.reduce((stats, record) => {
-            const inputTokens = getUncachedInputTokens(record);
-            if (inputTokens !== null) {
-                stats.inputTokens += inputTokens;
-                stats.inputTokensReports++;
-            }
-            ['outputTokens', 'cacheReadTokens'].forEach(key => {
-                if (!Number.isFinite(record[key])) return;
-                stats[key] += record[key];
-                stats[`${key}Reports`]++;
+        const getRecordCacheHitRate = (record) => {
+            if (!record) return null;
+            const uncached = getUncachedInputTokens(record);
+            const cacheRead = Number.isFinite(record.cacheReadTokens) ? record.cacheReadTokens : null;
+            if (uncached === null || cacheRead === null) return null;
+            return safeComputeCacheHitRate(uncached + cacheRead, cacheRead);
+        };
+        const summarizeUsageRecords = (records) => {
+            const list = Array.isArray(records) ? records : [];
+            const stats = list.reduce((acc, record) => {
+                acc.requests++;
+                const uncached = getUncachedInputTokens(record);
+                if (uncached !== null) {
+                    acc.inputTokens += uncached;
+                    acc.inputTokensReports++;
+                }
+                if (Number.isFinite(record?.inputTokens)) {
+                    acc.promptTokens += record.inputTokens;
+                }
+                ['outputTokens', 'cacheReadTokens', 'reasoningTokens'].forEach(key => {
+                    if (!Number.isFinite(record?.[key])) return;
+                    acc[key] += record[key];
+                    acc[`${key}Reports`]++;
+                });
+                if (Number.isFinite(record?.actualQuota)) {
+                    acc.actualQuota += record.actualQuota;
+                    acc.actualQuotaReports++;
+                }
+                if (uncached !== null && Number.isFinite(record?.cacheReadTokens)) {
+                    acc.cacheEligiblePromptTokens += uncached + record.cacheReadTokens;
+                    acc.cacheEligibleReadTokens += record.cacheReadTokens;
+                }
+                return acc;
+            }, {
+                requests: 0,
+                inputTokens: 0,
+                inputTokensReports: 0,
+                promptTokens: 0,
+                outputTokens: 0,
+                outputTokensReports: 0,
+                cacheReadTokens: 0,
+                cacheReadTokensReports: 0,
+                reasoningTokens: 0,
+                reasoningTokensReports: 0,
+                actualQuota: 0,
+                actualQuotaReports: 0,
+                cacheEligiblePromptTokens: 0,
+                cacheEligibleReadTokens: 0
             });
+            stats.totalTokens = stats.inputTokens + stats.cacheReadTokens + stats.outputTokens;
+            // 若存在显式上报缓存字段的请求，按可统计缓存的总输入计算命中率；否则若总输入 > 0 且存在缓存，按总输入计算
+            stats.cacheHitRate = stats.cacheEligiblePromptTokens > 0
+                ? safeComputeCacheHitRate(stats.cacheEligiblePromptTokens, stats.cacheEligibleReadTokens)
+                : (stats.inputTokens + stats.cacheReadTokens > 0 && stats.cacheReadTokensReports > 0
+                    ? safeComputeCacheHitRate(stats.inputTokens + stats.cacheReadTokens, stats.cacheReadTokens)
+                    : null);
             return stats;
-        }, {
-            inputTokens: 0,
-            inputTokensReports: 0,
-            outputTokens: 0,
-            outputTokensReports: 0,
-            cacheReadTokens: 0,
-            cacheReadTokensReports: 0
-        }));
+        };
+        const tokenUsageStats = computed(() => summarizeUsageRecords(filteredTokenUsageHistory.value));
         const tokenUsagePageCount = computed(() => Math.max(
             1,
             Math.ceil(filteredTokenUsageHistory.value.length / pageSize)
@@ -534,9 +591,17 @@
             saveQueue = saveQueue.then(saveTask, saveTask);
             return saveQueue;
         };
+        const shouldSkipNewApiLogProbe = (record) => {
+            const pid = String(record?.providerId || '').trim().toLowerCase();
+            const url = String(record?.apiUrl || '').trim().toLowerCase();
+            if (safeClassifyUsageProvider(record) === 'acp') return true;
+            if (['deepseek', 'openrouter', 'siliconflow'].includes(pid)) return true;
+            if (/api\.deepseek\.com|openrouter\.ai|siliconflow\.(?:cn|com)|api\.openai\.com|generativelanguage\.googleapis\.com|api\.anthropic\.com/.test(url)) return true;
+            return false;
+        };
         const fetchLatestQuota = async (record, apiKey) => {
-            // 服务端代理模式下浏览器不持有明文 API Key（为空或脱敏占位符），跳过直连查询避免无意义 401
-            if (!apiKey || String(apiKey).includes('••••') || !record?.apiUrl) return;
+            // 服务端代理模式下浏览器不持有明文 API Key（为空或脱敏占位符），官方直连站点也没有 /api/log/token，直接跳过避免无意义请求
+            if (!apiKey || String(apiKey).includes('••••') || !record?.apiUrl || shouldSkipNewApiLogProbe(record)) return;
             try {
                 const getLogKey = log => String(log?.request_id || [log?.created_at, log?.model_name, log?.prompt_tokens, log?.completion_tokens].join('|'));
                 for (const delay of [500, 5000]) {
@@ -574,6 +639,9 @@
                 type: meta.type || 'chat',
                 model: String(meta.model || ''),
                 apiUrl: String(meta.apiUrl ?? getApiUrl?.() ?? ''),
+                providerId: String(meta.providerId || ''),
+                providerKind: String(meta.providerKind || ''),
+                providerName: String(meta.providerName || ''),
                 isStream: meta.isStream === true,
                 durationMs: Number.isFinite(meta.durationMs) ? Math.max(0, meta.durationMs) : null,
                 outputCharacters: Number.isFinite(meta.outputCharacters) ? Math.max(0, meta.outputCharacters) : null,
@@ -597,9 +665,11 @@
         watch(tokenUsagePageCount, count => { tokenUsagePage.value = Math.min(tokenUsagePage.value, count); });
 
         return {
+            classifyUsageProvider: safeClassifyUsageProvider,
             clearTokenUsageHistory,
             displayedTokenUsageHistory,
             filteredTokenUsageHistory,
+            formatCacheHitRate: safeFormatCacheHitRate,
             formatLatestTokenCount,
             formatTokenAggregate: (value, reports) => {
                 if (reports <= 0 || value <= 0) return '0';
@@ -613,6 +683,7 @@
                 const year = date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
                 return date.toLocaleString('zh-CN', { year, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
             },
+            getRecordCacheHitRate,
             getTokenUsageCategory,
             getUncachedInputTokens,
             latestMainTokenUsage,
@@ -621,6 +692,7 @@
             // 函数体本身保留着（内部还有 3 处调用），这里补回导出避免解构出 undefined。
             saveTokenUsageHistoryNow,
             showTokenUsageTimeFilter,
+            summarizeUsageRecords,
             tokenUsageFilter,
             tokenUsageHistory,
             tokenUsagePage,

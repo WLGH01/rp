@@ -19,6 +19,91 @@ const buildApiEndpoint = (baseUrl, subPath) => {
     return `${apiRoot}/${String(subPath || '').replace(/^\/+/, '')}`;
 };
 
+const stripV1Suffix = (baseUrl) => String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/i, '');
+
+const toFiniteNumber = (value) => {
+    if (value === null || value === undefined || value === '') return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+};
+
+const fetchJsonWithTimeout = async (targetUrl, apiKey, signal, timeoutMs = 12_000) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const onAbort = () => controller.abort();
+    if (signal?.aborted) controller.abort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+        const res = await fetch(targetUrl, {
+            method: 'GET',
+            headers: {
+                Accept: 'application/json',
+                Authorization: `Bearer ${apiKey}`
+            },
+            signal: controller.signal
+        });
+        const text = await res.text();
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+        return { ok: res.ok, status: res.status, data };
+    } catch (error) {
+        return { ok: false, status: 0, data: null, error: error?.message || 'network_error' };
+    } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+    }
+};
+
+const parseDeepSeekBalancePayload = (data) => {
+    if (!data || !Array.isArray(data.balance_infos) || !data.balance_infos.length) return null;
+    const infos = data.balance_infos;
+    const preferred = infos.find(item => String(item?.currency || '').toUpperCase() === 'CNY') || infos[0];
+    const currency = String(preferred?.currency || 'CNY').toUpperCase();
+    return {
+        ok: true,
+        supported: true,
+        providerType: 'deepseek',
+        currency,
+        isAvailable: data.is_available !== false,
+        totalBalance: toFiniteNumber(preferred?.total_balance),
+        fetchedAt: Date.now()
+    };
+};
+
+export const probeProviderQuota = async ({ apiUrl, providerId = '', apiKey = '', signal } = {}) => {
+    const cleanUrl = validateTargetUrl(apiUrl);
+    const pid = String(providerId || '').trim().toLowerCase();
+    const host = (() => {
+        try { return new URL(cleanUrl).hostname.toLowerCase(); } catch { return ''; }
+    })();
+    const originRoot = stripV1Suffix(cleanUrl);
+
+    // DeepSeek 官方 API: GET /user/balance（仅提取总余额）
+    if (pid === 'deepseek' || host.includes('deepseek.com')) {
+        const res = await fetchJsonWithTimeout(`${originRoot}/user/balance`, apiKey, signal);
+        const parsed = res.ok ? parseDeepSeekBalancePayload(res.data) : null;
+        if (parsed) return parsed;
+        if (res.status === 401 || res.status === 403) {
+            return { ok: false, supported: true, providerType: 'deepseek', error: `DeepSeek 鉴权失败（HTTP ${res.status}），请检查 API Key`, fetchedAt: Date.now() };
+        }
+        return {
+            ok: false,
+            supported: true,
+            providerType: 'deepseek',
+            error: res.error || `DeepSeek 余额查询失败（HTTP ${res.status || '网络错误'}）`,
+            fetchedAt: Date.now()
+        };
+    }
+
+    return {
+        ok: true,
+        supported: false,
+        providerType: 'openai',
+        message: '当前接口不支持余额查询',
+        fetchedAt: Date.now()
+    };
+};
+
 const validateTargetUrl = (rawUrl) => {
     let parsed;
     try {
@@ -51,6 +136,26 @@ export const createLlmProxyHandler = ({ config, dataRepo }) => {
         const body = await readJsonBody(req, PROXY_BODY_LIMIT);
         const uid = auth.user.id;
         const corsHeaders = buildCorsHeaders(req, config);
+
+        if (url.pathname === '/v1/proxy/quota') {
+            const apiUrl = String(body?.apiUrl || '').trim();
+            if (!apiUrl) return sendJson(req, res, config, 400, { ok: false, error: '请先配置 API 地址' });
+            const apiKey = resolveUserProviderKey(uid, { providerId: body?.providerId, explicitApiKey: body?.apiKey });
+            if (!apiKey) return sendJson(req, res, config, 400, { ok: false, error: '当前提供商未配置 API Key' });
+            try {
+                const quota = await probeProviderQuota({
+                    apiUrl,
+                    providerId: body?.providerId || '',
+                    apiKey
+                });
+                return sendJson(req, res, config, 200, quota);
+            } catch (error) {
+                return sendJson(req, res, config, error?.statusCode || 502, {
+                    ok: false,
+                    error: error?.message || '查询 API 余额/额度失败'
+                });
+            }
+        }
 
         if (url.pathname === '/v1/proxy/models') {
             const targetUrl = validateTargetUrl(buildApiEndpoint(body?.apiUrl, 'models'));

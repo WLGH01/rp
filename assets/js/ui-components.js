@@ -2408,7 +2408,10 @@
             formatCount: { type: Function, required: true },
             formatTime: { type: Function, required: true },
             getCategory: { type: Function, required: true },
-            getUncachedInput: { type: Function, required: true }
+            getUncachedInput: { type: Function, required: true },
+            getCacheHitRate: { type: Function, default: () => null },
+            formatCacheHitRate: { type: Function, default: (v) => (Number.isFinite(v) ? `${v.toFixed(1)}%` : '—') },
+            classifyProvider: { type: Function, default: () => 'openai' }
         },
         emits: [
             'menu', 'clear', 'update:filter', 'update:time-filter', 'update:show-time-filter',
@@ -2445,6 +2448,12 @@
                 formatDuration,
                 formatOutputSpeed,
                 formatQuota: quota => `¥${(Math.trunc(quota / 500000 * 10000) / 10000).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`,
+                getProviderBadgeLabel: (record) => {
+                    const kind = props.classifyProvider(record);
+                    if (kind === 'acp') return 'ACP';
+                    if (kind === 'deepseek') return 'DeepSeek';
+                    return 'OpenAPI';
+                },
                 parts,
                 total,
                 totalReports,
@@ -2511,6 +2520,7 @@
                             <dd>{{ formatAggregate(total, totalReports) }}<small>tokens</small></dd>
                         </div>
                         <div><dt>请求</dt><dd>{{ filteredCount }}<small>次</small></dd></div>
+                        <div><dt>缓存命中率</dt><dd>{{ formatCacheHitRate(stats.cacheHitRate) }}</dd></div>
                     </dl>
                     <div class="usage-meter" aria-hidden="true">
                         <span v-for="part in parts" :key="part.key" :class="'usage-tone--' + part.key" :style="{ flexGrow: part.value || 0 }"></span>
@@ -2533,7 +2543,9 @@
                                 <div class="usage-row__model" :title="record.model">{{ record.model || '未知模型' }}</div>
                                 <div class="usage-row__meta">
                                     <span class="usage-type" :class="'usage-type--' + getCategory(record.type)">{{ typeLabels[getCategory(record.type)] }}</span>
+                                    <span class="usage-provider-tag" :class="'usage-provider-tag--' + classifyProvider(record)">{{ getProviderBadgeLabel(record) }}</span>
                                     <time>{{ formatTime(record.timestamp) }}</time>
+                                    <span v-if="getCacheHitRate(record) !== null">命中 {{ formatCacheHitRate(getCacheHitRate(record)) }}</span>
                                     <span v-if="formatDuration(record.durationMs)">{{ formatDuration(record.durationMs) }}</span>
                                     <span v-if="formatOutputSpeed(record)">{{ formatOutputSpeed(record) }}</span>
                                 </div>

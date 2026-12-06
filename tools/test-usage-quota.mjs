@@ -1,0 +1,270 @@
+// 额度 / Token 用量 / 缓存命中率 & ACP 手动刷新护栏端到端测试
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+import { createAcpHttpHandler } from '../sync-server/acp-http-handler.js';
+import { AcpRuntimeBridge } from '../sync-server/acp-runtime.js';
+import { probeProviderQuota } from '../server/routes/llm-proxy.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT = path.resolve(__dirname, '..');
+
+let passed = 0;
+let failed = 0;
+const checkAsync = async (name, fn) => {
+    try {
+        await fn();
+        passed++;
+        console.log(`  ✓ ${name}`);
+    } catch (err) {
+        failed++;
+        console.error(`  ✗ ${name}\n      ${err?.stack || err}`);
+    }
+};
+
+// =========================================================================
+// 1. core-utils.js 用量归一化、缓存命中率与通道识别
+// =========================================================================
+console.log('\n[1] core-utils.js 用量归一化、缓存命中率与通道识别');
+const coreUtilsSrc = await fs.readFile(path.join(ROOT, 'assets/js/core-utils.js'), 'utf8');
+const sandbox = {
+    window: {},
+    console,
+    Date,
+    Math,
+    JSON,
+    Number,
+    String,
+    Array,
+    Object,
+    RegExp,
+    Map,
+    Set,
+    URL,
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    document: { createElement: () => ({}) },
+    DOMPurify: { sanitize: (s) => s }
+};
+sandbox.window = sandbox;
+sandbox.window.RPHubBuiltinContent = { activeTools: [], presets: [], regexScripts: [], worldInfo: [] };
+vm.runInNewContext(coreUtilsSrc, sandbox);
+const {
+    normalizeApiUsage,
+    classifyUsageProvider,
+    computeCacheHitRate,
+    formatCacheHitRate
+} = sandbox.window.RPHubUtils;
+
+await checkAsync('DeepSeek usage（含 prompt_cache_hit_tokens / prompt_cache_miss_tokens）正确归一化', async () => {
+    const u1 = normalizeApiUsage({
+        prompt_tokens: 10000,
+        completion_tokens: 600,
+        total_tokens: 10600,
+        prompt_cache_hit_tokens: 8500,
+        prompt_cache_miss_tokens: 1500
+    });
+    assert.equal(u1.inputTokens, 10000);
+    assert.equal(u1.cacheReadTokens, 8500);
+    assert.equal(u1.outputTokens, 600);
+    assert.equal(computeCacheHitRate(u1.inputTokens, u1.cacheReadTokens), 85);
+    assert.equal(formatCacheHitRate(computeCacheHitRate(u1.inputTokens, u1.cacheReadTokens)), '85.0%');
+
+    const u2 = normalizeApiUsage({
+        prompt_cache_hit_tokens: 3000,
+        prompt_cache_miss_tokens: 1000,
+        completion_tokens: 200
+    });
+    assert.equal(u2.inputTokens, 4000);
+    assert.equal(u2.cacheReadTokens, 3000);
+    assert.equal(computeCacheHitRate(u2.inputTokens, u2.cacheReadTokens), 75);
+});
+
+await checkAsync('ACP / 常规 API usage 正确计算缓存命中率与思考 Token', async () => {
+    const u = normalizeApiUsage({
+        prompt_tokens: 20000,
+        completion_tokens: 1200,
+        prompt_tokens_details: { cached_tokens: 16400 },
+        completion_tokens_details: { reasoning_tokens: 500 }
+    });
+    assert.equal(u.inputTokens, 20000);
+    assert.equal(u.cacheReadTokens, 16400);
+    assert.equal(u.reasoningTokens, 500);
+    assert.equal(formatCacheHitRate(computeCacheHitRate(u.inputTokens, u.cacheReadTokens)), '82.0%');
+    assert.equal(computeCacheHitRate(0, 0), null);
+    assert.equal(formatCacheHitRate(null), '—');
+});
+
+await checkAsync('classifyUsageProvider 准确区分 ACP / DeepSeek / 其他 API', async () => {
+    assert.equal(classifyUsageProvider({ providerId: 'antigravity-acp', apiUrl: '/api/v1/acp' }), 'acp');
+    assert.equal(classifyUsageProvider({ apiUrl: 'http://192.168.1.50:8791/v1/acp' }), 'acp');
+    assert.equal(classifyUsageProvider({ providerId: 'deepseek', apiUrl: 'https://api.deepseek.com/v1' }), 'deepseek');
+    assert.equal(classifyUsageProvider({ apiUrl: 'https://api.deepseek.com/v1' }), 'deepseek');
+    assert.equal(classifyUsageProvider({ providerId: 'custom', apiUrl: 'https://relay.example.com/v1' }), 'openai');
+});
+
+// =========================================================================
+// 2. ACP 额度不自动刷新护栏（严格仅手动触发）
+// =========================================================================
+console.log('\n[2] ACP 额度不自动刷新护栏');
+
+await checkAsync('GET /v1/acp/status 默认与 refresh=1 绝不调用 CLI 查询额度，仅 quota=1 手动查询触发', async () => {
+    let cliQuotaCalls = 0;
+    const mockBridge = new AcpRuntimeBridge({ enableUsageCli: true, log: () => {} });
+    mockBridge.ensureConnected = async () => {};
+    mockBridge._sendRequest = async () => ({
+        sessionId: 'mock-probe-1',
+        models: { availableModels: [{ modelId: 'gemini-4', name: 'Gemini 4' }], currentModelId: 'gemini-4' }
+    });
+    mockBridge._closeSessionQuietly = async () => {};
+    mockBridge.lastAuthOkAt = Date.now();
+    mockBridge.cachedModels = [{ id: 'gemini-4', name: 'Gemini 4' }];
+    mockBridge.cachedTier = { id: 'pro', name: 'Google AI Pro' };
+    mockBridge._probeQuotaSummary = async () => {
+        cliQuotaCalls++;
+        const snapshot = [{
+            name: 'Gemini',
+            buckets: [{ id: '5h', name: '5h', window: '5h', remainingFraction: 0.78, resetTime: '' }]
+        }];
+        mockBridge.cachedQuota = snapshot;
+        mockBridge.lastQuotaAt = Date.now();
+        return snapshot;
+    };
+
+    const handler = createAcpHttpHandler({ acpBridge: mockBridge, log: () => {}, mode: 'embedded' });
+    const server = http.createServer((req, res) => {
+        const url = new URL(req.url || '/', 'http://127.0.0.1');
+        Promise.resolve(handler(req, res, url)).then(handled => {
+            if (!handled && !res.writableEnded) {
+                res.writeHead(404);
+                res.end();
+            }
+        });
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const base = `http://127.0.0.1:${port}/v1/acp`;
+
+    try {
+        const r1 = await (await fetch(`${base}/status`)).json();
+        assert.equal(r1.ok, true);
+        assert.equal(r1.quota, null);
+        assert.equal(cliQuotaCalls, 0);
+
+        const r2 = await (await fetch(`${base}/status?refresh=1`)).json();
+        assert.equal(r2.ok, true);
+        assert.equal(cliQuotaCalls, 0);
+
+        const r3 = await (await fetch(`${base}/status?quota=1&forceQuota=1`)).json();
+        assert.equal(r3.ok, true);
+        assert.equal(cliQuotaCalls, 1);
+        assert.equal(r3.quota[0].buckets[0].remainingFraction, 0.78);
+
+        const r4 = await (await fetch(`${base}/status`)).json();
+        assert.equal(cliQuotaCalls, 1);
+        assert.equal(r4.quota[0].buckets[0].remainingFraction, 0.78);
+
+        const acpProviderSrc = await fs.readFile(path.join(ROOT, 'assets/js/acp-provider.js'), 'utf8');
+        const pSandbox = { window: {}, fetch, AbortController, setTimeout, clearTimeout, URL, console };
+        pSandbox.window = pSandbox;
+        vm.runInNewContext(acpProviderSrc, pSandbox);
+        await pSandbox.window.RPHubAcpProvider.fetchStatus({ endpoint: base });
+        assert.equal(cliQuotaCalls, 1, '前端 fetchStatus 默认不得调用 agy usage CLI');
+        await pSandbox.window.RPHubAcpProvider.fetchStatus({ endpoint: base, includeQuota: true, forceQuota: true });
+        assert.equal(cliQuotaCalls, 2, '显式 includeQuota=true & forceQuota=true 时才手动刷新');
+    } finally {
+        server.close();
+    }
+});
+
+// =========================================================================
+// 3. DeepSeek 总余额探测（probeProviderQuota）
+// =========================================================================
+console.log('\n[3] DeepSeek 总余额探测（probeProviderQuota）');
+
+const mockApiServer = http.createServer((req, res) => {
+    const auth = req.headers.authorization || '';
+    if (auth !== 'Bearer test-key') {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'unauthorized' }));
+    }
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    const json = (code, body) => {
+        res.writeHead(code, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(body));
+    };
+
+    if (url.pathname === '/deepseek/user/balance') {
+        return json(200, {
+            is_available: true,
+            balance_infos: [
+                { currency: 'CNY', total_balance: '25.60', granted_balance: '5.60', topped_up_balance: '20.00' }
+            ]
+        });
+    }
+    return json(404, { error: 'not found' });
+});
+
+await new Promise(resolve => mockApiServer.listen(0, '127.0.0.1', resolve));
+const mockPort = mockApiServer.address().port;
+const mockBase = `http://127.0.0.1:${mockPort}`;
+
+try {
+    await checkAsync('DeepSeek /user/balance 仅提取并返回总余额', async () => {
+        const res = await probeProviderQuota({
+            apiUrl: `${mockBase}/deepseek/v1`,
+            providerId: 'deepseek',
+            apiKey: 'test-key'
+        });
+        assert.equal(res.ok, true);
+        assert.equal(res.supported, true);
+        assert.equal(res.providerType, 'deepseek');
+        assert.equal(res.currency, 'CNY');
+        assert.equal(res.totalBalance, 25.6);
+        assert.equal(res.grantedBalance, undefined);
+        assert.equal(res.toppedUpBalance, undefined);
+    });
+
+    await checkAsync('非 DeepSeek OpenAPI 接口不再探测余额，直接返回 supported=false', async () => {
+        const res = await probeProviderQuota({
+            apiUrl: `${mockBase}/plain-openai/v1`,
+            providerId: 'custom',
+            apiKey: 'test-key'
+        });
+        assert.equal(res.ok, true);
+        assert.equal(res.supported, false);
+    });
+} finally {
+    mockApiServer.close();
+}
+
+// =========================================================================
+// 4. 前端 UI 与接线检查
+// =========================================================================
+console.log('\n[4] 对话框折叠栏当前通道、DeepSeek 总余额与 ACP 手动查询接线检查');
+
+await checkAsync('index.html 与 app.js 仅展示当前通道、DeepSeek 总余额与 ACP 手动查询', async () => {
+    const indexHtml = await fs.readFile(path.join(ROOT, 'index.html'), 'utf8');
+    const appJs = await fs.readFile(path.join(ROOT, 'assets/js/app.js'), 'utf8');
+    const acpRuntimeJs = await fs.readFile(path.join(ROOT, 'sync-server/acp-runtime.js'), 'utf8');
+
+    assert.ok(indexHtml.includes("chatPresetCardTab === 'usage'"), '折叠抽屉必须包含额度/用量标签页');
+    assert.ok(indexHtml.includes('toggleChatUsageDrawer'), '折叠栏必须包含一键展开额度/用量的快捷胶囊');
+    assert.ok(indexHtml.includes('refreshAcpQuota()'), 'ACP 面板必须提供手动查询额度按钮');
+    assert.ok(indexHtml.includes("refreshApiProviderQuota('deepseek')"), 'DeepSeek 面板必须支持手动查总余额');
+    assert.ok(indexHtml.includes('DeepSeek 总余额'), 'DeepSeek 卡片应只展示总余额');
+    assert.ok(!indexHtml.includes('充值余额') && !indexHtml.includes('赠送余额'), 'DeepSeek 卡片不应再显示充值/赠送拆分');
+    assert.ok(!indexHtml.includes('OpenAPI 额度'), '折叠面板不应再包含 OpenAPI 余额查询卡片');
+    assert.ok(!indexHtml.includes('分通道统计'), '折叠面板只显示当前通道，不包含多通道切换/对比表');
+    assert.ok(appJs.includes('acpCurrentModelQuotaPercent'), '折叠栏胶囊应匹配当前聊天所用 ACP 模型的额度分组');
+
+    assert.ok(!appJs.includes('refreshAcpStatus({ includeQuota: true'), 'app.js 不应存在自动触发 includeQuota: true 的 refreshAcpStatus 调用');
+    assert.ok(!acpRuntimeJs.includes('this.getStatus({ includeQuota: true'), 'acp-runtime.js 登录流程不得自动触发 includeQuota: true');
+});
+
+console.log(`\n结果: ${failed === 0 ? '通过' : '失败'} — ${passed}/${passed + failed} 项断言`);
+process.exit(failed === 0 ? 0 : 1);

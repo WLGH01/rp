@@ -240,11 +240,14 @@ const normalizeApiUsage = (usage) => {
         source.inputTokenCount
     );
     const nativeInputTokens = readUsageNumber(source.input_tokens);
+    const cacheMissTokens = readUsageNumber(source.prompt_cache_miss_tokens);
     const inputTokens = promptTokens !== null
         ? promptTokens
         : nativeInputTokens !== null
             ? nativeInputTokens + (cacheReadTokens || 0) + cacheWriteTokens
-            : null;
+            : cacheMissTokens !== null
+                ? cacheMissTokens + (cacheReadTokens || 0)
+                : null;
     const outputTokens = readUsageNumber(
         source.completion_tokens,
         source.output_tokens,
@@ -264,6 +267,26 @@ const normalizeApiUsage = (usage) => {
         .some(value => value !== null);
     return { inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, reported };
 };
+
+const classifyUsageProvider = (record) => {
+    const kind = String(record?.providerKind || '').trim().toLowerCase();
+    const pid = String(record?.providerId || '').trim().toLowerCase();
+    const apiUrl = String(record?.apiUrl || '').trim().toLowerCase();
+    if (kind === 'acp' || pid === 'antigravity-acp' || /\/acp(?:\/|$|\?)/.test(apiUrl)) return 'acp';
+    if (kind === 'deepseek' || pid === 'deepseek' || apiUrl.includes('api.deepseek.com')) return 'deepseek';
+    return 'openai';
+};
+
+const computeCacheHitRate = (inputTokens, cacheReadTokens) => {
+    if (!Number.isFinite(inputTokens) || inputTokens <= 0) return null;
+    if (!Number.isFinite(cacheReadTokens)) return null;
+    const ratio = Math.min(1, Math.max(0, cacheReadTokens / inputTokens));
+    return ratio * 100;
+};
+
+const formatCacheHitRate = (rate) => (
+    Number.isFinite(rate) ? `${rate.toFixed(1)}%` : '—'
+);
 
 const stringifyErrorDetail = (detail) => {
     if (detail === null || detail === undefined) return '';
@@ -390,6 +413,9 @@ window.RPHubUtils = {
     formatApiErrorMessage,
     generateUUID,
     getApiUsagePayload,
+    classifyUsageProvider,
+    computeCacheHitRate,
+    formatCacheHitRate,
     getImageTagRegex,
     getToastIcon,
     isAvatarWorthShrinking,

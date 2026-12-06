@@ -184,9 +184,9 @@
         }
     };
 
-    const fetchStatus = ({ endpoint = '', bridgeToken = '', includeQuota = true, refresh = false, signal } = {}) => {
+    const fetchStatus = ({ endpoint = '', bridgeToken = '', includeQuota = false, refresh = false, forceQuota = false, signal } = {}) => {
         const base = resolveAcpBaseUrl(endpoint);
-        const query = `?quota=${includeQuota ? '1' : '0'}${refresh ? '&refresh=1' : ''}`;
+        const query = `?quota=${includeQuota ? '1' : '0'}${refresh ? '&refresh=1' : ''}${includeQuota && forceQuota ? '&forceQuota=1' : ''}`;
         return fetchControlJson(`${base}/status${query}`, { method: 'GET', bridgeToken, timeoutMs: 45000, signal });
     };
 
