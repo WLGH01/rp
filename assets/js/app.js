@@ -10406,6 +10406,45 @@ let removedProviderConfigCleared = false;
                 }
                 if (requestSignal.aborted) throw createAbortReason();
 
+                // 酒馆助手 (JS-Slash-Runner) 发包前钩子：
+                // 1) GENERATION_AFTER_COMMANDS：供高楼层小总结召回等脚本异步预跑副 API / BM25 检索；
+                // 2) CHAT_COMPLETION_SETTINGS_READY：供历史摘要窗口、高楼层召回、防路由装甲等脚本原地改写发给 API 的 messages 副本；
+                // 3) CHAT_COMPLETION_PROMPT_READY：供只读监听或后置审计脚本读取最终上下文。
+                if (tavernHelperRuntime && settings.tavernHelper?.enabled !== false && window.RPHubTavernHelper?.TAVERN_EVENTS) {
+                    const thEvents = window.RPHubTavernHelper.TAVERN_EVENTS;
+                    const genType = continuationTargetMessage ? 'continue' : 'normal';
+                    const latestUserText = String(latestUserMessage?.content || '');
+                    await tavernHelperRuntime.emitAndWait(
+                        thEvents.GENERATION_AFTER_COMMANDS,
+                        genType,
+                        { prompt: latestUserText, quiet_prompt: '' },
+                        false
+                    );
+                    if (requestSignal.aborted) throw createAbortReason();
+
+                    const readyPayload = {
+                        messages,
+                        model: requestModel,
+                        temperature: settings.temperature,
+                        top_p: settings.topP,
+                        frequency_penalty: settings.frequencyPenalty,
+                        presence_penalty: settings.presencePenalty,
+                        max_tokens: settings.maxTokens,
+                        stream: settings.stream,
+                        type: genType,
+                        dryRun: false
+                    };
+                    await tavernHelperRuntime.emitAndWait(thEvents.CHAT_COMPLETION_SETTINGS_READY, readyPayload);
+                    if (Array.isArray(readyPayload.messages)) messages = readyPayload.messages;
+                    if (requestSignal.aborted) throw createAbortReason();
+
+                    await tavernHelperRuntime.emitAndWait(thEvents.CHAT_COMPLETION_PROMPT_READY, {
+                        chat: messages,
+                        dryRun: false
+                    });
+                    if (requestSignal.aborted) throw createAbortReason();
+                }
+
                 // 最后再搬移整条用户消息，连同世界书、召回和本轮附加要求一起交给工具。
                 const inputIndex = obfuscateInput ? messages.findIndex(message => message.role === 'user'
                     && message._sourceIndexes?.includes(latestUserIndex)) : -1;

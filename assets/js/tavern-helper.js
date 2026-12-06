@@ -388,8 +388,9 @@
         const len = Math.max(0, Number(totalLength) || 0);
         if (len === 0) return [];
         const lastId = len - 1;
+        const replaceLastIdMacro = (s) => String(s ?? '').trim().replace(/\{\{(?:last_message_id|lastMessageId)\}\}/gi, String(lastId));
         const resolveNum = (raw) => {
-            const s = String(raw ?? '').trim().replace(/\{\{last_message_id\}\}/gi, String(lastId));
+            const s = replaceLastIdMacro(raw);
             const n = Number(s);
             if (!Number.isFinite(n)) return null;
             return n < 0 ? Math.max(0, len + n) : Math.min(lastId, Math.max(0, Math.trunc(n)));
@@ -398,7 +399,7 @@
             const idx = resolveNum(range);
             return idx === null ? [] : [idx];
         }
-        const text = String(range ?? `0-${lastId}`).trim().replace(/\{\{last_message_id\}\}/gi, String(lastId));
+        const text = replaceLastIdMacro(range ?? `0-${lastId}`);
         if (!text) return [];
         const dashMatch = text.match(/^(-?\d+)\s*-\s*(-?\d+)$/);
         if (dashMatch) {
@@ -1453,7 +1454,7 @@
 
             out = out.replace(/\{\{char\}\}/gi, char?.name || 'Character');
             out = out.replace(/\{\{user\}\}/gi, user?.name || 'User');
-            out = out.replace(/\{\{last_message_id\}\}/gi, String(Math.max(-1, chat.length - 1)));
+            out = out.replace(/\{\{(?:last_message_id|lastMessageId)\}\}/gi, String(Math.max(-1, chat.length - 1)));
             out = out.replace(/\{\{lastUserMessage\}\}/gi, String(lastUser));
             out = out.replace(/\{\{lastCharMessage\}\}/gi, String(lastChar));
             out = out.replace(/\{\{lastMessage\}\}/gi, String(chat[chat.length - 1]?.content || ''));

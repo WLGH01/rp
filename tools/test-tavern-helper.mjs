@@ -306,5 +306,76 @@ const importedScripts = thMod.parseImportedTavernScriptFile({
 });
 assert('parseImportedTavernScriptFile 解析单脚本 JSON', importedScripts.length === 1 && importedScripts[0].button.buttons[0].name === '测试按钮');
 
+// 4. 端到端验证：camelCase {{lastMessageId}} + 真实 Eclipse 脚本 6（📚 日月历史摘要窗口）压缩发包上下文
+section('4) 预设记忆总结链路：{{lastMessageId}} + Eclipse 历史摘要窗口实战压缩');
+const camelMsgs = api.getChatMessages('0-{{lastMessageId}}');
+assert('getChatMessages 支持驼峰 {{lastMessageId}}', camelMsgs.length === 2 && camelMsgs[1].message === '出发吧');
+
+if (hasRealEclipse) {
+    // 构造 8 轮对话（16 楼），每楼 AI 回复均含正文 <content> 与 <outline_record> 小总结
+    state.chatHistory = [];
+    for (let turn = 1; turn <= 8; turn += 1) {
+        state.chatHistory.push({
+            id: `u-${turn}`,
+            role: 'user',
+            name: '旅行者',
+            content: `第 ${turn} 轮用户指令：前往第 ${turn} 个据点探索`
+        });
+        state.chatHistory.push({
+            id: `a-${turn}`,
+            role: 'assistant',
+            name: '艾琳',
+            content: `<content>第 ${turn} 轮超长正文详情：${'风吹过青石板街道，阳光洒落在屋檐之上。'.repeat(12)}</content>\n<outline_record>【编码】：T00${turn}\n【时间】：第一日 第${turn}时\n【大纲】：完成第 ${turn} 个据点探索并发现线索${turn}。</outline_record>`
+        });
+    }
+
+    // 模拟脚本 6 沙盒执行并注册 CHAT_COMPLETION_SETTINGS_READY 监听
+    const script6 = activeSet.tavernHelper.scripts.find(s => s.id === 'a1000002-7279-4000-8000-000000000002');
+    assert('找到 Eclipse 脚本 6（日月历史摘要窗口）', Boolean(script6?.content));
+
+    const memStorage = new Map();
+    const scriptSandbox = {
+        console,
+        setTimeout,
+        clearTimeout,
+        localStorage: {
+            getItem: (k) => (memStorage.has(k) ? memStorage.get(k) : null),
+            setItem: (k, v) => { memStorage.set(k, String(v)); },
+            removeItem: (k) => { memStorage.delete(k); }
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        document: { querySelector: () => null, querySelectorAll: () => [] }
+    };
+    scriptSandbox.window = scriptSandbox;
+    scriptSandbox.parent = scriptSandbox;
+    scriptSandbox.globalThis = scriptSandbox;
+    runtime.mountToWindow(scriptSandbox);
+
+    vm.runInNewContext(script6.content, scriptSandbox);
+
+    // 构造发给 API 的 messages 副本，触发 CHAT_COMPLETION_SETTINGS_READY
+    const outgoingMessages = [
+        { role: 'system', content: 'System Prompt' },
+        ...state.chatHistory.map(m => ({ role: m.role, content: m.content }))
+    ];
+    const readyPayload = {
+        messages: outgoingMessages,
+        model: 'gemini-4',
+        temperature: 1,
+        type: 'normal',
+        dryRun: false
+    };
+    await runtime.emitAndWait(thMod.TAVERN_EVENTS.CHAT_COMPLETION_SETTINGS_READY, readyPayload);
+
+    // 默认保留最近 5 楼完整正文（索引 11..15），索引 0..10 中所有 AI 楼层（turn 1..5，对应 messages 索引 2,4,6,8,10）应被压缩为 <outline_record>【历史摘要】
+    const earlyAiMsg = readyPayload.messages[2]; // turn 1 assistant
+    const recentAiMsg = readyPayload.messages[readyPayload.messages.length - 1]; // turn 8 assistant
+    assert('早期 AI 楼层（第1轮）已被压缩为【历史摘要】', earlyAiMsg.content.includes('<outline_record>【历史摘要】') && earlyAiMsg.content.includes('完成第 1 个据点探索'));
+    assert('早期 AI 楼层超长正文 <content> 已被剥离', !earlyAiMsg.content.includes('超长正文详情'));
+    assert('近期 AI 楼层（第8轮）保持完整正文未压缩', recentAiMsg.content.includes('第 8 轮超长正文详情'));
+    assert('本地 chatHistory 原文未被破坏', state.chatHistory[1].content.includes('第 1 轮超长正文详情'));
+}
+
 console.log(`\n结果: ${failed === 0 ? '通过' : '失败'} — ${passed}/${passed + failed} 项断言`);
 process.exit(failed === 0 ? 0 : 1);
