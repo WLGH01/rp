@@ -357,6 +357,82 @@ export const lookupImageTags = async ({ spec = {}, query = '', limit } = {}) => 
     };
 };
 
+export const buildImageMcpResourcesList = (spec = {}) => {
+    if (!spec || spec.enabled !== true) return [];
+    return [
+        {
+            uri: 'rphub://image-gen-spec',
+            name: 'RP-Hub Automatic Image Generation Spec',
+            description: 'Active RP-Hub automatic image generation rules, exact required image count per reply, formatting & placement rules, backend model constraints, and Danbooru tag lexicon.',
+            mimeType: 'text/plain'
+        }
+    ];
+};
+
+export const buildImageMcpResourceTemplatesList = (spec = {}) => {
+    if (!spec || spec.enabled !== true || spec.tagLookupEnabled !== true) return [];
+    return [
+        {
+            uriTemplate: 'rphub://lookup-tags?q={query}&limit={limit}',
+            name: 'RP-Hub Danbooru/Safebooru Tag Lookup',
+            description: 'Search verified Danbooru/Safebooru tags (or configured external MCP tag server) for visual concepts, poses, outfits, lighting, or characters.',
+            mimeType: 'text/plain'
+        }
+    ];
+};
+
+export const readImageMcpResource = async (spec = {}, rawUri = '') => {
+    const uri = String(rawUri || '').trim();
+    if (!uri) {
+        return { error: { code: -32602, message: 'Missing resource uri' } };
+    }
+    let parsed;
+    try {
+        parsed = new URL(uri);
+    } catch {
+        return { error: { code: -32602, message: `Invalid resource uri: ${uri}` } };
+    }
+    if (parsed.protocol !== 'rphub:') {
+        return { error: { code: -32602, message: `Unsupported resource uri: ${uri}` } };
+    }
+    const resourceName = String(parsed.hostname || parsed.pathname.replace(/^\/+/, '')).trim().toLowerCase();
+    if (resourceName === 'image-gen-spec') {
+        const includeLexiconParam = String(parsed.searchParams.get('include_lexicon') || '').trim().toLowerCase();
+        const includeLexicon = !['0', 'false', 'no', 'off'].includes(includeLexiconParam);
+        const res = formatImageSpecToolResult(spec, { include_lexicon: includeLexicon });
+        const text = (res.content || []).map(c => c?.text || '').filter(Boolean).join('\n\n');
+        return {
+            result: {
+                contents: [{ uri, mimeType: 'text/plain', text }]
+            }
+        };
+    }
+    if (resourceName === 'lookup-tags') {
+        if (!spec || spec.enabled !== true || spec.tagLookupEnabled !== true) {
+            return {
+                result: {
+                    contents: [{
+                        uri,
+                        mimeType: 'text/plain',
+                        text: 'lookup_image_tags is disabled because automatic image generation or tag lookup is turned off in RP-Hub UI.'
+                    }]
+                }
+            };
+        }
+        const query = parsed.searchParams.get('q') || parsed.searchParams.get('query') || '';
+        const limitRaw = parsed.searchParams.get('limit');
+        const limit = limitRaw ? Number(limitRaw) : undefined;
+        const res = await lookupImageTags({ spec, query, limit });
+        const text = (res.content || []).map(c => c?.text || '').filter(Boolean).join('\n\n');
+        return {
+            result: {
+                contents: [{ uri, mimeType: 'text/plain', text }]
+            }
+        };
+    }
+    return { error: { code: -32602, message: `Unknown resource uri: ${uri}` } };
+};
+
 export const handleMcpJsonRpcRequest = async (msg, { getSpec }) => {
     if (!msg || typeof msg !== 'object') return null;
     const hasId = msg.id !== undefined && msg.id !== null;
@@ -386,7 +462,8 @@ export const handleMcpJsonRpcRequest = async (msg, { getSpec }) => {
                 result: {
                     protocolVersion: String(msg.params?.protocolVersion || '2024-11-05'),
                     capabilities: {
-                        tools: { listChanged: true }
+                        tools: { listChanged: true },
+                        resources: { listChanged: true }
                     },
                     serverInfo: {
                         name: 'rphub-image',
@@ -408,6 +485,42 @@ export const handleMcpJsonRpcRequest = async (msg, { getSpec }) => {
                 }
             }
             : null;
+    }
+
+    if (method === 'resources/list') {
+        const spec = getSpec();
+        return hasId
+            ? {
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: {
+                    resources: buildImageMcpResourcesList(spec)
+                }
+            }
+            : null;
+    }
+
+    if (method === 'resources/templates/list') {
+        const spec = getSpec();
+        return hasId
+            ? {
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: {
+                    resourceTemplates: buildImageMcpResourceTemplatesList(spec)
+                }
+            }
+            : null;
+    }
+
+    if (method === 'resources/read') {
+        const spec = getSpec();
+        const uri = String(msg.params?.uri || '').trim();
+        const out = await readImageMcpResource(spec, uri);
+        if (out.error) {
+            return hasId ? { jsonrpc: '2.0', id: msg.id, error: out.error } : null;
+        }
+        return hasId ? { jsonrpc: '2.0', id: msg.id, result: out.result } : null;
     }
 
     if (method === 'tools/call') {

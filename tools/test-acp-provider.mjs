@@ -1478,6 +1478,13 @@ try {
         const noLexText = noLexSpec.result?.content?.[0]?.text || '';
         assert.ok(noLexText.includes('MOCK_RULES_BLOCK'));
         assert.equal(noLexText.includes('MOCK_LEXICON_BLOCK'), false);
+
+        const resList = await callImageMcp('resources/list', {});
+        assert.deepEqual(resList.result?.resources?.map(r => r.uri), ['rphub://image-gen-spec']);
+        const resRead = await callImageMcp('resources/read', { uri: 'rphub://image-gen-spec' });
+        const resReadText = resRead.result?.contents?.[0]?.text || '';
+        assert.ok(resReadText.includes('MOCK_RULES_BLOCK'));
+        assert.ok(resReadText.includes('MOCK_LEXICON_BLOCK'));
     });
 
     await checkAsync('开启 Tag 工具后 lookup_image_tags 支持 Danbooru、Safebooru 回落与外接 MCP 握手', async () => {
@@ -1523,6 +1530,10 @@ try {
         const textExt = resExt.result?.content?.[0]?.text || '';
         assert.equal(seenExternalMcpSession, 'ext-sess-42');
         assert.ok(textExt.includes('ext_tag_match:twintails:6'));
+
+        const resLookup = await callImageMcp('resources/read', { uri: 'rphub://lookup-tags?q=twintails&limit=6' });
+        const textLookup = resLookup.result?.contents?.[0]?.text || '';
+        assert.ok(textLookup.includes('ext_tag_match:twintails:6'));
     });
 } finally {
     mcpProc.kill();
@@ -1778,7 +1789,7 @@ check('normalizeAcpUsage 兼容多种缓存字段，且关闭/开启 ACP 生图�
         acpImageMcp: true,
         acpTagLookupEnabled: true
     });
-    assert.ok(promptOn.includes('get_image_gen_spec') && promptOn.includes('lookup_image_tags') && promptOn.includes('4 张插图'));
+    assert.ok(promptOn.includes('[RP-Hub Automatic Image Generation Spec]') && promptOn.includes('4 张插图'));
 
     const promptOff = frontendSandbox.window.RPHubBuiltinContent.prompts.buildNextResponsePrompt({
         autoImageGenEnabled: false,
@@ -1786,7 +1797,7 @@ check('normalizeAcpUsage 兼容多种缓存字段，且关闭/开启 ACP 生图�
         acpImageMcp: true,
         acpTagLookupEnabled: true
     });
-    assert.equal(promptOff.includes('get_image_gen_spec'), false);
+    assert.equal(promptOff.includes('[RP-Hub Automatic Image Generation Spec]'), false);
     assert.equal(promptOff.includes('image###'), false);
 });
 
@@ -1797,7 +1808,7 @@ await checkAsync('前端 app.js / index.html / Dockerfile 对 ACP 生图 MCP 与
     assert.ok(appJs.includes("worldInfo.value.filter(entry => entry?.comment !== '自动生图' && entry?.comment !== '生图Tag词典')"));
     assert.ok(appJs.includes('buildAcpImageGenConfig'));
     assert.ok(appJs.includes('tagLookupEnabled: true'));
-    assert.ok(appJs.includes('isAcpRequest && isTagActiveTool(tool)'));
+    assert.ok(appJs.includes('acpAutoTagTool'));
     assert.ok(indexHtml.includes("latestMainTokenUsage.providerKind === 'acp'"));
     assert.ok(dockerfile.includes('sync-server/acp-image-mcp.mjs'));
 });

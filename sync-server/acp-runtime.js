@@ -40,11 +40,11 @@ const ACP_IMAGE_SKILL_MD = [
     'If `<next_response>` does NOT ask for automatic image generation, write pure narrative text without `image###...###` lines and do not call image tools.',
     '',
     '## Required Steps When Enabled',
-    '1. Before writing the reply or any `image###...###` line, call the MCP tool `get_image_gen_spec` to obtain the exact required illustration count, `image###english tags###` formatting & placement rules, backend/model rules, and the Danbooru tag lexicon.',
-    '2. When `lookup_image_tags` is available and you need verified Danbooru tags for visual concepts, poses, outfits, lighting, or characters, call `lookup_image_tags` with concise English or romaji keywords.',
+    '1. Before writing the reply or any `image###...###` line, ALWAYS fetch the active image specification first by calling `read_resource` with `ServerName: "rphub-image"` and `Uri: "rphub://image-gen-spec"` (or `get_image_gen_spec` if exposed as a direct MCP tool) to obtain the exact required illustration count, `image###english tags###` formatting & placement rules, backend/model rules, and the Danbooru tag lexicon.',
+    '2. When you need verified Danbooru tags for visual concepts, poses, outfits, lighting, or characters, call `read_resource` with `ServerName: "rphub-image"` and `Uri: "rphub://lookup-tags?q=<concise English or romaji keywords>"` (or `lookup_image_tags` if exposed directly).',
     '3. Emit the exact required number of `image###...###` lines interleaved after matching story paragraphs (never stacked together, never at the very end, never inside code blocks).'
 ].join('\n');
-const ACP_IMAGE_MCP_TOOL_NAMES = new Set(['get_image_gen_spec', 'lookup_image_tags']);
+const ACP_IMAGE_MCP_TOOL_NAMES = new Set(['get_image_gen_spec', 'lookup_image_tags', 'read_resource', 'list_resources']);
 const ACP_FORBIDDEN_PERMISSION_KINDS = new Set([
     'read', 'edit', 'write', 'delete', 'execute', 'move', 'shell', 'bash', 'terminal', 'filesystem'
 ]);
@@ -105,6 +105,21 @@ const normalizeAcpImageConfig = (raw = null) => {
     };
 };
 
+const buildAcpImageGenSystemBlock = (imageGen = null) => {
+    if (!imageGen || imageGen.enabled !== true) return '';
+    const count = Math.min(8, Math.max(2, Math.round(Number(imageGen.count) || 2)));
+    const header = [
+        '[RP-Hub Automatic Image Generation Spec]',
+        `Required image count per reply: EXACTLY ${count} (never emit ${count - 1} or ${count + 1}; obey strict spacing/interleaving rules).`,
+        `Image backend provider: ${String(imageGen.provider || 'novelai')} | Model/Preset: ${String(imageGen.model || 'default')}`,
+        'Output format reminder: each illustration MUST be on its own standalone line as image###english tags### (not inside code blocks; never newline-split inside a tag block).'
+    ].join('\n');
+    const parts = [header];
+    if (String(imageGen.rulesText || '').trim()) parts.push(String(imageGen.rulesText).trim());
+    if (String(imageGen.lexiconText || '').trim()) parts.push(String(imageGen.lexiconText).trim());
+    return parts.join('\n\n');
+};
+
 const extractToolNameForPermission = (toolCall = {}) => {
     const candidates = [
         toolCall?.toolName,
@@ -113,13 +128,30 @@ const extractToolNameForPermission = (toolCall = {}) => {
         toolCall?._meta?.name,
         toolCall?.title
     ];
+    const rawInputStr = (() => {
+        try {
+            return typeof toolCall?.rawInput === 'string'
+                ? toolCall.rawInput
+                : JSON.stringify(toolCall?.rawInput || toolCall?.arguments || toolCall?.input || '');
+        } catch {
+            return '';
+        }
+    })();
     for (const raw of candidates) {
         const text = String(raw || '').trim();
         if (!text) continue;
-        const match = text.match(/(?:^|[^a-z0-9_])(get_image_gen_spec|lookup_image_tags)(?:$|[^a-z0-9_])/i);
+        // 注意：agy 对 MCP 工具会加前缀 `mcp_<server>_<tool>`，工具名前紧邻下划线 `_`，不能用 `[^a-z0-9_]` 排除 `_`
+        const match = text.match(/(?:^|[^a-z0-9]|_)(get_image_gen_spec|lookup_image_tags|read_resource|list_resources)(?:$|[^a-z0-9]|_)/i);
         if (match?.[1]) {
             const matched = match[1].toLowerCase();
-            if (ACP_IMAGE_MCP_TOOL_NAMES.has(matched)) return matched;
+            if (!ACP_IMAGE_MCP_TOOL_NAMES.has(matched)) continue;
+            if (matched === 'read_resource' || matched === 'list_resources') {
+                // 仅放行指向内置只读 rphub-image MCP 的资源读取，绝不放行其他服务器资源
+                const combined = `${text} ${rawInputStr}`;
+                if (!/rphub-image|rphub:\/\//i.test(combined)) continue;
+                if (/lookup-tags/i.test(combined)) return 'lookup_image_tags';
+            }
+            return matched;
         }
     }
     return '';
@@ -1287,10 +1319,15 @@ export class AcpRuntimeBridge {
             cwd: this.workspaceDir,
             mcpServers
         };
-        if (systemPrompt && this.agentCapabilities?._meta?.antigravity?.systemPrompt?.append !== false) {
+        const imageSystemBlock = buildAcpImageGenSystemBlock(imageGen);
+        const effectiveSystemPrompt = [
+            String(systemPrompt || '').trim(),
+            imageSystemBlock
+        ].filter(Boolean).join('\n\n');
+        if (effectiveSystemPrompt && this.agentCapabilities?._meta?.antigravity?.systemPrompt?.append !== false) {
             params._meta = {
                 antigravity: {
-                    systemPrompt: { append: systemPrompt }
+                    systemPrompt: { append: effectiveSystemPrompt }
                 }
             };
         }

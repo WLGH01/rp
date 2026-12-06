@@ -10310,13 +10310,16 @@ let removedProviderConfigCleared = false;
                 : String(settings.imageModel || '');
             const lexiconEntry = worldInfo.value.find(w => w?.comment === '生图Tag词典');
             const lexiconEnabled = lexiconEntry ? lexiconEntry.enabled !== false : true;
-            // ACP 开启「自动生图」即默认联动内置 lookup_image_tags MCP，无需额外到「主动工具」面板手动开启；
-            // 若用户在主动工具里填写了自定义 mcpUrl/mcpTool/resultCount，仍沿用其配置。
+            // ACP 开启「自动生图」即默认联动生图 Tag 查询（通过 ACP 文本 <tool_call> 协议执行，不依赖 agy 暴露原生 MCP 工具），
+            // 无需额外到「主动工具」面板手动开启；若用户在主动工具里填写了自定义 mcpUrl/mcpTool/resultCount，仍沿用其配置。
+            const resolvedTagToolName = (tagToolConfig && tagToolConfig.mode !== 'aux')
+                ? String(tagToolConfig.callName || 'lookup_image_tags')
+                : '';
             const rulesText = BUILTIN_PROMPTS.buildAutoImageGenPrompt({
                 count: imageGenCount,
                 provider: settings.imageProvider,
                 model: autoImageGenModel,
-                tagLookupTool: 'lookup_image_tags'
+                tagLookupTool: resolvedTagToolName
             });
             const lexiconText = lexiconEnabled
                 ? BUILTIN_PROMPTS.buildImageTagLexicon({
@@ -10351,12 +10354,21 @@ let removedProviderConfigCleared = false;
             const latestUserMessage = [...chatHistory.value].reverse().find(message => message?.role === 'user');
             const latestUserIndex = chatHistory.value.indexOf(latestUserMessage);
             const enabledActiveTools = getEnabledActiveTools();
-            // ACP 对话启用内置原生 MCP（get_image_gen_spec / lookup_image_tags）与「自动生图」开关联动，
-            // 打开生图即自动携带 lookup_image_tags（同时沿用 tool_tag 中的自定义端点/条数），并从文本 <active_tools> 排除避免重复。
+            // ACP 模式下开启「自动生图」即自动联动生图 Tag 查询（经由 RP-Hub 原生 <tool_call> 文本工具循环执行，
+            // 支持 Danbooru/Safebooru 反代与外接 MCP，且与 acp-text-agent 纯文本模式 100% 兼容）。
             const acpTagToolConfig = isAcpRequest ? (normalizeActiveTools().find(isTagActiveTool) || null) : null;
             const acpImageGenConfig = isAcpRequest ? buildAcpImageGenConfig(acpTagToolConfig) : null;
+            const acpAutoTagTool = (
+                isAcpRequest
+                && acpImageGenConfig?.enabled
+                && acpTagToolConfig
+                && acpTagToolConfig.mode !== 'aux'
+            ) ? acpTagToolConfig : null;
+            const effectiveActiveTools = acpAutoTagTool && !enabledActiveTools.some(isTagActiveTool)
+                ? [...enabledActiveTools, acpAutoTagTool]
+                : enabledActiveTools;
             const requestTools = (activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE)
-                ? enabledActiveTools.filter(tool => !(isAcpRequest && isTagActiveTool(tool)))
+                ? effectiveActiveTools
                 : [];
 
             if (!currentCharacter.value) {
@@ -12772,7 +12784,7 @@ let removedProviderConfigCleared = false;
                         if (toolAbort.signal.aborted) throw createAbortReason();
                         if (position >= 5) throw new Error('单次最多执行 5 项工具调用');
                         if (toolCall.error) throw new Error(toolCall.error);
-                        if (!getEnabledActiveTools().some(tool => tool.callName === call.function.name)) throw new Error('该工具已关闭');
+                        if (!requestTools.some(tool => tool.callName === call.function.name) && !getEnabledActiveTools().some(tool => tool.callName === call.function.name)) throw new Error('该工具已关闭');
                         toolUi.status = 'running';
                         const isRandom = toolCall.tool.type === ACTIVE_TOOL_RANDOM_TYPE;
                         const results = isRandom

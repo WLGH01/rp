@@ -93,8 +93,10 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     const buildNextResponseImageRule = ({ imageGenCount = 2, imageProvider = '', imageModel = '', acpImageMcp = false, acpTagLookupEnabled = false } = {}) => {
         const count = Math.min(8, Math.max(2, Number(imageGenCount) || 2));
         if (acpImageMcp) {
-            const lookupHint = acpTagLookupEnabled ? '；遇到不确定的画面概念可调用 MCP 工具 `lookup_image_tags` 查词' : '';
-            return `当前已开启自动生图（最高优先级格式要求）：请先调用 MCP 工具 \`get_image_gen_spec\` 获取当前生图规则与 Tag 词典${lookupHint}，严格在本轮正文内部按剧情穿插 ${count} 张插图（每张单独成行严格写成 image###英文画面标签###，禁止放进代码块或聚在末尾）。`;
+            const lookupHint = acpTagLookupEnabled
+                ? '；遇到不确定的画面概念可按 <active_tools> 协议使用 <tool_call> 调用生图 Tag 查询工具查词'
+                : '';
+            return `当前已开启自动生图（最高优先级格式要求）：严格遵守系统已注入的 [RP-Hub Automatic Image Generation Spec] 生图规范与 Danbooru Tag 词典${lookupHint}，在本轮正文内部按剧情穿插 ${count} 张插图（每张单独成行严格写成 image###英文画面标签###，禁止放进代码块或聚在末尾）。`;
         }
         const provider = String(imageProvider || '').trim();
         const model = String(imageModel || '').trim().toLowerCase();
