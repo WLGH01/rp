@@ -207,6 +207,7 @@ export class AcpRuntimeBridge {
         this.cancelGraceTimeoutMs = Math.max(100, Number(options.cancelGraceTimeoutMs) || CANCEL_GRACE_TIMEOUT_MS);
         this.logWatchIntervalMs = Math.max(50, Number(options.logWatchIntervalMs) || 1500);
         this.probeCooldownMs = Math.max(0, Number(options.probeCooldownMs ?? 60_000));
+        this.quotaCacheTtlMs = Math.max(0, Number(options.quotaCacheTtlMs ?? 60_000));
         this.log = typeof options.log === 'function' ? options.log : (...args) => console.log(new Date().toISOString(), ...args);
         this.enableUsageCli = options.enableUsageCli ?? !process.env.ACP_ARGS_JSON;
 
@@ -228,6 +229,8 @@ export class AcpRuntimeBridge {
         this.cachedCurrentModelId = '';
         this.lastAuthOkAt = 0;
         this.lastProbeAt = 0;
+        this.cachedQuota = null;
+        this.lastQuotaAt = 0;
         this.lastActivityAt = Date.now();
 
         // 对话会话缓存：conversationKey -> { sessionId, systemHash, modelId, thoughtLevel, confirmedPrefixCount, confirmedPrefixHash, updatedAt, busy }
@@ -576,8 +579,12 @@ export class AcpRuntimeBridge {
         }
     }
 
-    async _probeQuotaSummary() {
+    async _probeQuotaSummary({ force = false } = {}) {
         if (!this.enableUsageCli) return null;
+        const now = Date.now();
+        if (!force && this.cachedQuota !== null && this.quotaCacheTtlMs > 0 && (now - this.lastQuotaAt < this.quotaCacheTtlMs)) {
+            return this.cachedQuota;
+        }
         if (this._quotaPromise) return this._quotaPromise;
         this._quotaPromise = new Promise((resolve) => {
             execFile(this.binary, ['usage', '--json'], { timeout: 6000, env: this._buildChildEnv(), windowsHide: true }, (error, stdout) => {
@@ -586,7 +593,7 @@ export class AcpRuntimeBridge {
                     const parsed = JSON.parse(String(stdout).trim());
                     const groups = parsed?.command?.data?.groups;
                     if (!Array.isArray(groups)) return resolve(null);
-                    resolve(groups.map(group => ({
+                    const normalized = groups.map(group => ({
                         name: String(group?.name || ''),
                         buckets: (Array.isArray(group?.buckets) ? group.buckets : []).map(bucket => ({
                             id: String(bucket?.id || ''),
@@ -595,7 +602,10 @@ export class AcpRuntimeBridge {
                             remainingFraction: Number(bucket?.remaining_fraction),
                             resetTime: String(bucket?.reset_time || '')
                         }))
-                    })));
+                    }));
+                    this.cachedQuota = normalized;
+                    this.lastQuotaAt = Date.now();
+                    resolve(normalized);
                 } catch {
                     resolve(null);
                 }
@@ -608,8 +618,9 @@ export class AcpRuntimeBridge {
 
     /**
      * 探测官方 ACP Runtime 状态、授权状态、订阅层级、模型能力与额度摘要。
+     * 注意：原生 ACP 协议不提供剩余额度字段，includeQuota=true 时通过官方 CLI `agy usage --json` 查询（默认 60s TTL 缓存）。
      */
-    async getStatus({ includeQuota = false, refreshModels = false } = {}) {
+    async getStatus({ includeQuota = false, refreshModels = false, forceQuota = false } = {}) {
         try {
             await this.ensureConnected();
         } catch (error) {
@@ -694,7 +705,7 @@ export class AcpRuntimeBridge {
             }
         }
 
-        const quota = includeQuota ? await this._probeQuotaSummary() : null;
+        const quota = includeQuota ? await this._probeQuotaSummary({ force: Boolean(forceQuota || refreshModels) }) : null;
         return {
             ok: true,
             status: 'ready',
@@ -713,6 +724,8 @@ export class AcpRuntimeBridge {
             modelsCount: this.cachedModels.length,
             activeSessions: this.sessions.size,
             quota,
+            quotaSource: quota ? 'agy-usage-cli' : '',
+            quotaCachedAt: quota ? this.lastQuotaAt : 0,
             error: ''
         };
     }
@@ -870,9 +883,11 @@ export class AcpRuntimeBridge {
         this._cleanupProcessState(new Error('重新加载官方授权状态'));
         this.cachedModels = [];
         this.cachedTier = null;
+        this.cachedQuota = null;
+        this.lastQuotaAt = 0;
         this.lastAuthOkAt = 0;
         this._lastRefreshProbeAt = 0;
-        const status = await this.getStatus({ includeQuota: true, refreshModels: true });
+        const status = await this.getStatus({ includeQuota: true, refreshModels: true, forceQuota: true });
         return {
             ok: Boolean(status.authenticated),
             status
@@ -907,8 +922,10 @@ export class AcpRuntimeBridge {
             this.cachedTier = { id: String(tier.id || ''), name: String(tier.name || '') };
         }
         // 登录成功后立即探测一次模型清单与状态
+        this.cachedQuota = null;
+        this.lastQuotaAt = 0;
         this._lastRefreshProbeAt = 0;
-        const status = await this.getStatus({ includeQuota: true, refreshModels: true });
+        const status = await this.getStatus({ includeQuota: true, refreshModels: true, forceQuota: true });
         return {
             ok: status.authenticated,
             methodId: chosen,
@@ -929,6 +946,8 @@ export class AcpRuntimeBridge {
         this.cachedConfigOptions = [];
         this.cachedTier = null;
         this.cachedCurrentModelId = '';
+        this.cachedQuota = null;
+        this.lastQuotaAt = 0;
         this.lastAuthOkAt = 0;
         this._lastRefreshProbeAt = 0;
 

@@ -123,7 +123,8 @@ export const createAcpHttpHandler = ({
             try {
                 const includeQuota = url.searchParams.get('quota') !== '0';
                 const refreshModels = url.searchParams.get('refresh') === '1';
-                const status = await acpBridge.getStatus({ includeQuota, refreshModels });
+                const forceQuota = refreshModels || url.searchParams.get('forceQuota') === '1';
+                const status = await acpBridge.getStatus({ includeQuota, refreshModels, forceQuota });
                 return respondJson(req, res, 200, { ...status, bridgeMode: mode, tokenProtected: Boolean(expectedToken) });
             } catch (error) {
                 return respondJson(req, res, error?.statusCode || 502, {

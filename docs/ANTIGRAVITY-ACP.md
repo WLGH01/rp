@@ -15,7 +15,7 @@ RP-Hub Frontend (assets/js/acp-provider.js)
 RP-Hub Multi-Tenant Server (server/acp/acp-pool.js → per-user AcpRuntimeBridge)
     │  Standard ACP JSON-RPC 2.0 over stdio (isolated HOME per user_id)
     ▼
-Official Google Antigravity ACP Runtime (agy acp --stdio --include-default-customizations=false)
+Official Google Antigravity ACP Runtime (agy acp --stdio --agent acp-text-agent --disable-telemetry)
 ```
 
 ### Compliance Boundaries (Aligned with Google Antigravity 2026 ToS)
@@ -23,7 +23,8 @@ Official Google Antigravity ACP Runtime (agy acp --stdio --include-default-custo
 2. **Zero OAuth Token Extraction**: Never reads, extracts, caches, or logs Google OAuth tokens. All authentication uses official ACP `authenticate` / `logout` / `agy acp --login`.
 3. **No Raw Model Proxy / OpenAI Wrapper**: Exposes only RP-Hub's internal `/v1/acp/*` interactive routes — never exposes `/v1/chat/completions` for ACP.
 4. **Strict Per-User Multi-Tenant Isolation (No Subscription Sharing)**: Each authorized user receives a completely isolated runtime process and `$HOME` directory (`/data/users/<user_id>/acp-home`). Users must sign in with their own Google account; accounts never share a subscription.
-5. **Interactive RP Safety Guardrails**: Automatically rejects all `session/request_permission`, filesystem, and terminal requests (`cancelled`) so RP prompts can never trigger an autonomous local agent loop.
+5. **Interactive RP Safety Guardrails**: Automatically rejects all `session/request_permission`, filesystem, and terminal requests (`cancelled`) so RP prompts can never trigger an autonomous local agent loop. Background auxiliary tasks (memory summary, tag lookup, UI template, TTS helper) are blocked on ACP by default unless explicitly opted in.
+6. **Quota Query Transparency**: Native ACP does not expose subscription remaining quota; displayed 5h/weekly quota bars come from the unmodified official CLI `agy usage --json` with a 60-second server-side TTL cache and no background polling.
 
 ---
 
@@ -43,7 +44,7 @@ If you already have `agy` installed and signed in on your desktop computer:
 1. Run the standalone bridge on your desktop (Node.js 20+, zero npm dependencies):
    - **Windows**: Double-click `tools/start-acp-bridge.bat` or run `node tools/acp-bridge.mjs`
    - **macOS / Linux**: `node tools/acp-bridge.mjs`
-   - When listening on non-loopback (`0.0.0.0`), the bridge automatically generates a strong random access token (`RPH-ACP-...`) unless `--token` is supplied.
+   - Unless `--token` or `--unsafe-no-token` is provided, the bridge always generates a strong random access token (`RPH-ACP-...`) even on loopback (`127.0.0.1`) to prevent browser-based cross-origin quota abuse.
 2. In RP-Hub **Settings → Google Antigravity ACP**, switch to **Mode 2 (Desktop LAN Bridge)**, enter the printed LAN URL (e.g. `http://192.168.1.50:8791/v1/acp`) and access token, then click **Refresh Status** and **Refresh Available Models**.
 
 ---

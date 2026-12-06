@@ -15,7 +15,7 @@ RPHub 前端 (assets/js/acp-provider.js)
 RPHub 多租户服务端 (server/acp/acp-pool.js → 按 user_id 隔离的 AcpRuntimeBridge)
     │  标准 ACP JSON-RPC 2.0 over stdio（每人独立 HOME 目录）
     ▼
-官方 Google Antigravity ACP Runtime (agy acp --stdio --include-default-customizations=false)
+官方 Google Antigravity ACP Runtime (agy acp --stdio --agent acp-text-agent --disable-telemetry)
 ```
 
 ### 合规边界（对照 2026 年最新 Google Antigravity ToS）
@@ -23,7 +23,8 @@ RPHub 多租户服务端 (server/acp/acp-pool.js → 按 user_id 隔离的 AcpRu
 2. **零 OAuth Token 提取**：RPHub 前后端不读取、不提取、不存储也不打印任何 Google OAuth Token，全部认证走官方 ACP `authenticate` / `logout` / `agy acp --login`。
 3. **非通用模型 API 代理**：仅暴露 RPHub 内部原生 `/v1/acp/*` 端点，绝不对外包装成 OpenAI `/v1/chat/completions` 网关。
 4. **多账号严格按 `user_id` 隔离（严禁共享订阅）**：服务端为每位获授权用户分配完全独立的运行进程与目录（`/data/users/<user_id>/acp-home`），每位用户必须登录自己的 Google 账号，绝不跨账号共享额度或池化账号。
-5. **纯文本 RP 安全护栏**：自动拒绝所有 `session/request_permission` 与文件/终端工具调用请求（返回 `cancelled`），避免 RP 触发本机自动化 Agent Loop。
+5. **纯文本 RP 安全护栏**：自动拒绝所有 `session/request_permission` 与文件/终端工具调用请求（返回 `cancelled`），避免 RP 触发本机自动化 Agent Loop；默认禁止后台辅助任务（记忆压缩/Tag/UI 模板/TTS 助手）走 ACP（可在设置页显式开启）。
+6. **额度查询机制透明**：原生 ACP 协议不提供剩余额度字段，页面显示的 5h/周剩余额度通过未修改的官方 CLI 子命令 `agy usage --json` 查询，服务端启用 60 秒 TTL 缓存且不做后台定时轮询。
 
 ---
 
@@ -42,7 +43,7 @@ RPHub 多租户服务端 (server/acp/acp-pool.js → 按 user_id 隔离的 AcpRu
 1. 在已装好官方 `agy` 的电脑上启动独立桥接脚本（零 npm 依赖，需 Node.js 20+）：
    - **Windows**：直接双击 `tools/start-acp-bridge.bat`，或运行 `node tools/acp-bridge.mjs`
    - **macOS / Linux**：运行 `node tools/acp-bridge.mjs`
-   - 当监听非回环地址（`0.0.0.0`）且未指定 `--token` 时，脚本会自动生成强随机访问令牌（`RPH-ACP-...`）防止局域网未授权访问。
+   - 无论监听局域网（`0.0.0.0`）还是本机回环（`127.0.0.1`），未指定 `--token` 时均会自动生成强随机访问令牌（`RPH-ACP-...`），防止恶意网页通过浏览器跨域盗用本机额度。
 2. 打开 RPHub → **设置 → Google Antigravity ACP** → 切换到 **方案二：电脑端局域网桥接**，填入终端打印的地址（如 `http://192.168.1.50:8791/v1/acp`）和访问令牌，点击 **刷新状态** 与 **刷新可用模型列表** 即可使用。
 
 ---

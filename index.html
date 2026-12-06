@@ -1715,16 +1715,30 @@
                                         {{ acpState.error }}
                                     </div>
 
-                                    <div v-if="acpState.quota && acpState.quota.length" class="grid grid-cols-1 md:grid-cols-2 gap-2">
-                                        <div v-for="group in acpState.quota" :key="group.name"
-                                            class="rounded-xl bg-white/90 border border-teal-100 px-3 py-2 text-xs space-y-1">
-                                            <div class="font-bold text-gray-700">{{ group.name }}</div>
-                                            <div v-for="bucket in group.buckets" :key="bucket.id" class="flex items-center justify-between text-gray-500">
-                                                <span>{{ bucket.window === 'weekly' ? '每周剩余' : (bucket.window === '5h' ? '5 小时剩余' : bucket.name) }}</span>
-                                                <span class="font-mono font-semibold text-teal-700">{{ Math.round((Number(bucket.remainingFraction) || 0) * 100) }}%</span>
+                                    <div v-if="acpState.quota && acpState.quota.length" class="space-y-1.5">
+                                        <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                            <div v-for="group in acpState.quota" :key="group.name"
+                                                class="rounded-xl bg-white/90 border border-teal-100 px-3 py-2 text-xs space-y-1">
+                                                <div class="font-bold text-gray-700">{{ group.name }}</div>
+                                                <div v-for="bucket in group.buckets" :key="bucket.id" class="flex items-center justify-between text-gray-500">
+                                                    <span>{{ bucket.window === 'weekly' ? '每周剩余' : (bucket.window === '5h' ? '5 小时剩余' : bucket.name) }}</span>
+                                                    <span class="font-mono font-semibold text-teal-700">{{ Math.round((Number(bucket.remainingFraction) || 0) * 100) }}%</span>
+                                                </div>
                                             </div>
                                         </div>
+                                        <p class="text-[11px] text-gray-400">
+                                            额度由官方 CLI <code class="font-mono">agy usage --json</code> 获取（非 ACP 协议字段，服务端默认缓存 60 秒，点击「刷新状态」强制更新）。
+                                        </p>
                                     </div>
+
+                                    <label class="flex items-start gap-2.5 rounded-xl bg-white/80 border border-teal-100 px-3 py-2.5 cursor-pointer select-none">
+                                        <input v-model="settings.acpAllowAuxTasks" type="checkbox"
+                                            class="mt-0.5 h-4 w-4 rounded border-gray-300 text-teal-600 focus:ring-teal-500">
+                                        <div class="text-xs leading-relaxed">
+                                            <div class="font-semibold text-gray-700">允许辅助任务使用 ACP（默认关闭，推荐保持关闭）</div>
+                                            <div class="text-[11px] text-gray-500">关闭时仅用户主动发起的主对话走 ACP；记忆总结、Tag 查询、UI 模板提取、TTS 助手等后台辅助任务会被拦截，建议为辅助任务单独绑定 API Key 模型以降低消费级 OAuth 风控风险。</div>
+                                        </div>
+                                    </label>
 
                                     <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2 sm:items-center min-w-0">
                                         <select v-model="acpState.selectedAuthMethod"

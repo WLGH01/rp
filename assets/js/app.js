@@ -627,6 +627,8 @@ const app = createApp({
             acpEndpoint: '',
             acpRemoteUrl: '',
             acpRemoteToken: '',
+            // 合规护栏：默认仅允许用户主动发起的主对话走 ACP，禁止后台辅助任务（记忆压缩/Tag/UI 模板/TTS 助手）自动高频调用 ACP。
+            acpAllowAuxTasks: false,
             // 自定义 API 地址列表：{ id, name, url }。id 稳定（老存档的 custom / custom2 原样保留，
             // 密钥表 apiProviderKeys 也按 id 存），name 可随意改，可增可删。
             customApiProviders: DEFAULT_CUSTOM_API_PROVIDERS.map(provider => ({ ...provider })),
@@ -3220,6 +3222,9 @@ let removedProviderConfigCleared = false;
             const target = resolveProviderRequestTarget(rest.model, providerId);
             if (target.kind === 'acp') {
                 const isMainChat = type === 'chat' || type === 'tool_continuation';
+                if (!isMainChat && !settings.acpAllowAuxTasks) {
+                    return Promise.reject(new Error('合规保护已拦截：辅助任务默认不走 Google Antigravity ACP（避免后台自动化多次调用触发风控）。请为该辅助任务单独指定 API Key 模型，或在「设置 → Google Antigravity ACP」中显式开启「允许辅助任务使用 ACP」。'));
+                }
                 // 辅助任务（记忆补录/二次压缩/生图 Tag 规范化等）可能并发发起，
                 // 必须使用独立的临时 conversationKey，避免共享固定 key 触发 ACP 409 冲突。
                 const conversationKey = rest.conversationKey || (isMainChat
@@ -4548,6 +4553,9 @@ let removedProviderConfigCleared = false;
                 throw new Error('请先在「API 连接与服务」里配置主模型（地址 + Key 或完成 Google Antigravity ACP 授权）');
             }
             if (target.kind === 'acp') {
+                if (!settings.acpAllowAuxTasks) {
+                    throw new Error('合规保护已拦截：TTS 音色/导演辅助生成默认不走 Google Antigravity ACP。请在「设置 → Google Antigravity ACP」中开启「允许辅助任务使用 ACP」或切换为 API Key 主模型。');
+                }
                 const result = await acpProvider.requestChatCompletion({
                     endpoint: target.url,
                     bridgeToken: target.bridgeToken || '',
