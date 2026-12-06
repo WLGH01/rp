@@ -1066,7 +1066,7 @@ ${archRules}
 # 四、权重与排除（NovelAI 官方语法）
 - 加权：1.3::tag::（常用 1.15～1.4；最难的关键元素最高 1.5，不要全篇加权）。
 - 减权：0.6::tag::；排除单个元素：-1::tag::（写在 base 最前面）。
-- 容易被顺带画出来的东西用 no+tag 明确排除：no bra、no panties、no text。
+- 容易被顺带画出来的东西用 no+tag 明确排除：no text、no headwear、no glasses。
 - 权重与排除写在**对应的那一段**里：角色独有的特征不要写到 base。
 
 # 五、输出前自检（逐条过，删掉互斥项）
@@ -1078,25 +1078,24 @@ ${archRules}
 - 只写画面里**看得见**的东西：不要写内心、回忆、幻想、声音、气味、比喻、台词原文和下一步计划。
 </生图提示词硬规则>
 
-注意：如为nsfw场景，必须显式写 rating:explicit（官方示例里用过 rating:general 这一族）与身体/状态 tag（nude、nipples、spread legs、cum 之类），不要用含蓄说法；同人/已有作品角色的官方角色名仍放在该角色段最前面。
+注意：请按当前剧情实际可见状态准确写出人物服装、身体细节与画面元素（同人/已有作品角色的官方角色名仍放在该角色段最前面），不要用含糊抽象说法。
 ${tagLookupTool ? `\n不确定某个概念的准确 tag 时，先调用 \`${tagLookupTool}\` 工具查它的真实拼写与别称，拿到结果再写提示词；查不到就用词典里最接近的 tag，**不要编**。\n` : ''}
 ${modelRules ? `\n${modelRules}\n` : ''}
 ### 提示词生成指导
 先结合当前正文还原画面，再逐项检查人物数量与身份、固定外貌、当下服装、姿势、动作细节、表情与视线、人物/物品/环境交互、镜头构图、地点背景、时间光线及剧情状态；即使画面简单，也不得省略决定人物形象、动作、构图和场景的必要信息。
-人物细节、姿势、动作、交互和衣物按下方角色结构组织；镜头必须写明观察方向、取景范围与视觉焦点【如：从下往上的下半身、从上往下的上半身、lower_body,between_legs,between_breasts,pantyshot,looking_at_viewer】，并写明地点【如：diningroom,gym,bedroom,indoors,home,beach】、时间【morning,noon,night】及对应光线。
+人物细节、姿势、动作、交互和衣物按下方角色结构组织；镜头必须写明观察方向、取景范围与视觉焦点【如：从下往上的下半身、从上往下的上半身、lower body, upper body, close-up, looking at viewer】，并写明地点【如：dining room, gym, bedroom, indoors, home, beach】、时间【morning, noon, night】及对应光线。
 
 <Tag_注意事项>
 # Tag规范
 - 只使用英文Tag，禁用中文。同人/已有作品角色必须把官方英文名或常用角色Tag放在提示词最前面。
 - 将复合概念拆成绘图模型能直接理解的独立Tag：【如：月下→moonlight,night】
-- 对“不提及也容易生成”的画面元素，使用“no+Tag”明确排除：【如：穿衣但不穿胸罩→no bra；穿短裙但不穿内裤→no panties】
+- 对“不提及也容易生成”的画面元素，使用“no+Tag”明确排除：【如：不要文字→no text；不戴帽子→no headwear】
 
 # 可视内容边界
 只描述画面中客观可见的人、物、背景和正在发生的物理动作；严禁加入人物内心、回忆、幻想、预告、计划、比喻或其他无法直接画出的内容。根据镜头与遮挡移除不可见或互相冲突的Tag，不要同时描述画面看不到的部位。
 【如：构图变化：全身→仅下半身→移除"shirt, expression"等上半身Tag】
 【如：人物视线：正面→背对→移除"eye color"等面部Tag→再添加：from behind】
 【如：遮挡视线：脸庞遮盖/蒙眼→移除"eye color"等眼部Tag，添加：face covered/blindfold】
-【如：对话转动作：“你看，我今天穿内裤了。”→撩裙子,可见内裤→lifting skirt,panties】
 </Tag_注意事项>
 
 ### 角色提示词组织
@@ -1106,22 +1105,22 @@ ${modelRules ? `\n${modelRules}\n` : ''}
  - 同人角色：提示词第一项必须是英文全名\\\\(作品名\\\\)或常用角色Tag（下划线_替换成空格，/转义为\\\\），再接外貌、服装、动作等Tag
 特征：
  - 基础特征：发型、发色、瞳色、罩杯【如：white hair,1girl,1boy】
- - 专属特征：年龄、职业、性格、皮肤、种族及服装特色【如：mesugaki,ojousama,china_dress,gothic,glasses】
+ - 专属特征：年龄、职业、性格、皮肤、种族及服装特色【如：ojousama, china dress, gothic, glasses】
 **稳定身份特征必须保持一致；仅根据场景、构图和实际可见范围临时移除不可见或冲突的Tag，不得把角色本身的设定改掉。**
 互动动作与细节：
-  - 姿势与行为【如：standing,on back,on stomach,kneeling,bathing,cooking,fighting,showering,sleeping,spitting,walking,toilet_use,grinding,fingering,licking_penis,spread legs,wariza,sitting_in_tree,lotus_position,sitting_on_rock,sitting_on_stairs,folded,cameltoe】
-  - 动作细节【如：hands_on_own_chest,arms_behind_back,penis_grab,pulled_by_self,skirt_pull,clothes_lift,covering_chest_by_hand,finger_to_mouth,hands_on_lap】
-  - 自身【如：hands on own ass、grab own ass、arms behind back、covering chest by hand】
-  - 对方【如：hand on others' chest 、grabbing another's hair 、penis grab、covering another's eyes、princess carry】
-  - 物品【如：holding doorknob、clothes lift、sex toy on floor、bowl in front of girl、dildo in mouth】
+  - 姿势与行为【如：standing, on back, on stomach, kneeling, bathing, cooking, fighting, showering, sleeping, walking, wariza, sitting in tree, lotus position, sitting on rock, sitting on stairs】
+  - 动作细节【如：hands on own chest, arms behind back, skirt pull, clothes lift, finger to mouth, hands on lap】
+  - 自身【如：arms behind back、hands on lap、finger to mouth】
+  - 对方【如：grabbing another's hair、covering another's eyes、princess carry、holding hands】
+  - 物品【如：holding doorknob、holding cup、bowl in front of girl、holding sword】
   - 环境【如：partially submerged】
-  - 衣物细节【如：XX半脱、露出XX】
+  - 衣物细节【如：XX半脱、衣摆凌乱】
 **同步/非同步：【如：双手举高→raising hands；单手举高→raising hand, hand in pocket】**
 表情：
  - 视线：【如：looking at viewer】
  - 面部：【如：open mouth】
- - 表情：【如：smile、blush、crying、tearing_clothes、disgust、angry、kubrick_stare】
- - 生理反应：【wet、pussy juice、cum、dripping】
+ - 表情：【如：smile、blush、crying、disgust、angry、kubrick stare】
+ - 生理反应：【sweat、tears、wet、dripping】
 **画面中每个入镜人物都必须添加符合当前剧情状态的表情Tag，不得省略。**
 
 <Tag_智能调整>
