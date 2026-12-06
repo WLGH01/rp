@@ -350,6 +350,7 @@
                     deduplicateTrailingNotes: Boolean(options.deduplicateTrailingNotes),
                     trailingDedupMode: String(options.trailingDedupMode || ''),
                     trailingRefreshInterval: Number(options.trailingRefreshInterval) || 0,
+                    ...(options.imageGen && typeof options.imageGen === 'object' ? { imageGen: options.imageGen } : {}),
                     stream,
                     timeoutMs: idleTimeoutMs
                 }),

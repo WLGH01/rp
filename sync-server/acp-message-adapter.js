@@ -518,7 +518,18 @@ export const normalizeAcpUsage = (usage) => {
     if (!usage || typeof usage !== 'object') return null;
     const inputTokens = Number(usage.inputTokens ?? usage.input_tokens ?? 0) || 0;
     const outputTokens = Number(usage.outputTokens ?? usage.output_tokens ?? 0) || 0;
-    const cachedReadTokens = Number(usage.cachedReadTokens ?? usage.cached_read_tokens ?? 0) || 0;
+    const cachedReadTokens = Number(
+        usage.cachedReadTokens
+        ?? usage.cached_read_tokens
+        ?? usage.cacheReadInputTokens
+        ?? usage.cache_read_input_tokens
+        ?? usage.cachedContentTokenCount
+        ?? usage.cached_content_token_count
+        ?? usage.cachedTokens
+        ?? usage.cached_tokens
+        ?? usage.prompt_tokens_details?.cached_tokens
+        ?? 0
+    ) || 0;
     const thoughtTokens = Number(usage.thoughtTokens ?? usage.thought_tokens ?? 0) || 0;
     const totalTokens = Number(usage.totalTokens ?? usage.total_tokens ?? (inputTokens + outputTokens + cachedReadTokens)) || 0;
 

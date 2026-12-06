@@ -3632,6 +3632,7 @@ let removedProviderConfigCleared = false;
                     deduplicateTrailingNotes: isMainChat && settings.acpTrailingDedupMode !== 'off',
                     trailingDedupMode: isMainChat ? String(settings.acpTrailingDedupMode || 'off') : 'off',
                     trailingRefreshInterval: isMainChat ? Math.max(0, Math.min(50, Math.round(Number(settings.acpTrailingRefreshInterval) || 0))) : 0,
+                    imageGen: isMainChat && rest.imageGen && typeof rest.imageGen === 'object' ? rest.imageGen : { enabled: false },
                     stream: rest.stream,
                     timeoutMs: rest.timeoutMs,
                     signal: rest.signal,
@@ -10264,7 +10265,7 @@ let removedProviderConfigCleared = false;
         const wrapAnalysis = (tag, text) => text
             ? `<${tag}>\n${text.replace(/<\s*\/?\s*(?:thinking|think|cot)\s*>/gi, '')}\n</${tag}>\n`
             : '';
-        const appendNextResponsePrompt = (messageList, { cotEnabled = false, useThinkingTag = false, writingStylePrompt = '', replyInTool = isTruncationEnabled.value } = {}) => {
+        const appendNextResponsePrompt = (messageList, { cotEnabled = false, useThinkingTag = false, writingStylePrompt = '', replyInTool = isTruncationEnabled.value, acpImageMcp = false, acpTagLookupEnabled = false } = {}) => {
             const target = [...messageList].reverse().find(message => (
                 message?.role === 'user'
                 && Array.isArray(message._sourceIndexes)
@@ -10284,6 +10285,8 @@ let removedProviderConfigCleared = false;
                 imageGenCount: settings.imageGenCount,
                 imageProvider: settings.imageProvider,
                 imageModel: autoImageGenModel,
+                acpImageMcp,
+                acpTagLookupEnabled,
                 memoryEnabled: memorySettings.enabled,
                 useThinkingTag,
                 writingStylePrompt,
@@ -10293,6 +10296,42 @@ let removedProviderConfigCleared = false;
             const replyToolReminder = replyInTool
                 ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '';
             target.content = `${String(target.content || '').trimEnd()}${replyToolReminder}\n\n${prompt}`;
+        };
+        const buildAcpImageGenConfig = (tagTool = null) => {
+            const autoEnabled = isAutoImageGenEnabled.value === true;
+            if (!autoEnabled) return { enabled: false };
+            const imageGenCount = Math.min(8, Math.max(2, Number(settings.imageGenCount) || 2));
+            const autoImageGenModel = isSdProvider.value
+                ? String(settings.sdUiPreset || '')
+                : isNaiOfficialProvider.value
+                ? String(settings.naiOfficialModel || '')
+                : String(settings.imageModel || '');
+            const lexiconEntry = worldInfo.value.find(w => w?.comment === '生图Tag词典');
+            const lexiconEnabled = lexiconEntry ? lexiconEntry.enabled !== false : true;
+            const rulesText = BUILTIN_PROMPTS.buildAutoImageGenPrompt({
+                count: imageGenCount,
+                provider: settings.imageProvider,
+                model: autoImageGenModel,
+                tagLookupTool: tagTool ? 'lookup_image_tags' : ''
+            });
+            const lexiconText = lexiconEnabled
+                ? BUILTIN_PROMPTS.buildImageTagLexicon({
+                    model: autoImageGenModel,
+                    provider: settings.imageProvider
+                })
+                : '';
+            return {
+                enabled: true,
+                count: imageGenCount,
+                provider: String(settings.imageProvider || ''),
+                model: autoImageGenModel,
+                tagLookupEnabled: Boolean(tagTool),
+                tagLookupLimit: tagTool ? getTagLookupLimit(tagTool) : 8,
+                mcpUrl: tagTool ? String(tagTool.mcpUrl || '').trim() : '',
+                mcpTool: tagTool ? String(tagTool.mcpTool || '').trim() : '',
+                rulesText,
+                lexiconText
+            };
         };
         const generateResponse = async (startTime = null, options = {}) => {
             const reuseGeneratingState = options.reuseGeneratingState === true;
@@ -10307,7 +10346,14 @@ let removedProviderConfigCleared = false;
             const obfuscateInput = !isAcpRequest && /gemini/i.test(String(requestModel || ''));
             const latestUserMessage = [...chatHistory.value].reverse().find(message => message?.role === 'user');
             const latestUserIndex = chatHistory.value.indexOf(latestUserMessage);
-            const requestTools = (activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE) ? getEnabledActiveTools() : [];
+            const enabledActiveTools = getEnabledActiveTools();
+            // ACP 对话启用内置原生 MCP（get_image_gen_spec / lookup_image_tags）与开关联动，
+            // 不再把「生图 Tag 查询」重复塞进文本 <active_tools> 列表。
+            const acpTagTool = isAcpRequest ? (enabledActiveTools.find(isTagActiveTool) || null) : null;
+            const acpImageGenConfig = isAcpRequest ? buildAcpImageGenConfig(acpTagTool) : null;
+            const requestTools = (activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE)
+                ? enabledActiveTools.filter(tool => !(isAcpRequest && isTagActiveTool(tool)))
+                : [];
 
             if (!currentCharacter.value) {
                 showToast('请先选择一个角色', 'error');
@@ -10362,11 +10408,14 @@ let removedProviderConfigCleared = false;
             const postprocessedChatHistory = getPostprocessedChatMessages(rolloverActiveMessages.map(message => (
                 message === continuationTargetMessage ? null : message
             )), { includeSystem: false });
+            const worldInfoForContext = isAcpRequest
+                ? worldInfo.value.filter(entry => entry?.comment !== '自动生图' && entry?.comment !== '生图Tag词典')
+                : worldInfo.value;
             const {
                 entries: budgetedEntries,
                 groups: wiGroups,
                 triggerMap: triggeredEntries
-            } = resolveWorldInfoEntries(worldInfo.value, postprocessedChatHistory, worldInfoSettings);
+            } = resolveWorldInfoEntries(worldInfoForContext, postprocessedChatHistory, worldInfoSettings);
 
             // Construct Prompt Parts（若导入的酒馆预设含 {{setvar}}/{{getvar}}/{{// 注释}} 等宏，先按顺序求值再装配）
             const rawEnabledPresets = presets.value
@@ -10694,6 +10743,8 @@ let removedProviderConfigCleared = false;
                 cotEnabled: cotPresets.length > 0,
                 useThinkingTag: usesThinkingCotTag(requestModel),
                 replyInTool: useReplyInTool,
+                acpImageMcp: isAcpRequest,
+                acpTagLookupEnabled: Boolean(acpTagTool),
                 writingStylePrompt: writingStylePresets
                     .map(preset => preset.content
                         .replace(/^\s*<writing_style>\s*/i, '')
@@ -10973,6 +11024,7 @@ let removedProviderConfigCleared = false;
                     replyInTool: useReplyInTool,
                     tools: isAcpRequest ? [] : buildActiveToolDefinitions(requestTools),
                     requireTool: !isAcpRequest && activeToolDepth === 0 && requestTools.length > 0 && getActiveToolAggressiveness() === 'force',
+                    ...(acpImageGenConfig ? { imageGen: acpImageGenConfig } : {}),
                     temperature: settings.temperature,
                     // 采样参数随当前预设集（导入的酒馆预设会带 top_p / 惩罚项 / max_tokens）。
                     // null 的字段在 api-utils 里被跳过，不下发。

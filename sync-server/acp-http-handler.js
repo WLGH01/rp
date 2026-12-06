@@ -282,6 +282,7 @@ export const createAcpHttpHandler = ({
                         deduplicateTrailingNotes: Boolean(body.deduplicateTrailingNotes),
                         trailingDedupMode: String(body.trailingDedupMode || ''),
                         trailingRefreshInterval: Number(body.trailingRefreshInterval) || 0,
+                        imageGen: body.imageGen && typeof body.imageGen === 'object' ? body.imageGen : null,
                         timeoutMs: body.timeoutMs,
                         signal: controller.signal,
                         onEvent: (event) => {
@@ -336,6 +337,7 @@ export const createAcpHttpHandler = ({
                     deduplicateTrailingNotes: Boolean(body.deduplicateTrailingNotes),
                     trailingDedupMode: String(body.trailingDedupMode || ''),
                     trailingRefreshInterval: Number(body.trailingRefreshInterval) || 0,
+                    imageGen: body.imageGen && typeof body.imageGen === 'object' ? body.imageGen : null,
                     timeoutMs: body.timeoutMs,
                     signal: controller.signal
                 });

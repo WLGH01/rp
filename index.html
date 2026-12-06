@@ -803,7 +803,7 @@
                                     { tone: 'input', label: '输入', value: getUncachedInputTokens(latestMainTokenUsage) },
                                     { tone: 'cache', label: '缓存', value: latestMainTokenUsage.cacheReadTokens },
                                     { tone: 'output', label: '输出', value: latestMainTokenUsage.outputTokens }]" :key="part.tone"
-                                class="flex min-w-0 items-center justify-center gap-1 whitespace-nowrap px-1" :title="part.label + ' Token'">
+                                class="flex min-w-0 items-center justify-center gap-1 whitespace-nowrap px-1" :title="part.tone === 'cache' ? (part.value > 0 ? '缓存 Token（命中率 ' + (latestMainTokenUsage.inputTokens > 0 ? Math.min(100, Math.round(part.value * 1000 / latestMainTokenUsage.inputTokens) / 10).toFixed(1) + '%' : '—') + '）' : (latestMainTokenUsage.providerKind === 'acp' ? '缓存 Token（当前 ACP 未命中缓存，或上游未上报 cachedReadTokens）' : '缓存 Token')) : (part.label + ' Token')">
                                 <i :class="'usage-swatch usage-tone--' + part.tone"></i>
                                 <rolling-text class="font-mono font-semibold tabular-nums text-gray-700" :value="formatLatestTokenCount(part.value)"></rolling-text>
                             </span>

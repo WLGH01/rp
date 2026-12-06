@@ -90,8 +90,12 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         '[最终检查]\n检查人物、时间线和因果连续，完成分析并闭合标签后直接输出正文，不泄露分析过程。'
     ].filter(Boolean).join('\n\n');
 
-    const buildNextResponseImageRule = ({ imageGenCount = 2, imageProvider = '', imageModel = '' } = {}) => {
+    const buildNextResponseImageRule = ({ imageGenCount = 2, imageProvider = '', imageModel = '', acpImageMcp = false, acpTagLookupEnabled = false } = {}) => {
         const count = Math.min(8, Math.max(2, Number(imageGenCount) || 2));
+        if (acpImageMcp) {
+            const lookupHint = acpTagLookupEnabled ? '；遇到不确定的画面概念可调用 MCP 工具 `lookup_image_tags` 查词' : '';
+            return `当前已开启自动生图（最高优先级格式要求）：请先调用 MCP 工具 \`get_image_gen_spec\` 获取当前生图规则与 Tag 词典${lookupHint}，严格在本轮正文内部按剧情穿插 ${count} 张插图（每张单独成行严格写成 image###英文画面标签###，禁止放进代码块或聚在末尾）。`;
+        }
         const provider = String(imageProvider || '').trim();
         const model = String(imageModel || '').trim().toLowerCase();
         let detailRule = '每张合计不少于 60 个英文 tag（base ≥25、每个角色段 ≥30，严禁只写十几个词）；2 人及以上必须用 | 分栏「人数与场景 | 角色1 | 角色2」';
@@ -110,7 +114,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     };
 
     const replyToolInstruction = '需通过 `output_reply` 工具提交回复，不要用普通正文代替工具调用。';
-    const buildNextResponsePrompt = ({ autoImageGenEnabled = false, autoVoiceEnabled = false, cotEnabled = false, imageGenCount = 2, imageProvider = '', imageModel = '', memoryEnabled = false, uiTemplateEnabled = false, storyPanelsEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
+    const buildNextResponsePrompt = ({ autoImageGenEnabled = false, autoVoiceEnabled = false, cotEnabled = false, imageGenCount = 2, imageProvider = '', imageModel = '', acpImageMcp = false, acpTagLookupEnabled = false, memoryEnabled = false, uiTemplateEnabled = false, storyPanelsEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
         const analysisTag = useThinkingTag ? 'thinking' : 'cot';
         return [
             '<next_response>',
@@ -125,7 +129,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             String(writingStylePrompt || '').trim(),
             '按系统中当前启用的人称、时间戳、NSFW及输出格式执行。',
             autoImageGenEnabled
-                ? buildNextResponseImageRule({ imageGenCount, imageProvider, imageModel })
+                ? buildNextResponseImageRule({ imageGenCount, imageProvider, imageModel, acpImageMcp, acpTagLookupEnabled })
                 : '',
             autoVoiceEnabled
                 ? '当前已开启自动语音：每一句人物台词都要写成 [[voice:角色名|情绪]]『台词』[[/voice]]（标记在外、引号在内）；只写引号而不写标记是不允许的，系统认不出说话人就无法用对应音色朗读。情绪、语气词与停顿的具体写法以系统给出的自动语音规则为准。'

@@ -41,6 +41,7 @@ COPY server /app/server
 COPY sync-server/acp-runtime.js /app/sync-server/acp-runtime.js
 COPY sync-server/acp-http-handler.js /app/sync-server/acp-http-handler.js
 COPY sync-server/acp-message-adapter.js /app/sync-server/acp-message-adapter.js
+COPY sync-server/acp-image-mcp.mjs /app/sync-server/acp-image-mcp.mjs
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
