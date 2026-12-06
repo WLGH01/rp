@@ -257,7 +257,7 @@
                 </div>
 
                 <!-- Chat Messages -->
-                <div id="chat" ref="chatContainer" @click="showChatModelSelector = false; showChatPresetCardPanel = false"
+                <div id="chat" ref="chatContainer" @click="showChatModelSelector = false; showChatPresetCardPanel = false; showChatUsagePanel = false"
                     @scroll="handleChatScroll"
                     class="flex-1 overflow-y-auto overflow-x-hidden px-2 pt-14 md:pt-16 pb-52 md:pb-60 relative z-0 space-y-12 md:space-y-14"
                     :class="!settings.useCharacterBackground || !currentCharacter || !currentCharacter?.avatar ? 'chat-ambient' : ''">
@@ -876,6 +876,217 @@
                                 </div>
                             </div>
                         </transition>
+                        <!-- Current Chat Quota / Token / Cache-Hit Popover (matches chat-quick-panel style, anchored above bottom toolbar) -->
+                        <transition enter-active-class="transition duration-300 ease-spring"
+                            enter-from-class="opacity-0 translate-y-2 scale-95"
+                            enter-to-class="opacity-100 translate-y-0 scale-100"
+                            leave-active-class="transition duration-150 ease-in"
+                            leave-from-class="opacity-100 translate-y-0 scale-100"
+                            leave-to-class="opacity-0 translate-y-2 scale-95">
+                            <div v-if="showChatUsagePanel"
+                                class="absolute bottom-[calc(100%+0.75rem)] left-0 z-50 pointer-events-auto w-[min(23rem,calc(100vw-3rem))] max-h-[calc(100dvh-12rem)] transform-gpu origin-bottom-left">
+                                <div id="chat-usage-panel" @click.stop @keydown.esc.stop="showChatUsagePanel = false"
+                                    role="dialog" aria-label="额度与用量"
+                                    class="chat-quick-panel rounded-2xl p-3 flex flex-col gap-2.5 max-w-full max-h-[inherit] overflow-x-hidden overflow-y-auto overscroll-contain text-xs">
+                                    <!-- Header (matches #chat-quick-panel) -->
+                                    <div class="flex items-center justify-between gap-2 pl-1">
+                                        <div class="min-w-0 flex items-center gap-1.5">
+                                            <h3 class="text-sm font-bold text-gray-700 flex-none">额度与用量</h3>
+                                            <span class="px-1.5 py-0.5 rounded-md bg-gray-100 text-[10px] font-semibold text-gray-500 truncate max-w-[9.5rem]"
+                                                :title="activeChatProviderInfo.model || activeChatProviderInfo.providerName">
+                                                {{ activeChatProviderInfo.category === 'acp' ? 'ACP' : (activeChatProviderInfo.category === 'deepseek' ? 'DeepSeek' : activeChatProviderInfo.providerName) }}<template v-if="activeChatProviderInfo.model"> · {{ activeChatProviderInfo.model }}</template>
+                                            </span>
+                                        </div>
+                                        <div class="flex items-center gap-1 flex-none">
+                                            <button type="button" @click="showChatUsagePanel = false; currentView = 'usage'"
+                                                class="px-2 py-1 rounded-lg text-[11px] font-semibold text-gray-500 hover:text-primary-600 hover:bg-gray-100 transition-colors"
+                                                title="前往完整用量统计页">详情</button>
+                                            <button type="button" @click="showChatUsagePanel = false" aria-label="关闭额度与用量"
+                                                class="w-7 h-7 flex items-center justify-center rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors">
+                                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                                    <path stroke-linecap="round" stroke-width="2" d="m6 6 12 12M18 6 6 18"></path>
+                                                </svg>
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <!-- ACP Quota Section (Manual Refresh ONLY — never auto-calls CLI) -->
+                                    <div v-if="activeChatProviderInfo.category === 'acp'" class="rounded-xl bg-gray-50 px-3 py-2.5 space-y-2">
+                                        <div class="flex items-center justify-between gap-2">
+                                            <div class="min-w-0 flex items-center gap-1.5 flex-wrap">
+                                                <span class="font-bold text-gray-600">ACP 额度</span>
+                                                <span v-if="acpState.tierName" class="text-[10px] font-medium text-gray-400">{{ acpState.tierName }}</span>
+                                                <span v-if="acpState.lastSessionId"
+                                                    class="px-1.5 py-0.5 rounded-md bg-gray-100 text-[10px] font-semibold"
+                                                    :class="acpState.lastSessionReused ? 'text-primary-600' : 'text-gray-500'">
+                                                    {{ acpState.lastSessionReused ? '会话复用' : '新会话' }}
+                                                </span>
+                                            </div>
+                                            <button type="button" @click="refreshAcpQuota()" :disabled="acpState.quotaLoading || acpState.authBusy"
+                                                class="flex-none inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-gray-200/80 text-gray-600 hover:text-primary-600 hover:border-primary-300 transition-colors disabled:opacity-50"
+                                                title="手动调用一次 agy usage --json 查询最新额度（不会自动刷新）">
+                                                <svg :class="['w-3 h-3', acpState.quotaLoading ? 'animate-spin' : '']" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                                                </svg>
+                                                {{ acpState.quotaLoading ? '查询中' : (acpState.quota && acpState.quota.length ? '刷新' : '查询额度') }}
+                                            </button>
+                                        </div>
+                                        <div v-if="acpState.quotaError" class="rounded-lg bg-amber-50 border border-amber-200/80 px-2.5 py-1.5 text-[11px] text-amber-800">
+                                            {{ acpState.quotaError }}
+                                        </div>
+                                        <div v-if="acpState.quota && acpState.quota.length" class="space-y-1.5">
+                                            <div v-for="group in acpState.quota" :key="'chat-acp-' + group.name"
+                                                class="rounded-lg bg-white px-2.5 py-1.5 space-y-1">
+                                                <div class="font-semibold text-[11px] text-gray-700 truncate">{{ group.name }}</div>
+                                                <div v-for="bucket in group.buckets" :key="'chat-b-' + bucket.id" class="space-y-0.5">
+                                                    <div class="flex items-center justify-between text-[11px] text-gray-500 gap-1">
+                                                        <span class="truncate">{{ bucket.window === 'weekly' ? '每周剩余' : (bucket.window === '5h' ? '5 小时剩余' : bucket.name) }}</span>
+                                                        <span class="font-mono font-semibold text-gray-700 tabular-nums flex-none">
+                                                            {{ Math.round((Number(bucket.remainingFraction) || 0) * 100) }}%
+                                                            <span v-if="formatAcpQuotaResetTime(bucket.resetTime)" class="text-[10px] font-normal text-gray-400 ml-0.5">({{ formatAcpQuotaResetTime(bucket.resetTime) }})</span>
+                                                        </span>
+                                                    </div>
+                                                    <div class="h-1.5 w-full rounded-full bg-gray-100 overflow-hidden">
+                                                        <div class="h-full rounded-full transition-all"
+                                                            :class="(Number(bucket.remainingFraction) || 0) <= 0.15 ? 'bg-red-500' : ((Number(bucket.remainingFraction) || 0) <= 0.4 ? 'bg-amber-500' : 'bg-primary-500')"
+                                                            :style="{ width: Math.max(0, Math.min(100, Math.round((Number(bucket.remainingFraction) || 0) * 100))) + '%' }"></div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div v-else class="text-[11px] text-gray-400">
+                                            ACP 额度不自动刷新，点击右上角「查询额度」手动获取。
+                                        </div>
+                                        <div v-if="acpState.quotaUpdatedAt" class="text-[10px] text-gray-400 text-right tabular-nums">
+                                            更新于 {{ formatShortClockTime(acpState.quotaUpdatedAt) }}
+                                        </div>
+                                    </div>
+
+                                    <!-- DeepSeek Total Balance Section -->
+                                    <div v-else-if="activeChatProviderInfo.category === 'deepseek'" class="rounded-xl bg-gray-50 px-3 py-2.5 space-y-1.5">
+                                        <div class="flex items-center justify-between gap-2">
+                                            <div class="min-w-0 flex items-center gap-2">
+                                                <span class="font-bold text-gray-600">DeepSeek 总余额</span>
+                                                <span v-if="apiQuotaSnapshots.deepseek?.supported"
+                                                    class="font-mono font-bold text-sm text-primary-600 tabular-nums">
+                                                    {{ formatQuotaCurrency(apiQuotaSnapshots.deepseek.totalBalance, apiQuotaSnapshots.deepseek.currency) }}
+                                                </span>
+                                                <span v-if="apiQuotaSnapshots.deepseek?.supported && !apiQuotaSnapshots.deepseek.isAvailable"
+                                                    class="text-[10px] font-semibold text-red-500">余额不足</span>
+                                            </div>
+                                            <button type="button" @click="refreshApiProviderQuota('deepseek')"
+                                                :disabled="apiQuotaSnapshots.deepseek?.loading"
+                                                class="flex-none inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-gray-200/80 text-gray-600 hover:text-primary-600 hover:border-primary-300 transition-colors disabled:opacity-50">
+                                                <svg :class="['w-3 h-3', apiQuotaSnapshots.deepseek?.loading ? 'animate-spin' : '']" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                                                </svg>
+                                                {{ apiQuotaSnapshots.deepseek?.loading ? '查询中' : '查询余额' }}
+                                            </button>
+                                        </div>
+                                        <div v-if="apiQuotaSnapshots.deepseek?.error" class="rounded-lg bg-amber-50 border border-amber-200/80 px-2.5 py-1.5 text-[11px] text-amber-800">
+                                            {{ apiQuotaSnapshots.deepseek.error }}
+                                        </div>
+                                        <div v-else-if="!apiQuotaSnapshots.deepseek?.supported" class="text-[11px] text-gray-400">
+                                            点击右上角「查询余额」获取当前 DeepSeek 账户总余额。
+                                        </div>
+                                        <div v-if="chatUsageSummary.deepseekTokens > 0 || apiQuotaSnapshots.deepseek?.updatedAt"
+                                            class="flex items-center justify-between gap-2 text-[10px] text-gray-400 tabular-nums">
+                                            <span v-if="chatUsageSummary.deepseekTokens > 0">
+                                                参考估算 ¥{{ chatUsageSummary.deepseekEstimatedCny.toFixed(4) }}（省 ¥{{ chatUsageSummary.deepseekSavedCny.toFixed(4) }}）
+                                            </span>
+                                            <span v-else></span>
+                                            <span v-if="apiQuotaSnapshots.deepseek?.updatedAt">更新于 {{ formatShortClockTime(apiQuotaSnapshots.deepseek.updatedAt) }}</span>
+                                        </div>
+                                    </div>
+
+                                    <!-- Token & Cache Hit Rate Section (Split: 当前聊天 / 全部聊天) -->
+                                    <div class="rounded-xl bg-gray-50 px-3 py-2.5 space-y-2">
+                                        <!-- Scope Switch (当前聊天 / 全部聊天) + Time Range -->
+                                        <div class="flex items-center justify-between gap-1.5">
+                                            <div class="flex items-center gap-0.5 rounded-lg bg-gray-100/80 p-0.5">
+                                                <button v-for="sc in [
+                                                    { id: 'current_chat', label: '当前聊天' },
+                                                    { id: 'all_chats', label: '全部聊天' }
+                                                ]" :key="sc.id" type="button" @click="chatUsageScope = sc.id"
+                                                    :class="['px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors',
+                                                        chatUsageScope === sc.id ? 'bg-white text-primary-600 shadow-sm' : 'text-gray-500 hover:text-gray-700']">
+                                                    {{ sc.label }}
+                                                </button>
+                                            </div>
+                                            <div class="flex items-center gap-0.5 rounded-lg bg-gray-100/80 p-0.5">
+                                                <button v-for="tr in [
+                                                    { id: '24h', label: '24h' },
+                                                    { id: '7d', label: '7天' },
+                                                    { id: 'all', label: '全部' }
+                                                ]" :key="tr.id" type="button" @click="chatUsageTimeRange = tr.id"
+                                                    :class="['px-1.5 py-0.5 rounded-md text-[10px] font-semibold transition-colors',
+                                                        chatUsageTimeRange === tr.id ? 'bg-white text-primary-600 shadow-sm' : 'text-gray-500 hover:text-gray-700']">
+                                                    {{ tr.label }}
+                                                </button>
+                                            </div>
+                                        </div>
+                                        <!-- Cache Hit Rate -->
+                                        <div class="space-y-1">
+                                            <div class="flex items-center justify-between text-[11px]">
+                                                <span class="text-gray-500">缓存命中率 <span class="text-[10px] text-gray-400 tabular-nums">({{ chatUsageSummary.requests }}次)</span></span>
+                                                <span class="font-mono font-bold tabular-nums"
+                                                    :class="chatUsageSummary.cacheHitRate === null ? 'text-gray-400' : (chatUsageSummary.cacheHitRate >= 70 ? 'text-primary-600' : 'text-gray-700')">
+                                                    {{ formatCacheHitRate(chatUsageSummary.cacheHitRate) }}
+                                                </span>
+                                            </div>
+                                            <div class="h-1.5 w-full rounded-full bg-gray-200/80 overflow-hidden"
+                                                :title="chatUsageSummary.cacheHitRate !== null ? `缓存命中 ${formatTokenCount(chatUsageSummary.cacheReadTokens)} / 总输入 ${formatTokenCount(chatUsageSummary.inputTokens + chatUsageSummary.cacheReadTokens)}` : '暂无缓存命中数据'">
+                                                <div class="h-full rounded-full bg-primary-500 transition-all duration-300"
+                                                    :style="{ width: (chatUsageSummary.cacheHitRate !== null ? Math.max(0, Math.min(100, chatUsageSummary.cacheHitRate)) : 0) + '%' }"></div>
+                                            </div>
+                                        </div>
+                                        <!-- 4-cell Token Breakdown -->
+                                        <div class="grid grid-cols-4 gap-1.5 text-center">
+                                            <div class="rounded-lg bg-white px-1 py-1.5">
+                                                <div class="flex items-center justify-center gap-1 text-[10px] text-gray-400">
+                                                    <i class="usage-swatch usage-tone--input"></i>输入
+                                                </div>
+                                                <div class="font-mono font-semibold text-gray-700 tabular-nums mt-0.5">{{ formatTokenAggregate(chatUsageSummary.inputTokens, chatUsageSummary.inputTokensReports) }}</div>
+                                            </div>
+                                            <div class="rounded-lg bg-white px-1 py-1.5">
+                                                <div class="flex items-center justify-center gap-1 text-[10px] text-gray-400">
+                                                    <i class="usage-swatch usage-tone--cache"></i>缓存
+                                                </div>
+                                                <div class="font-mono font-semibold text-gray-700 tabular-nums mt-0.5">{{ formatTokenAggregate(chatUsageSummary.cacheReadTokens, chatUsageSummary.cacheReadTokensReports) }}</div>
+                                            </div>
+                                            <div class="rounded-lg bg-white px-1 py-1.5">
+                                                <div class="flex items-center justify-center gap-1 text-[10px] text-gray-400">
+                                                    <i class="usage-swatch usage-tone--output"></i>输出
+                                                </div>
+                                                <div class="font-mono font-semibold text-gray-700 tabular-nums mt-0.5">{{ formatTokenAggregate(chatUsageSummary.outputTokens, chatUsageSummary.outputTokensReports) }}</div>
+                                            </div>
+                                            <div class="rounded-lg bg-white px-1 py-1.5">
+                                                <div class="text-[10px] text-gray-400">总计</div>
+                                                <div class="font-mono font-semibold text-primary-600 tabular-nums mt-0.5">{{ formatTokenAggregate(chatUsageSummary.totalTokens, chatUsageSummary.requests) }}</div>
+                                            </div>
+                                        </div>
+                                        <div v-if="chatUsageScope === 'current_chat' && chatUsageSummary.requests === 0 && tokenUsageHistory.length > 0"
+                                            class="text-[10px] text-gray-400 text-center">
+                                            当前聊天暂无记录，新对话将自动按聊天统计
+                                        </div>
+                                        <!-- Latest Turn Footer -->
+                                        <div v-if="chatUsageSummary.latestRecord" class="border-t border-gray-200/70 pt-2 space-y-0.5">
+                                            <div class="flex items-center justify-between text-[10px] text-gray-400">
+                                                <span class="truncate">最近一轮 · {{ chatUsageSummary.latestRecord.model || '未知模型' }}</span>
+                                                <span class="font-mono tabular-nums flex-none">{{ formatShortClockTime(chatUsageSummary.latestRecord.timestamp) }}</span>
+                                            </div>
+                                            <div class="flex flex-wrap items-center justify-between gap-x-2 text-[11px] font-mono text-gray-600 tabular-nums">
+                                                <span>入 {{ formatTokenCount(getUncachedInputTokens(chatUsageSummary.latestRecord)) }}</span>
+                                                <span>缓 {{ formatTokenCount(chatUsageSummary.latestRecord.cacheReadTokens || 0) }}</span>
+                                                <span>出 {{ formatTokenCount(chatUsageSummary.latestRecord.outputTokens || 0) }}</span>
+                                                <span class="font-semibold text-primary-600">命中 {{ formatCacheHitRate(chatUsageSummary.latestCacheHitRate) }}</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </transition>
+
                         <!-- 聊天框处折叠的预设设置卡（展开后可切换预设、开关预设正则/预设脚本/条目与采样参数，收起态保留快捷脚本按钮） -->
                         <transition enter-active-class="transition duration-250 ease-spring"
                             enter-from-class="opacity-0 translate-y-2 scale-95"
@@ -908,9 +1119,6 @@
                                         <button type="button" @click="showChatPresetCardPanel = false; currentView = 'tools'"
                                             class="px-2 py-1 rounded-lg text-[11px] font-semibold text-gray-500 hover:text-primary-600 hover:bg-primary-50 transition-colors"
                                             title="前往酒馆助手（工具页）">助手</button>
-                                        <button type="button" @click="showChatPresetCardPanel = false; currentView = 'usage'"
-                                            class="px-2 py-1 rounded-lg text-[11px] font-semibold text-gray-500 hover:text-primary-600 hover:bg-primary-50 transition-colors"
-                                            title="前往完整用量统计页">统计</button>
                                         <button type="button" @click="showChatPresetCardPanel = false"
                                             class="w-7 h-7 flex items-center justify-center rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
                                             title="收起预设设置卡">
@@ -933,7 +1141,7 @@
                                 </div>
 
                                 <!-- Drawer Tabs -->
-                                <div class="grid grid-cols-5 gap-1 px-2.5 py-2 border-b border-gray-100 bg-white text-[11px] font-bold">
+                                <div class="grid grid-cols-4 gap-1 px-3 py-2 border-b border-gray-100 bg-white text-[11px] font-bold">
                                     <button type="button" @click="chatPresetCardTab = 'regex'"
                                         :class="['py-1.5 rounded-lg transition-colors truncate px-1', chatPresetCardTab === 'regex' ? 'bg-primary-50 text-primary-700' : 'text-gray-500 hover:bg-gray-50']">
                                         正则 ({{ enabledActivePresetRegexCount }}/{{ activePresetRegexScripts.length }})
@@ -949,10 +1157,6 @@
                                     <button type="button" @click="chatPresetCardTab = 'params'"
                                         :class="['py-1.5 rounded-lg transition-colors truncate px-1', chatPresetCardTab === 'params' ? 'bg-primary-50 text-primary-700' : 'text-gray-500 hover:bg-gray-50']">
                                         采样参数
-                                    </button>
-                                    <button type="button" @click="chatPresetCardTab = 'usage'"
-                                        :class="['py-1.5 rounded-lg transition-colors truncate px-1', chatPresetCardTab === 'usage' ? 'bg-teal-50 text-teal-700' : 'text-gray-500 hover:bg-gray-50']">
-                                        额度/用量
                                     </button>
                                 </div>
 
@@ -1097,214 +1301,15 @@
                                             </div>
                                         </div>
                                     </template>
-
-                                    <!-- Tab 5: Current Chat Channel Quota, Token Usage & Cache Hit Rate -->
-                                    <template v-else-if="chatPresetCardTab === 'usage'">
-                                        <div class="space-y-2.5 text-xs">
-                                            <!-- Current Channel Header + Time Scope Bar -->
-                                            <div class="flex flex-wrap items-center justify-between gap-1.5">
-                                                <div class="min-w-0 flex items-center gap-1.5">
-                                                    <span class="px-2 py-0.5 rounded-lg text-[11px] font-bold flex-none"
-                                                        :class="activeChatProviderInfo.category === 'acp' ? 'bg-teal-600 text-white' : (activeChatProviderInfo.category === 'deepseek' ? 'bg-indigo-600 text-white' : 'bg-gray-700 text-white')">
-                                                        {{ activeChatProviderInfo.category === 'acp' ? 'ACP' : (activeChatProviderInfo.category === 'deepseek' ? 'DeepSeek' : activeChatProviderInfo.providerName) }}
-                                                    </span>
-                                                    <span class="font-mono text-[11px] text-gray-500 truncate" :title="activeChatProviderInfo.model">
-                                                        {{ activeChatProviderInfo.model || '未选择模型' }}
-                                                    </span>
-                                                </div>
-                                                <div class="flex items-center gap-0.5 rounded-lg bg-gray-100 p-0.5 flex-none">
-                                                    <button v-for="tr in [
-                                                        { id: '24h', label: '24h' },
-                                                        { id: '7d', label: '7天' },
-                                                        { id: 'all', label: '全部' }
-                                                    ]" :key="tr.id" type="button" @click="chatUsageTimeRange = tr.id"
-                                                        :class="['px-2 py-0.5 rounded-md text-[10px] font-bold transition-colors',
-                                                            chatUsageTimeRange === tr.id ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500 hover:text-gray-700']">
-                                                        {{ tr.label }}
-                                                    </button>
-                                                </div>
-                                            </div>
-
-                                            <!-- ACP Quota Card (Manual Refresh ONLY — never auto-calls CLI) -->
-                                            <div v-if="activeChatProviderInfo.category === 'acp'"
-                                                class="chat-usage-card rounded-xl border border-teal-200/80 bg-teal-50/40 p-2.5 space-y-2">
-                                                <div class="flex items-center justify-between gap-2">
-                                                    <div class="min-w-0 flex items-center gap-1.5 flex-wrap">
-                                                        <span class="font-bold text-gray-800">Antigravity ACP 额度</span>
-                                                        <span v-if="acpState.tierName"
-                                                            class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-white border border-teal-200 text-teal-700">
-                                                            {{ acpState.tierName }}
-                                                        </span>
-                                                        <span v-if="acpState.lastSessionId"
-                                                            :class="['px-1.5 py-0.5 rounded-full text-[10px] font-semibold border',
-                                                                acpState.lastSessionReused ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-gray-50 border-gray-200 text-gray-500']">
-                                                            {{ acpState.lastSessionReused ? '会话已复用' : '新会话' }}
-                                                        </span>
-                                                    </div>
-                                                    <button type="button" @click="refreshAcpQuota()" :disabled="acpState.quotaLoading || acpState.authBusy"
-                                                        class="flex-none inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white border border-teal-200 text-teal-700 hover:bg-teal-50 transition-colors disabled:opacity-50"
-                                                        title="手动调用一次 agy usage --json 查询最新额度（不会自动刷新）">
-                                                        <svg :class="['w-3 h-3', acpState.quotaLoading ? 'animate-spin' : '']" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
-                                                        </svg>
-                                                        {{ acpState.quotaLoading ? '查询中...' : (acpState.quota && acpState.quota.length ? '手动刷新' : '查询额度') }}
-                                                    </button>
-                                                </div>
-                                                <div v-if="acpState.quotaError" class="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[11px] text-amber-800">
-                                                    {{ acpState.quotaError }}
-                                                </div>
-                                                <div v-if="acpState.quota && acpState.quota.length" class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                                                    <div v-for="group in acpState.quota" :key="'chat-acp-' + group.name"
-                                                        class="rounded-lg bg-white/90 border border-teal-100 px-2.5 py-1.5 space-y-1">
-                                                        <div class="font-bold text-[11px] text-gray-700 truncate">{{ group.name }}</div>
-                                                        <div v-for="bucket in group.buckets" :key="'chat-b-' + bucket.id" class="space-y-0.5">
-                                                            <div class="flex items-center justify-between text-[11px] text-gray-500 gap-1">
-                                                                <span class="truncate">{{ bucket.window === 'weekly' ? '每周剩余' : (bucket.window === '5h' ? '5 小时剩余' : bucket.name) }}</span>
-                                                                <span class="font-mono font-bold text-teal-700 flex-none">
-                                                                    {{ Math.round((Number(bucket.remainingFraction) || 0) * 100) }}%
-                                                                    <span v-if="formatAcpQuotaResetTime(bucket.resetTime)" class="text-[10px] font-normal text-gray-400 ml-0.5">({{ formatAcpQuotaResetTime(bucket.resetTime) }})</span>
-                                                                </span>
-                                                            </div>
-                                                            <div class="h-1.5 w-full rounded-full bg-gray-100 overflow-hidden">
-                                                                <div class="h-full rounded-full transition-all"
-                                                                    :class="(Number(bucket.remainingFraction) || 0) <= 0.15 ? 'bg-red-500' : ((Number(bucket.remainingFraction) || 0) <= 0.4 ? 'bg-amber-500' : 'bg-teal-500')"
-                                                                    :style="{ width: Math.max(0, Math.min(100, Math.round((Number(bucket.remainingFraction) || 0) * 100))) + '%' }"></div>
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                                <div v-else class="text-[11px] text-gray-500 py-1">
-                                                    为避免频繁调用官方 CLI，ACP 额度已关闭自动刷新；需要查看剩余比例时请点击右上角「查询额度」。
-                                                </div>
-                                                <div class="flex items-center justify-between text-[10px] text-gray-400">
-                                                    <span>手动按需查询 · 不自动轮询 agy CLI</span>
-                                                    <span v-if="acpState.quotaUpdatedAt">更新于 {{ formatShortClockTime(acpState.quotaUpdatedAt) }}</span>
-                                                </div>
-                                            </div>
-
-                                            <!-- DeepSeek API Total Balance Card -->
-                                            <div v-else-if="activeChatProviderInfo.category === 'deepseek'"
-                                                class="chat-usage-card rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-2.5 space-y-1.5">
-                                                <div class="flex items-center justify-between gap-2">
-                                                    <div class="min-w-0 flex items-center gap-2">
-                                                        <span class="font-bold text-gray-800">DeepSeek 总余额</span>
-                                                        <span v-if="apiQuotaSnapshots.deepseek?.supported"
-                                                            class="font-mono font-bold text-sm text-indigo-700">
-                                                            {{ formatQuotaCurrency(apiQuotaSnapshots.deepseek.totalBalance, apiQuotaSnapshots.deepseek.currency) }}
-                                                        </span>
-                                                        <span v-if="apiQuotaSnapshots.deepseek?.supported && !apiQuotaSnapshots.deepseek.isAvailable"
-                                                            class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-red-50 border border-red-200 text-red-600">
-                                                            余额不足
-                                                        </span>
-                                                    </div>
-                                                    <button type="button" @click="refreshApiProviderQuota('deepseek')"
-                                                        :disabled="apiQuotaSnapshots.deepseek?.loading"
-                                                        class="flex-none inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50 transition-colors disabled:opacity-50">
-                                                        <svg :class="['w-3 h-3', apiQuotaSnapshots.deepseek?.loading ? 'animate-spin' : '']" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
-                                                        </svg>
-                                                        {{ apiQuotaSnapshots.deepseek?.loading ? '查询中...' : '查询余额' }}
-                                                    </button>
-                                                </div>
-                                                <div v-if="apiQuotaSnapshots.deepseek?.error" class="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[11px] text-amber-800">
-                                                    {{ apiQuotaSnapshots.deepseek.error }}
-                                                </div>
-                                                <div v-else-if="!apiQuotaSnapshots.deepseek?.supported" class="text-[11px] text-gray-500">
-                                                    点击右上角「查询余额」通过官方 <code class="font-mono">/user/balance</code> 获取 DeepSeek 账户总余额。
-                                                </div>
-                                                <div class="flex items-center justify-between text-[10px] text-gray-400">
-                                                    <span v-if="chatUsageSummary.totalTokens > 0">
-                                                        参考估算：¥{{ chatUsageSummary.deepseekEstimatedCny.toFixed(4) }}（缓存省 ¥{{ chatUsageSummary.deepseekSavedCny.toFixed(4) }}）
-                                                    </span>
-                                                    <span v-else>DeepSeek 缓存命中率实时统计</span>
-                                                    <span v-if="apiQuotaSnapshots.deepseek?.updatedAt">更新于 {{ formatShortClockTime(apiQuotaSnapshots.deepseek.updatedAt) }}</span>
-                                                </div>
-                                            </div>
-
-                                            <!-- Token & Cache Hit Rate Summary (Current Channel) -->
-                                            <div class="rounded-xl border border-gray-100 bg-gray-50/80 p-2.5 space-y-2">
-                                                <div class="flex items-center justify-between gap-2">
-                                                    <div class="flex items-center gap-1.5">
-                                                        <span class="font-bold text-gray-700">Token 与缓存命中率</span>
-                                                        <span class="text-[10px] text-gray-400">{{ chatUsageSummary.requests }} 次请求</span>
-                                                    </div>
-                                                    <div class="flex items-center gap-1.5">
-                                                        <span class="text-[11px] text-gray-500">缓存命中率</span>
-                                                        <span class="font-mono font-bold text-sm"
-                                                            :class="chatUsageSummary.cacheHitRate === null ? 'text-gray-400' : (chatUsageSummary.cacheHitRate >= 70 ? 'text-emerald-600' : (chatUsageSummary.cacheHitRate >= 30 ? 'text-amber-600' : 'text-gray-600'))">
-                                                            {{ formatCacheHitRate(chatUsageSummary.cacheHitRate) }}
-                                                        </span>
-                                                    </div>
-                                                </div>
-                                                <!-- Cache Hit Rate Bar -->
-                                                <div class="h-1.5 w-full rounded-full bg-gray-200/80 overflow-hidden"
-                                                    :title="chatUsageSummary.cacheHitRate !== null ? `缓存命中 ${formatTokenCount(chatUsageSummary.cacheReadTokens)} / 总输入 ${formatTokenCount(chatUsageSummary.inputTokens + chatUsageSummary.cacheReadTokens)}` : '暂无缓存命中数据'">
-                                                    <div class="h-full rounded-full transition-all duration-300"
-                                                        :class="chatUsageSummary.cacheHitRate >= 70 ? 'bg-emerald-500' : (chatUsageSummary.cacheHitRate >= 30 ? 'bg-amber-500' : 'bg-primary-400')"
-                                                        :style="{ width: (chatUsageSummary.cacheHitRate !== null ? Math.max(0, Math.min(100, chatUsageSummary.cacheHitRate)) : 0) + '%' }"></div>
-                                                </div>
-                                                <!-- 4-cell Token Breakdown -->
-                                                <div class="grid grid-cols-4 gap-1.5 text-center">
-                                                    <div class="rounded-lg bg-white border border-gray-100 px-1.5 py-1.5">
-                                                        <div class="flex items-center justify-center gap-1 text-[10px] text-gray-400">
-                                                            <i class="usage-swatch usage-tone--input"></i>输入
-                                                        </div>
-                                                        <div class="font-mono font-bold text-gray-700 mt-0.5">{{ formatTokenAggregate(chatUsageSummary.inputTokens, chatUsageSummary.inputTokensReports) }}</div>
-                                                    </div>
-                                                    <div class="rounded-lg bg-white border border-gray-100 px-1.5 py-1.5">
-                                                        <div class="flex items-center justify-center gap-1 text-[10px] text-gray-400">
-                                                            <i class="usage-swatch usage-tone--cache"></i>缓存
-                                                        </div>
-                                                        <div class="font-mono font-bold text-emerald-700 mt-0.5">{{ formatTokenAggregate(chatUsageSummary.cacheReadTokens, chatUsageSummary.cacheReadTokensReports) }}</div>
-                                                    </div>
-                                                    <div class="rounded-lg bg-white border border-gray-100 px-1.5 py-1.5">
-                                                        <div class="flex items-center justify-center gap-1 text-[10px] text-gray-400">
-                                                            <i class="usage-swatch usage-tone--output"></i>输出
-                                                        </div>
-                                                        <div class="font-mono font-bold text-gray-700 mt-0.5">{{ formatTokenAggregate(chatUsageSummary.outputTokens, chatUsageSummary.outputTokensReports) }}</div>
-                                                    </div>
-                                                    <div class="rounded-lg bg-white border border-gray-100 px-1.5 py-1.5">
-                                                        <div class="text-[10px] text-gray-400">总计</div>
-                                                        <div class="font-mono font-bold text-primary-700 mt-0.5">{{ formatTokenAggregate(chatUsageSummary.totalTokens, chatUsageSummary.requests) }}</div>
-                                                    </div>
-                                                </div>
-                                                <div v-if="chatUsageSummary.reasoningTokens > 0" class="flex items-center justify-between text-[10px] text-gray-400 pt-0.5">
-                                                    <span>含思考/推理 Token：{{ formatTokenCount(chatUsageSummary.reasoningTokens) }}</span>
-                                                    <span v-if="chatUsageSummary.promptTokens > 0">总输入：{{ formatTokenCount(chatUsageSummary.inputTokens + chatUsageSummary.cacheReadTokens) }}</span>
-                                                </div>
-                                            </div>
-
-                                            <!-- Latest Turn Micro Card -->
-                                            <div v-if="chatUsageSummary.latestRecord"
-                                                class="rounded-xl border border-gray-100 bg-white px-2.5 py-2 space-y-1">
-                                                <div class="flex items-center justify-between gap-2">
-                                                    <span class="font-mono text-[11px] font-semibold text-gray-700 truncate" :title="chatUsageSummary.latestRecord.model">
-                                                        最近一轮：{{ chatUsageSummary.latestRecord.model || '未知模型' }}
-                                                    </span>
-                                                    <span class="text-[10px] font-mono text-gray-400 flex-none">
-                                                        {{ formatShortClockTime(chatUsageSummary.latestRecord.timestamp) }}
-                                                    </span>
-                                                </div>
-                                                <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px] text-gray-500 font-mono">
-                                                    <span>输入 {{ formatTokenCount(getUncachedInputTokens(chatUsageSummary.latestRecord)) }}</span>
-                                                    <span>缓存 {{ formatTokenCount(chatUsageSummary.latestRecord.cacheReadTokens || 0) }}</span>
-                                                    <span>输出 {{ formatTokenCount(chatUsageSummary.latestRecord.outputTokens || 0) }}</span>
-                                                    <span class="font-bold" :class="chatUsageSummary.latestCacheHitRate >= 70 ? 'text-emerald-600' : 'text-gray-600'">
-                                                        命中 {{ formatCacheHitRate(chatUsageSummary.latestCacheHitRate) }}
-                                                    </span>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </template>
                                 </div>
                             </div>
                         </transition>
 
-                        <!-- Collapsible Preset Settings & Quota/Token Bar (sits cleanly at top edge of input island) -->
+                        <!-- Collapsible Preset Settings Bar (sits cleanly at top edge of input island) -->
                         <div v-if="settings.tavernHelper?.showChatPresetCard !== false"
                             class="chat-preset-card-bar flex items-center justify-between gap-1.5 px-2 pt-1 pb-1.5 mb-0.5 border-b border-gray-200/60">
-                            <button type="button" @click.stop="toggleChatPresetDrawer"
-                                :aria-expanded="showChatPresetCardPanel && chatPresetCardTab !== 'usage'"
+                            <button type="button" @click.stop="showChatPresetCardPanel = !showChatPresetCardPanel; showChatModelSelector = false; showChatUsagePanel = false"
+                                :aria-expanded="showChatPresetCardPanel"
                                 class="flex items-center gap-1.5 min-w-0 flex-1 text-left rounded-lg px-1.5 py-0.5 hover:bg-gray-100/80 transition-colors">
                                 <span class="inline-flex items-center justify-center w-4 h-4 rounded bg-amber-100/90 text-amber-700 flex-none">
                                     <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1312,43 +1317,23 @@
                                             d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"></path>
                                     </svg>
                                 </span>
-                                <span class="text-[11px] font-bold text-gray-700 truncate max-w-[7.5rem] sm:max-w-[11rem]" :title="activePresetSetName">
+                                <span class="text-[11px] font-bold text-gray-700 truncate max-w-[10.5rem] sm:max-w-[14rem]" :title="activePresetSetName">
                                     {{ activePresetSetName }}
                                 </span>
                                 <span v-if="activePresetRegexScripts.length"
-                                    class="hidden md:inline-flex px-1.5 py-0.2 rounded-full bg-amber-50 border border-amber-200/70 text-[10px] font-semibold text-amber-700 flex-none">
+                                    class="hidden sm:inline-flex px-1.5 py-0.2 rounded-full bg-amber-50 border border-amber-200/70 text-[10px] font-semibold text-amber-700 flex-none">
                                     正则 {{ enabledActivePresetRegexCount }}/{{ activePresetRegexScripts.length }}
                                 </span>
                                 <span v-if="activePresetTavernScripts.length"
-                                    class="hidden md:inline-flex px-1.5 py-0.2 rounded-full bg-emerald-50 border border-emerald-200/70 text-[10px] font-semibold text-emerald-700 flex-none">
+                                    class="hidden sm:inline-flex px-1.5 py-0.2 rounded-full bg-emerald-50 border border-emerald-200/70 text-[10px] font-semibold text-emerald-700 flex-none">
                                     脚本 {{ activePresetTavernScripts.filter(s => s.enabled !== false).length }}
                                 </span>
                                 <svg class="w-3.5 h-3.5 text-gray-400 flex-none transition-transform duration-200"
-                                    :class="{ 'rotate-180': showChatPresetCardPanel && chatPresetCardTab !== 'usage' }" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    :class="{ 'rotate-180': showChatPresetCardPanel }" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7"></path>
                                 </svg>
                             </button>
-
-                            <div class="flex items-center gap-1 flex-none max-w-[60%] overflow-x-auto no-scrollbar">
-                                <!-- Collapsible Quota & Token Usage Pill -->
-                                <button type="button" @click.stop="toggleChatUsageDrawer"
-                                    :aria-expanded="showChatPresetCardPanel && chatPresetCardTab === 'usage'"
-                                    :class="['chat-usage-pill inline-flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded-full text-[11px] font-semibold border transition-colors active:scale-95',
-                                        showChatPresetCardPanel && chatPresetCardTab === 'usage'
-                                            ? 'bg-teal-600 border-teal-600 text-white'
-                                            : 'bg-teal-50/90 border-teal-200/80 text-teal-800 hover:bg-teal-100/80']"
-                                    title="查看当前聊天所用模型的额度 / Token / 缓存命中率（ACP 额度仅手动刷新）">
-                                    <svg class="w-3 h-3 flex-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 19V9m5 10V5m5 14v-7m5 7V3"></path>
-                                    </svg>
-                                    <span class="font-bold">{{ chatBarUsagePill.shortTag }}</span>
-                                    <span v-if="chatBarUsagePill.quotaText" class="font-mono">{{ chatBarUsagePill.quotaText }}</span>
-                                    <span v-if="chatBarUsagePill.hitRateText" class="font-mono opacity-90">命中 {{ chatBarUsagePill.hitRateText }}</span>
-                                    <span v-else-if="chatBarUsagePill.tokenText" class="font-mono opacity-90">{{ chatBarUsagePill.tokenText }}</span>
-                                    <span v-else>额度/用量</span>
-                                </button>
-
-                                <!-- Quick TavernHelper Script Buttons -->
+                            <div v-if="tavernHelperState.buttons.length" class="flex items-center gap-1 flex-none max-w-[48%] overflow-x-auto no-scrollbar">
                                 <button v-for="btn in tavernHelperState.buttons" :key="'bar-' + btn.scriptKey + '::' + btn.name"
                                     type="button" @click.stop="triggerTavernHelperButton(btn.name)"
                                     class="chat-preset-script-btn whitespace-nowrap px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50/90 border border-amber-200/80 text-amber-800 hover:bg-amber-100 transition-colors active:scale-95"
@@ -1412,9 +1397,19 @@
                                         <use href="#icon-story-branch"></use>
                                     </svg>
                                 </button>
+                                <!-- Quota & Token Usage Button (sits right beside Story Branch, unified island-button style) -->
+                                <button type="button" @click.stop="toggleChatUsagePanel" class="island-button"
+                                    :class="{ 'is-active': showChatUsagePanel }"
+                                    :title="chatUsageButtonTitle" aria-label="额度与用量" aria-controls="chat-usage-panel"
+                                    :aria-expanded="showChatUsagePanel">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                            d="M4 19V9m5 10V5m5 14v-7m5 7V3M3 21h18"></path>
+                                    </svg>
+                                </button>
                             </div>
                             <div class="flex items-center gap-1.5">
-                                <button @click.stop="showChatModelSelector = !showChatModelSelector"
+                                <button @click.stop="showChatModelSelector = !showChatModelSelector; showChatUsagePanel = false; showChatPresetCardPanel = false"
                                     class="island-button" :class="{ 'is-active': showChatModelSelector }"
                                     title="快捷面板" aria-label="快捷面板" aria-controls="chat-quick-panel" :aria-expanded="showChatModelSelector">
                                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"
@@ -5045,7 +5040,8 @@
             </div>
 
             <token-usage-view :show="currentView === 'usage'" :history-length="tokenUsageHistory.length"
-                :filter="tokenUsageFilter" :time-filter="tokenUsageTimeFilter"
+                :filter="tokenUsageFilter" :chat-scope="tokenUsageChatScope" :has-current-chat="Boolean(currentCharacter?.uuid)"
+                :time-filter="tokenUsageTimeFilter"
                 :show-time-filter="showTokenUsageTimeFilter" :time-filter-label="tokenUsageTimeFilterLabel"
                 :time-filter-options="tokenUsageTimeFilterOptions" :stats="tokenUsageStats"
                 :filtered-count="filteredTokenUsageHistory.length" :records="displayedTokenUsageHistory"
@@ -5056,6 +5052,7 @@
                 :format-cache-hit-rate="formatCacheHitRate" :classify-provider="classifyUsageProvider"
                 @menu="toggleNavigation"
                 @clear="clearTokenUsageHistory" @update:filter="tokenUsageFilter = $event"
+                @update:chat-scope="tokenUsageChatScope = $event"
                 @update:time-filter="tokenUsageTimeFilter = $event"
                 @update:show-time-filter="showTokenUsageTimeFilter = $event"
                 @update:page="tokenUsagePage = $event" @update:help-topic="settingsHelpTopic = $event">

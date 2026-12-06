@@ -245,22 +245,35 @@ try {
 // =========================================================================
 // 4. 前端 UI 与接线检查
 // =========================================================================
-console.log('\n[4] 对话框折叠栏当前通道、DeepSeek 总余额与 ACP 手动查询接线检查');
+console.log('\n[4] 底部工具栏（分支旁）独立面板、当前/全部聊天拆分与 ACP 手动查询接线检查');
 
-await checkAsync('index.html 与 app.js 仅展示当前通道、DeepSeek 总余额与 ACP 手动查询', async () => {
+await checkAsync('index.html 与 app.js 正确将额度/用量放在底部分支按钮旁，并支持当前聊天/全部聊天拆分', async () => {
     const indexHtml = await fs.readFile(path.join(ROOT, 'index.html'), 'utf8');
     const appJs = await fs.readFile(path.join(ROOT, 'assets/js/app.js'), 'utf8');
+    const runtimeServicesJs = await fs.readFile(path.join(ROOT, 'assets/js/runtime-services.js'), 'utf8');
     const acpRuntimeJs = await fs.readFile(path.join(ROOT, 'sync-server/acp-runtime.js'), 'utf8');
 
-    assert.ok(indexHtml.includes("chatPresetCardTab === 'usage'"), '折叠抽屉必须包含额度/用量标签页');
-    assert.ok(indexHtml.includes('toggleChatUsageDrawer'), '折叠栏必须包含一键展开额度/用量的快捷胶囊');
+    // 1) 不再混在酒馆助手预设设置卡里，改为独立 .island-button 放在剧情分支按钮旁 + 统一 .chat-quick-panel 浮层
+    assert.ok(!indexHtml.includes("chatPresetCardTab === 'usage'"), '酒馆助手预设设置卡不应再包含额度/用量标签页');
+    assert.ok(indexHtml.includes('id="chat-usage-panel"') && indexHtml.includes('class="chat-quick-panel rounded-2xl'), '独立额度与用量面板必须复用 chat-quick-panel 统一样式');
+    const toolbarIdx = indexHtml.indexOf('class="island-toolbar"');
+    const branchBtnIdx = indexHtml.indexOf('@click="openStoryBranchModal"', toolbarIdx);
+    const usageBtnIdx = indexHtml.indexOf('@click.stop="toggleChatUsagePanel"', toolbarIdx);
+    const betweenButtons = indexHtml.slice(branchBtnIdx, usageBtnIdx);
+    assert.ok(toolbarIdx > 0 && branchBtnIdx > toolbarIdx && usageBtnIdx > branchBtnIdx && (betweenButtons.match(/<button\b/g) || []).length === 1, '额度与用量按钮必须紧邻底部分支按钮（openStoryBranchModal）右侧');
+
+    // 2) 当前聊天 / 全部聊天 Token 拆分统计
+    assert.ok(indexHtml.includes("id: 'current_chat', label: '当前聊天'") && indexHtml.includes("id: 'all_chats', label: '全部聊天'"), '额度面板必须提供当前聊天 / 全部聊天切换');
+    assert.ok(runtimeServicesJs.includes('storyScopeId: String(meta.storyScopeId'), 'recordApiUsage 必须记录 storyScopeId 以区分不同聊天/分支');
+    assert.ok(appJs.includes('tokenUsageChatScope') && indexHtml.includes(':chat-scope="tokenUsageChatScope"'), '完整用量统计页也必须支持当前聊天 / 全部聊天筛选');
+
+    // 3) ACP 手动查额度 & DeepSeek 仅总余额
     assert.ok(indexHtml.includes('refreshAcpQuota()'), 'ACP 面板必须提供手动查询额度按钮');
     assert.ok(indexHtml.includes("refreshApiProviderQuota('deepseek')"), 'DeepSeek 面板必须支持手动查总余额');
     assert.ok(indexHtml.includes('DeepSeek 总余额'), 'DeepSeek 卡片应只展示总余额');
     assert.ok(!indexHtml.includes('充值余额') && !indexHtml.includes('赠送余额'), 'DeepSeek 卡片不应再显示充值/赠送拆分');
-    assert.ok(!indexHtml.includes('OpenAPI 额度'), '折叠面板不应再包含 OpenAPI 余额查询卡片');
-    assert.ok(!indexHtml.includes('分通道统计'), '折叠面板只显示当前通道，不包含多通道切换/对比表');
-    assert.ok(appJs.includes('acpCurrentModelQuotaPercent'), '折叠栏胶囊应匹配当前聊天所用 ACP 模型的额度分组');
+    assert.ok(!indexHtml.includes('OpenAPI 额度'), '面板不应包含 OpenAPI 余额查询卡片');
+    assert.ok(appJs.includes('acpCurrentModelQuotaPercent'), '应按当前聊天 ACP 模型匹配额度分组');
 
     assert.ok(!appJs.includes('refreshAcpStatus({ includeQuota: true'), 'app.js 不应存在自动触发 includeQuota: true 的 refreshAcpStatus 调用');
     assert.ok(!acpRuntimeJs.includes('this.getStatus({ includeQuota: true'), 'acp-runtime.js 登录流程不得自动触发 includeQuota: true');

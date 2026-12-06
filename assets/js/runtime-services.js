@@ -443,6 +443,7 @@
         generateUUID,
         getApiKey,
         getApiUrl,
+        getCurrentStoryScopeId,
         normalizeApiUsage,
         saveStoredValue,
         toast
@@ -450,6 +451,7 @@
         const tokenUsageHistory = ref([]);
         const tokenUsagePage = ref(1);
         const tokenUsageFilter = ref('all');
+        const tokenUsageChatScope = ref('all'); // 'all' | 'current'
         const tokenUsageTimeFilter = ref('all');
         const showTokenUsageTimeFilter = ref(false);
         const tokenUsageTimeFilterOptions = Object.freeze([
@@ -474,7 +476,13 @@
         const filteredTokenUsageHistory = computed(() => {
             const timeRange = tokenUsageTimeRanges[tokenUsageTimeFilter.value];
             const cutoff = timeRange ? Date.now() - timeRange : 0;
+            const activeScopeId = tokenUsageChatScope.value === 'current'
+                ? String(getCurrentStoryScopeId?.() || '')
+                : '';
             return tokenUsageHistory.value.filter(record => {
+                if (tokenUsageChatScope.value === 'current') {
+                    if (!activeScopeId || String(record?.storyScopeId || '') !== activeScopeId) return false;
+                }
                 const matchesType = tokenUsageFilter.value === 'all'
                     || getTokenUsageCategory(record.type) === tokenUsageFilter.value;
                 if (!matchesType || !timeRange) return matchesType;
@@ -642,6 +650,8 @@
                 providerId: String(meta.providerId || ''),
                 providerKind: String(meta.providerKind || ''),
                 providerName: String(meta.providerName || ''),
+                characterId: String(meta.characterId || ''),
+                storyScopeId: String(meta.storyScopeId || ''),
                 isStream: meta.isStream === true,
                 durationMs: Number.isFinite(meta.durationMs) ? Math.max(0, meta.durationMs) : null,
                 outputCharacters: Number.isFinite(meta.outputCharacters) ? Math.max(0, meta.outputCharacters) : null,
@@ -661,7 +671,7 @@
             });
         };
 
-        watch([tokenUsageFilter, tokenUsageTimeFilter], () => { tokenUsagePage.value = 1; });
+        watch([tokenUsageFilter, tokenUsageChatScope, tokenUsageTimeFilter], () => { tokenUsagePage.value = 1; });
         watch(tokenUsagePageCount, count => { tokenUsagePage.value = Math.min(tokenUsagePage.value, count); });
 
         return {
@@ -693,6 +703,7 @@
             saveTokenUsageHistoryNow,
             showTokenUsageTimeFilter,
             summarizeUsageRecords,
+            tokenUsageChatScope,
             tokenUsageFilter,
             tokenUsageHistory,
             tokenUsagePage,

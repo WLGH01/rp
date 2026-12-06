@@ -2394,6 +2394,8 @@
             show: Boolean,
             historyLength: { type: Number, default: 0 },
             filter: { type: String, default: 'all' },
+            chatScope: { type: String, default: 'all' },
+            hasCurrentChat: { type: Boolean, default: false },
             timeFilter: { type: String, default: 'all' },
             showTimeFilter: Boolean,
             timeFilterLabel: { type: String, default: '' },
@@ -2414,7 +2416,7 @@
             classifyProvider: { type: Function, default: () => 'openai' }
         },
         emits: [
-            'menu', 'clear', 'update:filter', 'update:time-filter', 'update:show-time-filter',
+            'menu', 'clear', 'update:filter', 'update:chat-scope', 'update:time-filter', 'update:show-time-filter',
             'update:page', 'update:help-topic'
         ],
         setup(props) {
@@ -2483,6 +2485,13 @@
                             @click="$emit('update:filter', option.value)" class="segmented-switch__option"
                             :class="{ 'is-active': filter === option.value }">{{ option.label }}</button>
                     </div>
+                    <button v-if="hasCurrentChat" type="button"
+                        @click="$emit('update:chat-scope', chatScope === 'current' ? 'all' : 'current')"
+                        class="usage-range-button flex-none"
+                        :class="{ 'text-primary-600 border-primary-300': chatScope === 'current' }"
+                        :title="chatScope === 'current' ? '当前仅显示正在聊天的角色/分支，点击切换全部聊天' : '当前显示全部聊天，点击仅看当前聊天'">
+                        {{ chatScope === 'current' ? '当前聊天' : '全部聊天' }}
+                    </button>
                     <div class="token-usage-time-filter-container relative flex-none">
                         <button type="button" @click="$emit('update:show-time-filter', !showTimeFilter)"
                             class="usage-range-button"

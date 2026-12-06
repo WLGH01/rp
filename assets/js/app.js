@@ -3270,6 +3270,7 @@ let removedProviderConfigCleared = false;
             recordApiUsage,
             showTokenUsageTimeFilter,
             summarizeUsageRecords,
+            tokenUsageChatScope,
             tokenUsageFilter,
             tokenUsageHistory,
             tokenUsagePage,
@@ -3289,6 +3290,7 @@ let removedProviderConfigCleared = false;
             generateUUID,
             getApiKey: () => settings.apiKey,
             getApiUrl: () => settings.apiUrl,
+            getCurrentStoryScopeId: () => buildStoryBranchScopeId(currentCharacter.value?.uuid, activeStoryBranchId.value) || '',
             normalizeApiUsage,
             saveStoredValue: setStoredValue,
             toast: (...args) => showToast(...args)
@@ -3299,6 +3301,8 @@ let removedProviderConfigCleared = false;
         const requestTrackedChatCompletion = (options, type) => {
             const { providerId, ...rest } = options || {};
             const target = resolveProviderRequestTarget(rest.model, providerId);
+            const reqCharacterId = String(currentCharacter.value?.uuid || '');
+            const reqStoryScopeId = String(buildStoryBranchScopeId(reqCharacterId, activeStoryBranchId.value) || '');
             if (target.kind === 'acp') {
                 const isMainChat = type === 'chat' || type === 'tool_continuation';
                 if (!isMainChat && !settings.acpAllowAuxTasks) {
@@ -3336,6 +3340,8 @@ let removedProviderConfigCleared = false;
                         providerId: target.providerId || acpProvider.ACP_PROVIDER_ID,
                         providerKind: 'acp',
                         providerName: getApiProviderLabel(target.providerId || acpProvider.ACP_PROVIDER_ID) || 'Google Antigravity ACP',
+                        characterId: reqCharacterId,
+                        storyScopeId: reqStoryScopeId,
                         ...metrics
                     })
                 });
@@ -3362,6 +3368,8 @@ let removedProviderConfigCleared = false;
                 providerId: target.providerId || '',
                 providerKind: resolvedProviderKind,
                 providerName: getApiProviderLabel(target.providerId) || '',
+                characterId: reqCharacterId,
+                storyScopeId: reqStoryScopeId,
                 ...metrics
             }) });
         };
@@ -11291,6 +11299,8 @@ let removedProviderConfigCleared = false;
                 providerId: target.providerId || '',
                 providerKind: classifyUsageProvider({ providerId: target.providerId, apiUrl }),
                 providerName: getApiProviderLabel(target.providerId) || '',
+                characterId: String(currentCharacter.value?.uuid || ''),
+                storyScopeId: String(getCurrentStoryBranchScopeId() || ''),
                 isStream: false,
                 durationMs: Date.now() - requestStartedAt,
                 outputCharacters: 0
@@ -14798,11 +14808,13 @@ let removedProviderConfigCleared = false;
 
         // 聊天框处折叠的预设设置卡（默认折叠）
         const showChatPresetCardPanel = ref(false);
-        const chatPresetCardTab = ref('regex'); // 'regex' | 'scripts' | 'prompts' | 'params' | 'usage'
+        const chatPresetCardTab = ref('regex'); // 'regex' | 'scripts' | 'prompts' | 'params'
         const chatPresetRegexSearch = ref('');
         const chatPresetPromptSearch = ref('');
 
-        // 对话框折叠栏：仅展示当前聊天所用通道的额度 / Token / 缓存命中率（ACP 仅手动刷新，DeepSeek 仅展示总余额）
+        // 底部工具栏（剧情分支旁）：当前聊天通道的额度 / Token / 缓存命中率浮层（ACP 仅手动刷新，DeepSeek 仅展示总余额）
+        const showChatUsagePanel = ref(false);
+        const chatUsageScope = ref('current_chat'); // 'current_chat' | 'all_chats'
         const chatUsageTimeRange = ref('24h'); // '24h' | '7d' | 'all'
         const apiQuotaSnapshots = reactive({});
 
@@ -14982,20 +14994,18 @@ let removedProviderConfigCleared = false;
             });
         });
 
-        // 严格只统计当前聊天正在使用的通道/提供商的记录
+        const currentChatUsageScopeId = computed(() => (
+            String(buildStoryBranchScopeId(currentCharacter.value?.uuid, activeStoryBranchId.value) || '')
+        ));
+
+        // Token 统计按「当前聊天 / 全部聊天」拆分（并叠加时间范围筛选）
         const chatUsageScopedRecords = computed(() => {
-            const info = activeChatProviderInfo.value;
-            return chatUsageTimeScopedHistory.value.filter(record => {
-                const cat = classifyUsageProvider(record);
-                if (cat !== info.category) return false;
-                if (info.category === 'openai' && info.providerId) {
-                    if (record.providerId) return record.providerId === info.providerId;
-                    if (info.url && record.apiUrl) {
-                        return record.apiUrl.replace(/\/+$/, '') === info.url.replace(/\/+$/, '');
-                    }
-                }
-                return true;
-            });
+            if (chatUsageScope.value === 'current_chat') {
+                const scopeId = currentChatUsageScopeId.value;
+                if (!scopeId) return [];
+                return chatUsageTimeScopedHistory.value.filter(record => String(record?.storyScopeId || '') === scopeId);
+            }
+            return chatUsageTimeScopedHistory.value;
         });
 
         const chatUsageSummary = computed(() => {
@@ -15003,17 +15013,20 @@ let removedProviderConfigCleared = false;
             const stats = summarizeUsageRecords(records);
             const latestRecord = records.find(r => r.type === 'chat' || r.type === 'tool_continuation') || records[0] || null;
             const latestCacheHitRate = latestRecord ? getRecordCacheHitRate(latestRecord) : null;
+            const deepseekRecords = records.filter(r => classifyUsageProvider(r) === 'deepseek');
+            const dsStats = summarizeUsageRecords(deepseekRecords);
             // DeepSeek V3/R1 官方公开阶梯参考估算（人民币：缓存命中 0.2 元/M、未命中 2 元/M、输出 3 元/M，仅作参考）
             const deepseekEstimatedCny = (
-                (stats.inputTokens / 1e6) * 2
-                + (stats.cacheReadTokens / 1e6) * 0.2
-                + (stats.outputTokens / 1e6) * 3
+                (dsStats.inputTokens / 1e6) * 2
+                + (dsStats.cacheReadTokens / 1e6) * 0.2
+                + (dsStats.outputTokens / 1e6) * 3
             );
-            const deepseekSavedCny = (stats.cacheReadTokens / 1e6) * (2 - 0.2);
+            const deepseekSavedCny = (dsStats.cacheReadTokens / 1e6) * (2 - 0.2);
             return {
                 ...stats,
                 latestRecord,
                 latestCacheHitRate,
+                deepseekTokens: dsStats.totalTokens,
                 deepseekEstimatedCny,
                 deepseekSavedCny
             };
@@ -15086,26 +15099,19 @@ let removedProviderConfigCleared = false;
             };
         });
 
-        const toggleChatUsageDrawer = () => {
-            showChatModelSelector.value = false;
-            if (showChatPresetCardPanel.value && chatPresetCardTab.value === 'usage') {
-                showChatPresetCardPanel.value = false;
-                return;
-            }
-            chatPresetCardTab.value = 'usage';
-            showChatPresetCardPanel.value = true;
-        };
+        const chatUsageButtonTitle = computed(() => {
+            const p = chatBarUsagePill.value;
+            const parts = ['额度与用量', p.shortTag];
+            if (p.quotaText) parts.push(p.quotaText);
+            if (p.hitRateText) parts.push(`缓存命中 ${p.hitRateText}`);
+            else if (p.tokenText) parts.push(p.tokenText);
+            return parts.join(' · ');
+        });
 
-        const toggleChatPresetDrawer = () => {
+        const toggleChatUsagePanel = () => {
             showChatModelSelector.value = false;
-            if (showChatPresetCardPanel.value && chatPresetCardTab.value !== 'usage') {
-                showChatPresetCardPanel.value = false;
-                return;
-            }
-            if (chatPresetCardTab.value === 'usage') {
-                chatPresetCardTab.value = 'regex';
-            }
-            showChatPresetCardPanel.value = true;
+            showChatPresetCardPanel.value = false;
+            showChatUsagePanel.value = !showChatUsagePanel.value;
         };
 
         let tavernHelperRuntime = null;
@@ -16248,7 +16254,7 @@ let removedProviderConfigCleared = false;
             createStoryBranch, deleteSelectedStoryBranch,
             selectStoryBranchNode, switchStoryBranch, handleStoryRouteNodeClick,
             startStoryRouteDrag, moveStoryRouteDrag, endStoryRouteDrag,
-            tokenUsageHistory, tokenUsagePage, tokenUsagePageCount, tokenUsageFilter, tokenUsageTimeFilter,
+            tokenUsageHistory, tokenUsagePage, tokenUsagePageCount, tokenUsageFilter, tokenUsageChatScope, tokenUsageTimeFilter,
             showTokenUsageTimeFilter, tokenUsageTimeFilterOptions, tokenUsageTimeFilterLabel,
             filteredTokenUsageHistory, tokenUsageStats, displayedTokenUsageHistory,
             latestMainTokenUsage, formatLatestTokenCount,
@@ -16382,9 +16388,9 @@ let removedProviderConfigCleared = false;
             saveEditingTavernHelperScript, deleteTavernHelperScript, importTavernHelperScripts, exportTavernHelperScripts,
             loadTavernHelperVarJson, saveTavernHelperVarJson, clearTavernHelperLogs,
             showChatPresetCardPanel, chatPresetCardTab, chatPresetRegexSearch, chatPresetPromptSearch,
-            chatUsageTimeRange, apiQuotaSnapshots, activeChatProviderInfo,
-            chatUsageSummary, acpCurrentModelQuotaPercent, chatBarUsagePill,
-            refreshApiProviderQuota, toggleChatUsageDrawer, toggleChatPresetDrawer,
+            showChatUsagePanel, chatUsageScope, chatUsageTimeRange, apiQuotaSnapshots, activeChatProviderInfo,
+            chatUsageSummary, acpCurrentModelQuotaPercent, chatBarUsagePill, chatUsageButtonTitle,
+            refreshApiProviderQuota, toggleChatUsagePanel,
             formatQuotaCurrency, formatShortClockTime, formatAcpQuotaResetTime,
             activePresetRegexScripts, filteredChatPresetRegexScripts, enabledActivePresetRegexCount,
             filteredChatPresetPrompts, toggleActivePresetRegex,
