@@ -513,50 +513,49 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     // 这里只写 tag 本身，解释性文字放 `- ` 开头的行（校验脚本只解析【】行）。
     const IMAGE_TAG_LEXICON_SECTIONS = [
         ['人数 · 主体', [
-            '1girl', '1boy', '1other', '2girls', '2boys', '2others', 'multiple girls', 'multiple boys',
-            'multiple others', 'solo', 'crowd', 'everyone', 'male focus', 'no humans', 'other'
+            '1girl', '1boy', '1other', '2girls', '2boys', 'multiple girls', 'multiple boys',
+            'solo', 'crowd', 'male focus', 'faceless male', 'no humans', 'hetero', 'yuri',
+            'size difference', 'height difference', 'mature female'
         ]],
         ['镜头 · 取景', [
             'close-up', 'upper body', 'lower body', 'full body', 'cowboy shot', 'portrait',
-            'wide shot', 'very wide shot', 'under shot', 'pantsu shot', 'from above', 'from below',
-            'from behind', 'from side', 'facing viewer', 'straight-on', 'profile', 'dutch angle',
-            'pov', 'pov hands', 'pov doorway', 'feet out of frame', 'head out of frame', 'cropped', 'out of frame',
+            'wide shot', 'under shot', 'pantsu shot', 'from above', 'from below',
+            'from behind', 'from side', 'facing viewer', 'facing away', 'straight-on', 'profile',
+            'dutch angle', 'upside-down', 'pov', 'pov hands', 'pov crotch', 'pov doorway',
+            'feet out of frame', 'head out of frame', 'cropped', 'out of frame', 'multiple views',
             'solo focus', 'ass focus', 'breast focus', 'hip focus', 'foot focus', 'thigh focus', 'back focus',
             'depth of field', 'blurry background', 'bokeh', 'motion blur',
-            'motion lines', 'emphasis lines', 'silhouette', 'reflection', 'foreshortening',
-            'dynamic pose', 'vanishing point', 'horizon', 'fisheye'
+            'motion lines', 'speed lines', 'emphasis lines', 'silhouette', 'reflection',
+            'foreshortening', 'dynamic pose', 'fisheye'
         ]],
         ['视线 · 朝向', [
             'looking at viewer', 'looking back', 'looking to the side', 'averting eyes',
-            'looking down', 'looking up', 'looking ahead', 'looking afar', 'looking at object',
-            'looking outside', 'looking over eyewear', 'eye contact'
+            'looking down', 'looking up', 'looking at another', 'looking at penis',
+            'looking over eyewear', 'eye contact'
         ]],
-        ['表情', [
-            'smile', 'grin', 'light smile', 'smirk', 'open mouth', 'closed mouth', 'parted lips',
-            'tongue out', 'tongue', 'saliva', 'saliva trail', 'biting own lip', 'licking lips',
-            'blush', 'nose blush', 'full-face blush', 'ear blush', 'shy', 'nervous',
-            'half-closed eyes', 'closed eyes', 'one eye closed', 'rolling eyes',
-            'wide-eyed', 'surprised', 'angry', 'frown', 'pout', 'annoyed', 'serious',
-            'expressionless', 'sad', 'crying', 'tears', 'streaming tears', 'tearing up',
+        ['表情 · 体感', [
+            'smile', 'grin', 'smirk', 'evil smile', 'open mouth', 'closed mouth', 'parted lips',
+            'wavy mouth', 'tongue out', 'tongue', 'saliva', 'saliva trail', 'biting own lip',
+            'licking lips', 'blush', 'nose blush', 'full-face blush', 'body blush', 'ear blush',
+            'shy', 'scared', 'half-closed eyes', 'closed eyes', 'one eye closed', 'rolling eyes',
+            'wide-eyed', 'surprised', 'angry', 'frown', 'pout', 'serious', 'expressionless',
+            'shaded face', 'sad', 'crying', 'tears', 'streaming tears', 'tearing up',
             'crying with eyes open', 'embarrassed', 'flustered', 'aroused', 'seductive smile',
-            'smug', 'bored', 'sleepy', 'yawning', 'wince', 'clenched teeth',
-            'screaming', 'shouting', 'moaning', 'heavy breathing', 'drooling', 'sweat', 'sweatdrop',
-            'trembling', 'heart-shaped pupils', 'dilated pupils', 'mismatched pupils', 'glowing eyes',
-            'empty eyes', 'sparkle', 'lipstick'
+            'naughty face', 'smug', 'sleepy', 'wince', 'clenched teeth', 'moaning',
+            'heavy breathing', 'drooling', 'sweat', 'very sweaty', 'wet', 'trembling', 'twitching',
+            'heart-shaped pupils', 'dilated pupils', 'empty eyes', 'heart', 'spoken heart'
         ]],
         ['姿势 · 动作', [
             'standing', 'sitting', 'kneeling', 'squatting', 'lying', 'on back', 'on stomach',
-            'on side', 'all fours', 'top-down bottom-up', 'wariza', 'seiza', 'indian style',
-            'crossed legs', 'spread legs', 'legs apart', 'legs up', 'leg up', 'leg lift',
-            'walking', 'running', 'jumping', 'crawling', 'leaning forward', 'leaning back',
-            'against wall', 'against glass', 'pinned',
-            'bent over', 'stretching', 'arched back', 'head back', 'arms up', 'arms behind back',
-            'arms behind head', 'arm up', 'hand up', 'hands up', 'hands on own hips', 'hand on own chest',
-            'hands on floor', 'hand over own mouth', 'covering face', 'covering breasts',
-            'covering crotch', 'holding own leg', 'hugging own legs', 'crossed arms',
-            'clenched hand', 'holding', 'knees up', 'on floor', 'sitting on lap',
-            'under covers', 'straddling', 'presenting', 'sleeping', 'eating',
-            'drinking', 'cooking', 'bathing', 'showering', 'reading', 'writing', 'dancing', 'fighting'
+            'on side', 'all fours', 'top-down bottom-up', 'wariza', 'seiza', 'm legs', 'folded',
+            'crossed legs', 'legs together', 'spread legs', 'legs apart', 'legs up', 'leg up',
+            'leg lift', 'knee up', 'arm support', 'leaning forward', 'leaning back',
+            'against wall', 'against glass', 'pinned', 'bent over', 'stretching', 'arched back',
+            'head back', 'head tilt', 'arms up', 'arms behind back', 'arms behind head',
+            'hands on own hips', 'hand on own chest', 'hands on floor', 'hand over own mouth',
+            'covering face', 'covering breasts', 'covering crotch', 'holding own leg',
+            'hugging own legs', 'crossed arms', 'knees up', 'on floor', 'sitting on lap',
+            'sitting on person', 'under covers', 'straddling', 'presenting', 'bathing', 'showering'
         ]],
         ['互动 · 双人以上', [
             'hug', 'hug from behind', 'cuddling', 'holding hands', 'interlocked fingers',
@@ -564,125 +563,108 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             "hands on another's hips", 'arm around waist', "grabbing another's hair",
             "grabbing another's chin", "grabbing another's hand", "grabbing another's arm",
             "grabbing another's ass", "grabbing another's breast", 'grabbing from behind',
-            'breast press', 'thigh grab', 'kabedon', 'headpat',
-            'kiss', 'french kiss', 'kissing cheek', 'kissing neck', 'kissing hand', 'kissing forehead',
-            'forehead', 'face-to-face', 'carrying', 'princess carry',
-            'piggyback', 'lap pillow', 'on lap', 'looking at another', 'reaching towards viewer',
-            'outstretched hand', 'beckoning', 'waving', 'salute', 'peace sign', 'thumbs up',
-            'pointing', 'pointing at viewer', 'patting', 'groping', 'pulling',
-            'pushing', 'tackle', 'wrestling', 'licking', 'biting'
+            'breast press', 'thigh grab', 'kabedon', 'headpat', 'kiss', 'french kiss',
+            'kissing cheek', 'kissing neck', 'face-to-face', 'carrying', 'princess carry',
+            'lap pillow', 'on lap', 'reaching towards viewer', 'outstretched hand',
+            'peace sign', 'groping', 'pulling', 'pushing', 'licking', 'biting'
         ]],
-        ['服装', [
-            'school uniform', 'serafuku', 'sailor collar', 'pleated skirt', 'skirt', 'miniskirt',
-            'pencil skirt', 'dress', 'sundress', 'wedding dress', 'blouse', 'shirt',
-            'white shirt', 'dress shirt', 'oversized shirt', 't-shirt', 'crop top', 'tank top',
-            'camisole', 'sweater', 'turtleneck', 'off-shoulder sweater', 'hoodie', 'jacket',
-            'blazer', 'suit', 'coat', 'cardigan', 'kimono', 'yukata', 'china dress', 'maid', 'nurse',
-            'playboy bunny', 'apron', 'necktie', 'ribbon', 'bowtie', 'scarf', 'swimsuit', 'bikini',
-            'micro bikini', 'slingshot swimsuit', 'one-piece swimsuit', 'school swimsuit',
-            'competition swimsuit', 'bodysuit', 'leotard', 'gym uniform', 'track suit', 'pajamas',
-            'nightgown', 'babydoll', 'chemise', 'corset', 'bustier', 'towel', 'bathrobe', 'armor',
-            'cloak', 'cape', 'gloves', 'fingerless gloves', 'elbow gloves', 'thighhighs',
-            'black thighhighs', 'white thighhighs', 'kneehighs', 'pantyhose', 'black pantyhose',
-            'fishnets', 'fishnet pantyhose', 'torn pantyhose', 'torn thighhighs', 'socks',
-            'ankle socks', 'loose socks', 'boots', 'high heels', 'stiletto heels', 'mary janes',
-            'loafers', 'sneakers', 'sandals', 'slippers', 'barefoot', 'hat', 'baseball cap',
-            'glasses', 'sunglasses', 'earrings', 'necklace', 'choker', 'hair ribbon', 'hair bow',
-            'jewelry', 'thigh strap', 'garter belt', 'garter straps', 'underwear', 'panties',
-            'thong', 'g-string', 'crotchless panties', 'side-tie panties', 'lace-trimmed panties',
-            'bra', 'lace-trimmed bra', 'strapless bra', 'sports bra', 'lingerie', 'shorts',
-            'denim shorts', 'jeans', 'pants', 'leggings', 'belt'
+        ['服装 · 配饰', [
+            'school uniform', 'serafuku', 'pleated skirt', 'skirt', 'miniskirt', 'pencil skirt',
+            'dress', 'blouse', 'shirt', 'oversized shirt', 'crop top', 'camisole', 'sweater',
+            'off-shoulder sweater', 'hoodie', 'jacket', 'suit', 'coat', 'cardigan', 'kimono',
+            'yukata', 'china dress', 'maid', 'maid headdress', 'nurse', 'playboy bunny', 'apron',
+            'necktie', 'ribbon', 'scarf', 'swimsuit', 'bikini', 'micro bikini', 'slingshot swimsuit',
+            'one-piece swimsuit', 'school swimsuit', 'competition swimsuit', 'bodysuit', 'leotard',
+            'gym uniform', 'pajamas', 'nightgown', 'babydoll', 'corset', 'towel', 'bathrobe',
+            'armor', 'cloak', 'long sleeves', 'short sleeves', 'detached sleeves', 'frills',
+            'gloves', 'elbow gloves', 'thighhighs', 'kneehighs', 'pantyhose', 'fishnets',
+            'fishnet pantyhose', 'torn pantyhose', 'torn thighhighs', 'socks', 'loose socks',
+            'boots', 'high heels', 'stiletto heels', 'no shoes', 'barefoot', 'glasses', 'choker',
+            'thigh strap', 'garter belt', 'garter straps', 'underwear', 'panties', 'thong',
+            'g-string', 'crotchless panties', 'side-tie panties', 'lace-trimmed panties',
+            'bra', 'lace-trimmed bra', 'strapless bra', 'lingerie', 'shorts', 'jeans', 'leggings'
         ]],
         ['衣物状态 · 差分', [
             'bare shoulders', 'off shoulder', 'single off shoulder', 'sleeveless', 'strapless',
-            'strap slip', 'cleavage', 'underboob', 'sideboob', 'clothes lift', 'skirt lift',
-            'shirt lift', 'dress lift', 'bra lift', 'bra pull', 'panty pull', 'panty lift',
-            'clothes pull', 'shirt pull', 'dress pull', 'clothing aside', 'panties aside',
-            'panties around one leg', 'panties around ankles', 'panties under pantyhose',
-            'skirt around one leg', 'undressing',
-            'partially undressed', 'unbuttoned', 'partially unbuttoned', 'open clothes', 'open shirt',
-            'open jacket', 'open cardigan', 'open robe', 'sleeves rolled up', 'loose clothes',
-            'tight clothes', 'taut shirt', 'taut clothes', 'torn clothes', 'wet clothes', 'wet shirt',
-            'wet panties', 'see-through clothes', 'no bra', 'no panties', 'topless', 'bottomless',
-            'nude', 'completely nude', 'naked shirt', 'naked apron', 'naked towel', 'naked ribbon',
-            'naked coat', 'naked sweater', 'covered nipples', 'wardrobe malfunction', 'nipple slip',
-            'areola slip', 'upskirt', 'cameltoe', 'disheveled'
+            'strap slip', 'cleavage', 'underboob', 'sideboob', 'breasts out', 'clothes lift',
+            'skirt lift', 'shirt lift', 'dress lift', 'bra lift', 'bra pull', 'panty pull',
+            'panty lift', 'clothes pull', 'shirt pull', 'dress pull', 'clothing aside',
+            'panties aside', 'panties around one leg', 'panties around ankles',
+            'panties under pantyhose', 'skirt around one leg', 'undressing', 'partially undressed',
+            'unbuttoned', 'partially unbuttoned', 'open clothes', 'open shirt', 'open jacket',
+            'sleeves rolled up', 'revealing clothes', 'tight clothes', 'taut shirt', 'shiny clothes',
+            'torn clothes', 'wet clothes', 'wet shirt', 'wet panties', 'see-through clothes',
+            'no bra', 'no panties', 'topless', 'bottomless', 'nude', 'completely nude',
+            'clothed female nude male', 'naked shirt', 'naked apron', 'naked towel', 'naked ribbon',
+            'naked sweater', 'covered nipples', 'convenient censoring', 'wardrobe malfunction',
+            'nipple slip', 'areola slip', 'upskirt', 'cameltoe', 'pelvic curtain', 'disheveled'
         ]],
-        ['身体 · 种族特征', [
-            'breasts', 'large breasts', 'huge breasts', 'gigantic breasts', 'medium breasts',
-            'small breasts', 'flat chest', 'perky breasts', 'nipples', 'puffy nipples',
-            'inverted nipples', 'navel', 'collarbone', 'bare back', 'bare arms',
-            'midriff', 'stomach', 'hip bones', 'wide hips', 'narrow waist', 'ass', 'huge ass',
-            'thick thighs', 'thighs', 'thigh gap', 'long legs', 'bare legs', 'abs', 'muscular',
-            'muscular male', 'curvy', 'plump', 'shiny skin', 'oiled', 'steaming body',
-            'tanlines', 'bikini tan', 'bite mark', 'hickey', 'bruise', 'bandaid',
-            'tattoo', 'pubic tattoo', 'piercing', 'navel piercing', 'freckles',
-            'mole under eye', 'tan', 'dark-skinned female', 'pale skin', 'pointy ears', 'animal ears',
-            'cat ears', 'fox ears', 'wolf ears', 'rabbit ears', 'dog ears', 'horns', 'wings', 'halo',
-            'tail', 'cat tail', 'fox tail', 'demon tail', 'fangs', 'elf', 'demon girl', 'angel'
+        ['身体 · 肤质 · 种族', [
+            'breasts', 'large breasts', 'huge breasts', 'medium breasts', 'small breasts',
+            'flat chest', 'perky breasts', 'sagging breasts', 'hanging breasts', 'bouncing breasts',
+            'breasts apart', 'nipples', 'puffy nipples', 'inverted nipples', 'armpits', 'navel',
+            'collarbone', 'bare back', 'bare arms', 'midriff', 'stomach', 'hip bones', 'wide hips',
+            'narrow waist', 'ass', 'huge ass', 'groin', 'cleft of venus', 'thick thighs', 'thighs',
+            'thigh gap', 'skindentation', 'long legs', 'bare legs', 'feet', 'soles', 'toes',
+            'abs', 'muscular', 'curvy', 'plump', 'shiny skin', 'oiled', 'steaming body',
+            'dark skin', 'dark-skinned female', 'dark-skinned male', 'pale skin', 'tanlines',
+            'bite mark', 'hickey', 'bruise', 'tattoo', 'pubic tattoo', 'body writing',
+            'navel piercing', 'freckles', 'mole under eye', 'pointy ears', 'cat ears', 'fox ears',
+            'wolf ears', 'rabbit ears', 'horns', 'wings', 'halo', 'tail', 'demon tail', 'fangs',
+            'elf', 'demon girl', 'angel'
         ]],
         ['头发', [
             'long hair', 'very long hair', 'medium hair', 'short hair', 'twintails', 'ponytail',
             'side ponytail', 'twin braids', 'braid', 'hair bun', 'double bun', 'wavy hair',
             'curly hair', 'straight hair', 'messy hair', 'wet hair', 'ahoge', 'sidelocks',
             'hair between eyes', 'hair over one eye', 'hair over shoulder', 'blunt bangs',
-            'hair ornament', 'hair flower', 'multicolored hair', 'streaked hair', 'gradient hair',
-            'two-tone hair', 'drill hair'
+            'hair ornament', 'multicolored hair', 'gradient hair', 'drill hair'
         ]],
-        ['场景 · 地点', [
-            'indoors', 'outdoors', 'bedroom', 'bed', 'on bed', 'bed sheet',
-            'bathroom', 'bathtub', 'onsen', 'sauna', 'locker room',
-            'kitchen', 'classroom', 'school', 'office', 'library', 'cafe', 'restaurant',
-            'hotel room', 'love hotel', 'living room', 'hallway', 'stairs', 'rooftop', 'balcony',
-            'window', 'curtains', 'mirror', 'door', 'floor', 'couch', 'forest', 'tree',
-            'grass', 'flower field', 'garden', 'park', 'beach', 'ocean', 'pool', 'river', 'lake',
-            'mountain', 'sky', 'cloud', 'cloudy sky', 'blue sky', 'city', 'cityscape', 'street',
-            'road', 'alley', 'bridge', 'train', 'train station', 'car', 'ruins', 'castle', 'church',
-            'shrine', 'tatami', 'futon', 'table', 'chair', 'desk', 'bookshelf', 'computer', 'phone',
-            'lamp', 'candle', 'fireplace', 'pillow', 'blanket'
+        ['场景 · 光影', [
+            'indoors', 'outdoors', 'bedroom', 'bed', 'on bed', 'bed sheet', 'pillow', 'blanket',
+            'bathroom', 'bathtub', 'onsen', 'kitchen', 'classroom', 'office', 'cafe', 'hotel room',
+            'love hotel', 'living room', 'hallway', 'stairs', 'rooftop', 'balcony', 'window',
+            'curtains', 'mirror', 'floor', 'wooden floor', 'couch', 'tatami', 'futon', 'forest',
+            'garden', 'beach', 'ocean', 'pool', 'cityscape', 'street', 'alley', 'train', 'car',
+            'shrine', 'castle', 'dark background', 'day', 'night', 'sunset', 'twilight',
+            'starry sky', 'full moon', 'rain', 'snow', 'fog', 'cherry blossoms', 'sunlight',
+            'moonlight', 'backlighting', 'lens flare', 'light rays', 'dappled sunlight',
+            'neon lights', 'candlelight', 'dim lighting', 'shadow', 'steam', 'water drop', 'dark'
         ]],
-        ['时间 · 天气 · 光线', [
-            'day', 'night', 'morning', 'evening', 'sunset', 'sunrise', 'dusk', 'dawn', 'twilight',
-            'starry sky', 'full moon', 'moon', 'rain', 'snow', 'snowing', 'fog', 'wind',
-            'cherry blossoms', 'autumn leaves', 'golden hour', 'sunlight', 'moonlight', 'backlighting',
-            'lens flare', 'light rays', 'sunbeam',
-            'dappled sunlight', 'neon lights', 'city lights', 'candlelight', 'dim lighting', 'shadow',
-            'light particles', 'dust', 'smoke', 'steam', 'water drop', 'wet floor', 'dark', 'glowing'
-        ]],
-        ['画风 · 质感', [
-            'monochrome', 'greyscale', 'sepia', 'colorful', 'pastel colors', 'realistic',
-            'anime coloring', 'watercolor (medium)', 'oil painting (medium)', 'sketch', 'lineart',
-            'flat color', 'pixel art', 'chibi', 'official art', 'concept art'
-        ]],
-        ['画面文字', [
-            'text', 'english text', 'japanese text', 'chinese text', 'speech bubble',
-            'thought bubble', 'sign', 'signpost', 'book', 'letter', 'newspaper', 'poster (object)',
-            'banner', 'text focus', 'sound effects'
+        ['画风 · 文字', [
+            'monochrome', 'greyscale', 'colorful', 'pastel colors', 'realistic', 'anime coloring',
+            'watercolor (medium)', 'sketch', 'official art', 'text', 'english text', 'japanese text',
+            'speech bubble', 'sound effects'
         ]],
         ['NSFW · 状态与体位', [
-            'rating:explicit', 'nsfw', 'pubic hair', 'anus', 'clitoris', 'urethra', 'pussy',
-            'penis', 'erection', 'testicles', 'spread pussy', 'pussy juice', 'cum', 'cumdrip',
-            'cum string', 'cum on body', 'cum on breasts', 'cum in pussy', 'cum on ass',
-            'cum in mouth', 'cum on stomach', 'cum on clothes', 'cum pool', 'bukkake',
-            'facial', 'fellatio', 'cunnilingus', 'paizuri', 'handjob', 'footjob', 'thigh sex',
-            'masturbation', 'mutual masturbation', 'fingering', 'anal', 'anal fingering', 'vaginal',
-            'imminent penetration', 'deep penetration', 'guided penetration', 'cross-section',
-            'x-ray', 'stomach bulge', 'sex', 'clothed sex', 'sex from behind', 'doggystyle',
-            'missionary', 'cowgirl position', 'reverse cowgirl position', 'girl on top',
-            'standing sex', 'suspended congress', 'mating press', 'full nelson', 'amazon position',
-            'upright straddle', 'spooning', 'leg lock', '69', 'sitting on face', 'grinding',
-            'tribadism', 'implied sex', 'group sex', 'threesome', 'ffm threesome', 'mmf threesome',
-            'double penetration', 'breast sucking', 'nipple tweak', 'lactation', 'breast milk',
-            'orgasm', 'female orgasm', 'female ejaculation', 'after sex', 'afterglow', 'ahegao', 'torogao'
+            'rating:explicit', 'nsfw', 'uncensored', 'pubic hair', 'anus', 'clitoris', 'urethra',
+            'pussy', 'penis', 'erection', 'large penis', 'huge penis', 'veiny penis', 'testicles',
+            'spread pussy', 'pussy juice', 'pussy juice trail', 'precum', 'ejaculation', 'cum',
+            'cumdrip', 'cum string', 'cum overflow', 'cum on body', 'cum on breasts', 'cum in pussy',
+            'cum on ass', 'cum in mouth', 'cum on stomach', 'cum on hair', 'cum on clothes',
+            'cum pool', 'bukkake', 'facial', 'oral', 'fellatio', 'deepthroat', 'penis on face',
+            'cunnilingus', 'paizuri', 'handjob', 'footjob', 'thigh sex', 'masturbation',
+            'mutual masturbation', 'fingering', 'anal', 'anal fingering', 'vaginal',
+            'imminent penetration', 'deep penetration', 'guided penetration',
+            'vaginal object insertion', 'cross-section', 'x-ray', 'stomach bulge', 'sex',
+            'clothed sex', 'sex from behind', 'doggystyle', 'missionary', 'cowgirl position',
+            'reverse cowgirl position', 'girl on top', 'standing sex', 'suspended congress',
+            'mating press', 'full nelson', 'amazon position', 'upright straddle', 'spooning',
+            'leg lock', '69', 'sitting on face', 'grinding', 'tribadism', 'implied sex',
+            'public indecency', 'group sex', 'threesome', 'ffm threesome', 'mmf threesome',
+            'double penetration', 'breast sucking', 'nipple tweak', 'lactation', 'orgasm',
+            'female orgasm', 'female ejaculation', 'after sex', 'after vaginal', 'afterglow',
+            'ahegao', 'torogao', 'fucked silly'
         ]],
         ['NSFW · 束缚与道具', [
-            'bdsm', 'bondage', 'shibari', 'restrained', 'restraints', 'bound wrists',
+            'bdsm', 'bondage', 'shibari', 'bound', 'restrained', 'restraints', 'bound wrists',
             'bound arms', 'bound legs', 'hogtie', 'suspension', 'handcuffs', 'chain', 'rope',
-            'collar', 'metal collar', 'leash', 'blindfold', 'gag', 'ball gag', 'bit gag',
-            'tape gag', 'ring gag', 'nipple clamps', 'nipple piercing', 'sex toy', 'vibrator',
-            'egg vibrator', 'vibrator in thighhighs', 'dildo', 'butt plug',
-            'condom', 'used condom', 'condom wrapper', 'condom in mouth', 'anal beads',
-            'riding crop', 'whip', 'spanking', 'tentacles'
+            'red rope', 'crotch rope', 'collar', 'metal collar', 'leash', 'blindfold', 'gag',
+            'gagged', 'ball gag', 'bit gag', 'tape gag', 'ring gag', 'nipple clamps',
+            'nipple piercing', 'nipple rings', 'sex toy', 'vibrator', 'egg vibrator',
+            'vibrator in thighhighs', 'dildo', 'butt plug', 'condom', 'used condom',
+            'condom wrapper', 'condom in mouth', 'anal beads', 'riding crop', 'whip', 'spanking',
+            'tentacles'
         ]]
     ];
 
