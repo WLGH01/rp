@@ -23,6 +23,19 @@ const DEFAULT_PUBLIC_PREFIX = '/api/v1/square-proxy';
 const UPSTREAM_ORIGIN = 'https://rphforum.zeabur.app';
 const MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024;
 const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+// Nginx default.conf 中的正则静态资源规则（\.(?:js|css)$ 与图片/字体后缀）会抢先拦截未带 ^~ 的 /api/ 前缀；
+// 将带静态后缀的路径编码到 /_asset?p=... 可确保即使旧版或自定义 nginx 配置也能稳定透传到 Node 服务端。
+const STATIC_EXT_RE = /\.(?:js|css|jpg|jpeg|png|gif|svg|ico|webp|woff2?|ttf)(?:$|[?#])/i;
+
+const toProxiedPath = (rawPath, publicPrefix) => {
+    const str = String(rawPath || '');
+    if (!str.startsWith('/') || str.startsWith('//')) return str;
+    if (str === publicPrefix || str.startsWith(`${publicPrefix}/`)) return str;
+    if (STATIC_EXT_RE.test(str)) {
+        return `${publicPrefix}/_asset?p=${encodeURIComponent(str)}`;
+    }
+    return `${publicPrefix}${str}`;
+};
 
 const HOP_BY_HOP_HEADERS = new Set([
     'connection',
@@ -142,11 +155,18 @@ const buildBootstrapScript = (publicPrefix) => {
       } catch (_) {}
     }
   }
+  var STATIC_EXT_RE = /\.(?:js|css|jpg|jpeg|png|gif|svg|ico|webp|woff2?|ttf)(?:$|[?#])/i;
+  var toProxyPath = function(pathWithQuery) {
+    if (STATIC_EXT_RE.test(pathWithQuery)) {
+      return PREFIX + '/_asset?p=' + encodeURIComponent(pathWithQuery);
+    }
+    return PREFIX + pathWithQuery;
+  };
   var rewriteUrl = function(raw) {
     if (typeof raw !== 'string') return raw;
     if (raw.startsWith(PREFIX + '/') || raw === PREFIX) return raw;
-    if (raw.startsWith('/') && !raw.startsWith('//')) return PREFIX + raw;
-    if (raw.startsWith(UPSTREAM + '/')) return PREFIX + raw.slice(UPSTREAM.length);
+    if (raw.startsWith('/') && !raw.startsWith('//')) return toProxyPath(raw);
+    if (raw.startsWith(UPSTREAM + '/')) return toProxyPath(raw.slice(UPSTREAM.length));
     if (raw === UPSTREAM) return PREFIX + '/';
     return raw;
   };
@@ -210,7 +230,7 @@ const rewriteSrcset = (srcsetValue, publicPrefix) => String(srcsetValue || '')
         const urlPart = spaceIdx >= 0 ? trimmed.slice(0, spaceIdx) : trimmed;
         const descPart = spaceIdx >= 0 ? trimmed.slice(spaceIdx) : '';
         if (urlPart.startsWith('/') && !urlPart.startsWith('//') && !urlPart.startsWith(`${publicPrefix}/`)) {
-            return `${publicPrefix}${urlPart}${descPart}`;
+            return `${toProxiedPath(urlPart, publicPrefix)}${descPart}`;
         }
         return trimmed;
     })
@@ -238,9 +258,13 @@ export const rewriteSquareHtml = (html, publicPrefix = DEFAULT_PUBLIC_PREFIX) =>
     );
 
     // 3. 重写静态 HTML 属性中的根相对路径（跳过协议相对路径 // 与已带前缀路径）
-    const escapedPrefix = publicPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const attrRegex = new RegExp(`(\\b(?:src|href|action)=["'])(/(?!/|${escapedPrefix.slice(1)}(?:/|["'])))`, 'gi');
-    out = out.replace(attrRegex, `$1${publicPrefix}$2`);
+    out = out.replace(
+        /(\b(?:src|href|action)=)(["'])(\/[^"']*)\2/gi,
+        (full, attr, quote, val) => {
+            if (val.startsWith('//') || val === publicPrefix || val.startsWith(`${publicPrefix}/`)) return full;
+            return `${attr}${quote}${toProxiedPath(val, publicPrefix)}${quote}`;
+        }
+    );
 
     out = out.replace(/(\bsrcset=)(["'])([^"']*)\2/gi, (full, attr, quote, val) => (
         `${attr}${quote}${rewriteSrcset(val, publicPrefix)}${quote}`
@@ -250,9 +274,13 @@ export const rewriteSquareHtml = (html, publicPrefix = DEFAULT_PUBLIC_PREFIX) =>
 };
 
 export const rewriteSquareCss = (css, publicPrefix = DEFAULT_PUBLIC_PREFIX) => {
-    const escapedPrefix = publicPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const urlRegex = new RegExp(`(url\\(\\s*["']?)(/(?!/|${escapedPrefix.slice(1)}(?:/|["'\\)])))`, 'gi');
-    return String(css || '').replace(urlRegex, `$1${publicPrefix}$2`);
+    return String(css || '').replace(
+        /(url\(\s*)(["']?)(\/[^"'\)\s]+)(\2\s*\))/gi,
+        (full, open, quote, val, close) => {
+            if (val.startsWith('//') || val === publicPrefix || val.startsWith(`${publicPrefix}/`)) return full;
+            return `${open}${quote}${toProxiedPath(val, publicPrefix)}${close}`;
+        }
+    );
 };
 
 const readRequestBuffer = (req, limitBytes = MAX_REQUEST_BODY_BYTES) => new Promise((resolve, reject) => {
@@ -294,8 +322,16 @@ export const createSquareProxyHandler = ({ config, usersRepo }) => async (req, r
         return true;
     }
 
-    const upstreamPath = url.pathname.slice(SQUARE_PROXY_PREFIX.length) || '/';
-    const upstreamUrl = `${UPSTREAM_ORIGIN}${upstreamPath}${url.search || ''}`;
+    let upstreamPathAndQuery = `${url.pathname.slice(SQUARE_PROXY_PREFIX.length) || '/'}${url.search || ''}`;
+    if (url.pathname === `${SQUARE_PROXY_PREFIX}/_asset`) {
+        const rawTarget = String(url.searchParams.get('p') || '').trim();
+        if (!rawTarget.startsWith('/') || rawTarget.startsWith('//')) {
+            sendJson(req, res, config, 400, { ok: false, error: '无效的资源路径' });
+            return true;
+        }
+        upstreamPathAndQuery = rawTarget;
+    }
+    const upstreamUrl = `${UPSTREAM_ORIGIN}${upstreamPathAndQuery}`;
 
     const forwardHeaders = {};
     const passthroughNames = [
