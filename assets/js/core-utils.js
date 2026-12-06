@@ -1573,14 +1573,39 @@ window.RPHubUtils = {
     /**
      * 轻量 SillyTavern 宏求值器：按条目顺序解析 {{// 注释}}、{{setvar::k::v}}、{{addvar::k::v}}、
      * {{getvar::k}}、{{random::a::b}}、{{roll:NdM}}、{{lastUserMessage}}、{{trim}} 等常见酒馆宏。
+     * evaluateSillyTavernMacrosDetailed 同时返回 volatileEntries（Set），标记消费了逐轮动态宏
+     * （如 {{lastUserMessage}} / {{roll}} / {{random}} / 词条分流占位 / 运行时聊天变量）的条目，
+     * 供上下文装配把动态条目移至历史末尾，避免污染 messages[0] 导致缓存与 ACP 会话复用每轮失效。
      * 不含 `{{` 的普通预设走 O(1) 快速路径原样返回，零性能与兼容性影响。
      */
-    const evaluateSillyTavernMacros = (entries = [], context = {}) => {
+    const VOLATILE_PRESET_MACRO_RE = /^(?:lastusermessage|lastcharmessage|lastgenerationtype|random::|roll[:\s]|get_(?:global|preset|character|chat|message)_variable::|词条分流::)/i;
+    const findEnclosingSetvarKey = (text, offset) => {
+        let depth = 0;
+        for (let i = offset - 2; i >= 0; i -= 1) {
+            if (text[i] === '}' && text[i + 1] === '}') {
+                depth += 1;
+                i -= 1;
+                continue;
+            }
+            if (text[i] === '{' && text[i + 1] === '{') {
+                if (depth === 0) {
+                    const header = text.slice(i + 2, offset);
+                    const match = header.match(/^(?:setvar|setglobalvar|addvar|addglobalvar)::([^:]+)::/i);
+                    return match ? match[1].trim() : '';
+                }
+                depth -= 1;
+                i -= 1;
+            }
+        }
+        return '';
+    };
+    const evaluateSillyTavernMacrosDetailed = (entries = [], context = {}) => {
         const list = Array.isArray(entries) ? entries : [];
         if (!list.some(item => String(item?.content || '').includes('{{'))) {
-            return list;
+            return { entries: list, volatileEntries: new Set() };
         }
         const vars = Object.create(null);
+        const volatileVars = new Set();
         const scopedVars = {
             global: Object.create(null),
             preset: Object.create(null),
@@ -1588,21 +1613,24 @@ window.RPHubUtils = {
             chat: Object.create(null),
             message: Object.create(null)
         };
-        const seedMap = (target, obj) => {
+        const seedMap = (target, obj, markVolatile = false) => {
             if (!obj || typeof obj !== 'object') return;
             for (const [k, v] of Object.entries(obj)) {
-                if (v !== undefined && v !== null) target[k] = typeof v === 'object' ? JSON.stringify(v) : String(v);
+                if (v !== undefined && v !== null) {
+                    target[k] = typeof v === 'object' ? JSON.stringify(v) : String(v);
+                    if (markVolatile) volatileVars.add(k);
+                }
             }
         };
         seedMap(scopedVars.global, context.globalVariables);
         seedMap(scopedVars.preset, context.presetVariables);
         seedMap(scopedVars.character, context.characterVariables);
-        seedMap(scopedVars.chat, context.chatVariables);
-        seedMap(scopedVars.message, context.messageVariables);
+        seedMap(scopedVars.chat, context.chatVariables, true);
+        seedMap(scopedVars.message, context.messageVariables, true);
         seedMap(vars, context.globalVariables);
         seedMap(vars, context.presetVariables);
         seedMap(vars, context.characterVariables);
-        seedMap(vars, context.chatVariables);
+        seedMap(vars, context.chatVariables, true);
         seedMap(vars, context.initialVars);
         const lastUserMessage = String(context.lastUserMessage || '');
         const lastCharMessage = String(context.lastCharMessage || '');
@@ -1612,18 +1640,33 @@ window.RPHubUtils = {
 
         const resolveText = (input) => {
             let text = String(input || '');
-            if (!text.includes('{{')) return text;
+            if (!text.includes('{{')) return { text, volatile: false };
 
             // 1. 移除注释宏 {{// ...}} 与 {{comment:...}}
             text = text.replace(/\{\{\/\/[\s\S]*?\}\}/g, '');
             text = text.replace(/\{\{comment:[\s\S]*?\}\}/gi, '');
 
+            let entryVolatile = false;
+            const nestedVolatileSetvarKeys = new Set();
+
             // 2. 迭代解析变量与动态宏（支持 2 层嵌套，如 {{setvar::a::{{getvar::b}}}}）
             for (let pass = 0; pass < 3 && text.includes('{{'); pass += 1) {
                 let changed = false;
-                const next = text.replace(/\{\{([^{}]+)\}\}/g, (full, inner) => {
+                const currentText = text;
+                const next = currentText.replace(/\{\{([^{}]+)\}\}/g, (full, inner, offset) => {
                     const raw = String(inner || '').trim();
                     const lower = raw.toLowerCase();
+                    const enclosingSetvarKey = findEnclosingSetvarKey(currentText, offset);
+                    const recordVolatile = () => {
+                        if (enclosingSetvarKey) {
+                            volatileVars.add(enclosingSetvarKey);
+                            nestedVolatileSetvarKeys.add(enclosingSetvarKey);
+                        } else {
+                            entryVolatile = true;
+                        }
+                    };
+
+                    if (VOLATILE_PRESET_MACRO_RE.test(raw)) recordVolatile();
 
                     if (lower === 'trim') { changed = true; return '\u0000TRIM\u0000'; }
                     if (lower === 'lastusermessage') { changed = true; return lastUserMessage; }
@@ -1634,7 +1677,9 @@ window.RPHubUtils = {
 
                     const setMatch = raw.match(/^(?:setvar|setglobalvar)::([^:]+)::([\s\S]*)$/i);
                     if (setMatch) {
-                        vars[setMatch[1].trim()] = setMatch[2];
+                        const key = setMatch[1].trim();
+                        vars[key] = setMatch[2];
+                        if (!nestedVolatileSetvarKeys.has(key)) volatileVars.delete(key);
                         changed = true;
                         return '';
                     }
@@ -1660,8 +1705,10 @@ window.RPHubUtils = {
                     }
                     const getMatch = raw.match(/^(?:getvar|getglobalvar)::([^:]+)$/i);
                     if (getMatch) {
+                        const key = getMatch[1].trim();
+                        if (volatileVars.has(key)) recordVolatile();
                         changed = true;
-                        return String(vars[getMatch[1].trim()] ?? '');
+                        return String(vars[key] ?? '');
                     }
                     const randMatch = raw.match(/^random::([\s\S]+)$/i);
                     if (randMatch) {
@@ -1687,14 +1734,23 @@ window.RPHubUtils = {
             if (text.includes('\u0000TRIM\u0000')) {
                 text = text.replace(/[ \t\r\n]*\u0000TRIM\u0000[ \t\r\n]*/g, '');
             }
-            return text.replace(/\n{3,}/g, '\n\n').trim();
+            return { text: text.replace(/\n{3,}/g, '\n\n').trim(), volatile: entryVolatile };
         };
 
-        return list.map(item => ({
-            ...item,
-            content: resolveText(item?.content)
-        })).filter(item => String(item.content || '').trim());
+        const volatileEntries = new Set();
+        const evaluated = [];
+        for (const item of list) {
+            const resolved = resolveText(item?.content);
+            if (!String(resolved.text || '').trim()) continue;
+            const nextItem = { ...item, content: resolved.text };
+            evaluated.push(nextItem);
+            if (resolved.volatile) volatileEntries.add(nextItem);
+        }
+        return { entries: evaluated, volatileEntries };
     };
+    const evaluateSillyTavernMacros = (entries = [], context = {}) => (
+        evaluateSillyTavernMacrosDetailed(entries, context).entries
+    );
     const extractSillyTavernDividerTitle = (name) => {
         const raw = String(name || '').trim();
         if (!raw) return '';
@@ -2160,6 +2216,7 @@ window.RPHubUtils = {
         MAX_TOKENS_UNLIMITED_THRESHOLD,
         clonePresetParams,
         evaluateSillyTavernMacros,
+        evaluateSillyTavernMacrosDetailed,
         isRpHubPresetSet,
         isSillyTavernPreset,
         mapSillyTavernParams,

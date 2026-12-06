@@ -10037,7 +10037,7 @@ let removedProviderConfigCleared = false;
                 .map(normalizePreset)
                 .filter(p => isPresetEnabled(p) && p.content.trim());
             const latestAssistantMessage = [...chatHistory.value].reverse().find(message => message?.role === 'assistant');
-            const enabledPresets = CHAT_PRESETS.evaluateSillyTavernMacros(rawEnabledPresets, {
+            const macroEvalContext = {
                 lastUserMessage: String(latestUserMessage?.content || ''),
                 lastCharMessage: String(latestAssistantMessage?.content || ''),
                 charName: String(currentCharacter.value?.name || ''),
@@ -10046,7 +10046,15 @@ let removedProviderConfigCleared = false;
                 presetVariables: tavernHelperRuntime?.api?.getVariables?.({ type: 'preset' }) || {},
                 characterVariables: tavernHelperRuntime?.api?.getVariables?.({ type: 'character' }) || {},
                 chatVariables: tavernHelperRuntime?.api?.getVariables?.({ type: 'chat' }) || {}
-            });
+            };
+            const macroEval = typeof CHAT_PRESETS.evaluateSillyTavernMacrosDetailed === 'function'
+                ? CHAT_PRESETS.evaluateSillyTavernMacrosDetailed(rawEnabledPresets, macroEvalContext)
+                : {
+                    entries: CHAT_PRESETS.evaluateSillyTavernMacros(rawEnabledPresets, macroEvalContext),
+                    volatileEntries: new Set()
+                };
+            const enabledPresets = macroEval.entries;
+            const volatilePresetEntries = macroEval.volatileEntries || new Set();
             const writingStylePresets = enabledPresets.filter(p => p.name === BUILTIN_PRESETS.writingStyle.name);
             const cotPresets = enabledPresets.filter(p => p.name === 'COT');
             const systemPresets = enabledPresets.filter(p => p.name !== 'COT'
@@ -10058,7 +10066,11 @@ let removedProviderConfigCleared = false;
                 .filter(p => p.name === '破限')
                 .map(p => p.content)
                 .join('\n\n');
-            const otherPresets = systemPresets.filter(p => p.name !== '破限');
+            const allOtherPresets = systemPresets.filter(p => p.name !== '破限');
+            // 含逐轮动态宏（{{lastUserMessage}}/{{roll}}/{{random}} 等）的条目放到聊天历史末尾，
+            // 避免污染 messages[0] 导致 KV-Cache 与 ACP 会话复用每轮失效。
+            const otherPresets = allOtherPresets.filter(p => !volatilePresetEntries.has(p));
+            const trailingSystemPresets = allOtherPresets.filter(p => volatilePresetEntries.has(p));
 
             const charPrompt = getCurrentCharacterPrompt();
             const mesExample = currentCharacter.value.mes_example;
@@ -10386,6 +10398,12 @@ let removedProviderConfigCleared = false;
                 } else {
                     messages.push({ role: 'user', content: tailUiBlocks });
                 }
+            }
+            if (trailingSystemPresets.length > 0) {
+                messages.push({
+                    role: 'system',
+                    content: trailingSystemPresets.map(p => p.content).join('\n\n---\n\n')
+                });
             }
             messages = postprocessContextMessages(messages).map((message, index, array) => ({
                 ...message,
