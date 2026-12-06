@@ -377,5 +377,84 @@ if (hasRealEclipse) {
     assert('本地 chatHistory 原文未被破坏', state.chatHistory[1].content.includes('第 1 轮超长正文详情'));
 }
 
+// 5. 角色卡酒馆脚本自动加载：标准对象格式、老版本二维数组格式与导出闭环
+section('5) 角色卡酒馆脚本：标准对象 / 二维数组格式导入、自动加载与导出闭环');
+const objCharCard = {
+    spec: 'chara_card_v2',
+    data: {
+        name: '星辰测试卡',
+        description: '测试角色',
+        first_mes: '你好',
+        extensions: {
+            tavern_helper: {
+                scripts: [{
+                    id: 'char-script-1',
+                    type: 'script',
+                    name: '角色状态面板',
+                    enabled: true,
+                    content: '// char panel',
+                    button: { enabled: true, buttons: [{ name: '📊 状态面板', visible: true }] }
+                }],
+                variables: { affection: 60 }
+            }
+        }
+    }
+};
+const parsedObjCard = cardUtils.parseImportedCharacterCard(objCharCard);
+const normObjTh = chatPresets.normalizeTavernHelperBundle(parsedObjCard.tavernHelper);
+assert('标准对象角色卡解析出脚本', normObjTh.scripts.length === 1 && normObjTh.scripts[0].name === '角色状态面板');
+assert('标准对象角色卡解析出变量', normObjTh.variables.affection === 60);
+
+const tupleCharCard = {
+    spec: 'chara_card_v2',
+    data: {
+        name: '老版本数组角色卡',
+        description: '兼容老酒馆卡',
+        first_mes: '欢迎',
+        extensions: {
+            tavern_helper: [
+                ['scripts', [{
+                    id: 'tuple-script-1',
+                    type: 'script',
+                    name: '老卡扩展脚本',
+                    enabled: true,
+                    content: '// legacy tuple script',
+                    button: { enabled: true, buttons: [{ name: '🧭 地图', visible: true }] }
+                }]],
+                ['variables', { gold: 999 }]
+            ]
+        }
+    }
+};
+const parsedTupleCard = cardUtils.parseImportedCharacterCard(tupleCharCard);
+const normTupleTh = chatPresets.normalizeTavernHelperBundle(parsedTupleCard.tavernHelper);
+assert('老版本二维数组角色卡解析出脚本', normTupleTh.scripts.length === 1 && normTupleTh.scripts[0].name === '老卡扩展脚本');
+assert('老版本二维数组角色卡解析出变量', normTupleTh.variables.gold === 999);
+
+// 切换角色后运行时自动收集角色卡脚本按钮
+state.characters[0].tavernHelper = normTupleTh;
+const charButtons = runtime.getVisibleScriptButtons();
+assert('切换角色后自动加载角色脚本按钮「🧭 地图」', charButtons.some(b => b.name === '🧭 地图' && b.scope === 'character'));
+
+// 导出角色卡再导入闭环
+const exportedCard = cardUtils.buildCharacterCardData({
+    name: '星辰测试卡',
+    description: '测试角色',
+    personality: '',
+    first_mes: '你好',
+    worldInfo: [],
+    regexScripts: [],
+    uiTemplates: [],
+    tavernHelper: normObjTh
+});
+assert('导出角色卡写入 extensions.tavern_helper', exportedCard.data?.extensions?.tavern_helper?.scripts?.length === 1);
+const reimportedCard = cardUtils.parseImportedCharacterCard(exportedCard);
+const reimportedTh = chatPresets.normalizeTavernHelperBundle(reimportedCard.tavernHelper);
+assert('导出→再导入角色卡保留脚本与变量', reimportedTh.scripts.length === 1 && reimportedTh.variables.affection === 60);
+
+// 独立导入二维数组格式脚本文件
+const tupleImported = thMod.parseImportedTavernScriptFile(tupleCharCard);
+assert('parseImportedTavernScriptFile 支持直接从二维数组角色卡 JSON 提取脚本', tupleImported.length === 1 && tupleImported[0].name === '老卡扩展脚本');
+
 console.log(`\n结果: ${failed === 0 ? '通过' : '失败'} — ${passed}/${passed + failed} 项断言`);
 process.exit(failed === 0 ? 0 : 1);

@@ -13955,6 +13955,15 @@ let removedProviderConfigCleared = false;
         const applyCharacterScopedResources = (char) => {
             worldInfo.value = getCombinedWorldInfo(char);
             combineRegexScriptsForCharacter(char);
+            if (char) {
+                const rawTh = char.tavernHelper || char.extensions?.tavern_helper;
+                if (rawTh && (Array.isArray(rawTh) || !char.tavernHelper) && window.RPHubChatPresets?.normalizeTavernHelperBundle) {
+                    char.tavernHelper = window.RPHubChatPresets.normalizeTavernHelperBundle(rawTh);
+                }
+            }
+            if (typeof syncTavernHelperRuntime === 'function' && tavernHelperRuntime) {
+                syncTavernHelperRuntime();
+            }
         };
 
         const syncWorldInfoToCurrentCharacter = () => {

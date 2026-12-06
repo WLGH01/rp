@@ -1078,7 +1078,7 @@ window.RPHubUtils = {
             creator_notes: character.creator_notes || character.creatorcomment || character.creator_comment || '',
             regexScripts: Array.isArray(regexScripts) ? regexScripts : [],
             uiTemplates: Array.isArray(uiTemplates) ? uiTemplates : [],
-            tavernHelper: tavernHelperRaw && typeof tavernHelperRaw === 'object' ? tavernHelperRaw : null,
+            tavernHelper: tavernHelperRaw && (typeof tavernHelperRaw === 'object') ? tavernHelperRaw : null,
             worldInfoEntries
         };
     };
@@ -1159,6 +1159,16 @@ window.RPHubUtils = {
             ? mapExportItems(character.uiTemplates, uiTemplateMapper)
             : [];
 
+        const rawTh = character.tavernHelper || character.extensions?.tavern_helper || null;
+        const hasCharTavernHelper = Boolean(
+            rawTh && typeof rawTh === 'object' && (
+                (Array.isArray(rawTh.scripts) && rawTh.scripts.length > 0)
+                || (rawTh.variables && typeof rawTh.variables === 'object' && Object.keys(rawTh.variables).length > 0)
+                || (Array.isArray(rawTh) && rawTh.length > 0)
+            )
+        );
+        const exportedTavernHelper = hasCharTavernHelper ? cloneJsonValue(rawTh, null) : null;
+
         const data = {
             name: character.name,
             description: character.description,
@@ -1169,7 +1179,8 @@ window.RPHubUtils = {
             extensions: {
                 rp_hub_watermark: 'rp-hub',
                 regex_scripts: regexScripts,
-                ...(includeUiTemplates ? { rp_hub_ui_templates: uiTemplates } : {})
+                ...(includeUiTemplates ? { rp_hub_ui_templates: uiTemplates } : {}),
+                ...(exportedTavernHelper ? { tavern_helper: exportedTavernHelper } : {})
             },
             character_book: worldEntries.length > 0 ? { entries: worldEntries } : undefined
         };
@@ -1473,7 +1484,21 @@ window.RPHubUtils = {
     };
 
     const normalizeTavernHelperBundle = (raw) => {
-        const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+        let src = {};
+        if (Array.isArray(raw)) {
+            // 兼容老版本酒馆助手角色卡的二维键值对数组格式：[["scripts", [...]], ["variables", {...}]]
+            const isTupleEntries = raw.every(item => Array.isArray(item) && typeof item[0] === 'string');
+            if (isTupleEntries) {
+                for (const [key, val] of raw) {
+                    if (key === 'scripts' && Array.isArray(val)) src.scripts = val;
+                    else if (key === 'variables' && val && typeof val === 'object' && !Array.isArray(val)) src.variables = val;
+                }
+            } else {
+                src.scripts = raw;
+            }
+        } else if (raw && typeof raw === 'object') {
+            src = raw;
+        }
         const scripts = Array.isArray(src.scripts)
             ? src.scripts.filter(item => item && typeof item === 'object').map((item, idx) => normalizeTavernHelperScriptNode(item, idx))
             : [];

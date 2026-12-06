@@ -2313,14 +2313,20 @@
                 name: data.name || String(fileName || '').replace(/\.json$/i, '') || '导入脚本'
             }, 0)];
         }
-        // scripts 数组
+        // scripts 数组或老版本二维键值数组 [["scripts", [...]], ["variables", {...}]]
         if (Array.isArray(data)) {
-            const list = data.filter(isPlainObject).map((s, i) => normalizeScriptNode(s, i));
+            const tupleScripts = data.find(item => Array.isArray(item) && item[0] === 'scripts' && Array.isArray(item[1]))?.[1];
+            const sourceArr = Array.isArray(tupleScripts) ? tupleScripts : data;
+            const list = sourceArr.filter(isPlainObject).map((s, i) => normalizeScriptNode(s, i));
             if (!list.length) throw new Error('文件中没有有效的脚本');
             return list;
         }
-        // { scripts: [...] } 或 { extensions: { tavern_helper: { scripts: [...] } } }
-        const nested = data.scripts || data.tavern_helper?.scripts || data.extensions?.tavern_helper?.scripts;
+        // { scripts: [...] } 或 { extensions: { tavern_helper: ... } }
+        const rawTh = data.tavern_helper || data.extensions?.tavern_helper || data.data?.extensions?.tavern_helper;
+        let nested = data.scripts || rawTh?.scripts;
+        if (!Array.isArray(nested) && Array.isArray(rawTh)) {
+            nested = rawTh.find(item => Array.isArray(item) && item[0] === 'scripts' && Array.isArray(item[1]))?.[1];
+        }
         if (Array.isArray(nested)) {
             const list = nested.filter(isPlainObject).map((s, i) => normalizeScriptNode(s, i));
             if (!list.length) throw new Error('文件中没有有效的脚本');
