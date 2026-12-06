@@ -15373,6 +15373,178 @@ let removedProviderConfigCleared = false;
             tavernHelperRuntime.emit(mod.TAVERN_EVENTS.OAI_PRESET_CHANGED_AFTER, getActivePresetSet()?.name || '');
         };
 
+        const hasCardFullscreenOverlay = ref(false);
+        const cardOverlayGuardCollapsed = ref(false);
+        let cardOverlayObserver = null;
+        let cardOverlayCheckTimer = null;
+
+        const isVisibleCardOverlayElement = (el) => {
+            if (!el || el.nodeType !== 1) return false;
+            if (el.id === 'app' || el.id === 'rphub-overlay-guard' || el.id === 'tavern-helper-runtime-host') return false;
+            if (el.id === 'wdhyl-uni-frame') {
+                return !el.classList.contains('wdhyl-hidden') && window.getComputedStyle(el).display !== 'none';
+            }
+            if (el.id === 'wdhyl-dock-top') {
+                return window.getComputedStyle(el).display !== 'none';
+            }
+            if (el.id === 'wdhyl-hub-host') {
+                const mask = el.shadowRoot?.querySelector?.('.hub-mask.is-open');
+                return Boolean(mask && mask.classList.contains('has-veil'));
+            }
+            const style = window.getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') return false;
+            if (style.position !== 'fixed') return false;
+            const rect = el.getBoundingClientRect();
+            const vw = window.innerWidth || document.documentElement.clientWidth || 1;
+            const vh = window.innerHeight || document.documentElement.clientHeight || 1;
+            return rect.width >= vw * 0.7 && rect.height >= vh * 0.7;
+        };
+
+        const detectCardFullscreenOverlay = () => {
+            if (typeof document === 'undefined' || !document.body) {
+                hasCardFullscreenOverlay.value = false;
+                return false;
+            }
+            let found = false;
+            for (const child of document.body.children) {
+                if (isVisibleCardOverlayElement(child)) {
+                    child.setAttribute('data-rphub-card-overlay', '1');
+                    found = true;
+                }
+            }
+            hasCardFullscreenOverlay.value = found;
+            return found;
+        };
+
+        const scheduleDetectCardFullscreenOverlay = () => {
+            if (cardOverlayCheckTimer) return;
+            cardOverlayCheckTimer = setTimeout(() => {
+                cardOverlayCheckTimer = null;
+                detectCardFullscreenOverlay();
+            }, 80);
+        };
+
+        const exitBrowserNativeFullscreen = async () => {
+            try {
+                if (document.fullscreenElement && document.exitFullscreen) {
+                    await document.exitFullscreen();
+                } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+                    await document.webkitExitFullscreen();
+                }
+            } catch (_) {}
+            isChatFullscreen.value = false;
+        };
+
+        const openViewFromOverlay = async (view) => {
+            await exitBrowserNativeFullscreen();
+            isNavigationOpen.value = false;
+            currentView.value = view;
+        };
+
+        const openSettingsFromOverlay = () => openViewFromOverlay('settings');
+
+        const exitCardFullscreenOverlay = async () => {
+            await exitBrowserNativeFullscreen();
+            try {
+                const rawPrefs = localStorage.getItem('wdhyl_uni_prefs');
+                if (rawPrefs) {
+                    const parsed = JSON.parse(rawPrefs);
+                    if (parsed && typeof parsed === 'object' && parsed.mode !== 'pendant') {
+                        parsed.mode = 'pendant';
+                        localStorage.setItem('wdhyl_uni_prefs', JSON.stringify(parsed));
+                    }
+                }
+            } catch (_) {}
+            try {
+                const wdhylApp = window.__WDHYL_UNI__ || window.__WDHYL_PC__ || window.__WDHYL_MOB__;
+                if (wdhylApp && typeof wdhylApp.setMode === 'function') {
+                    wdhylApp.setMode('pendant');
+                }
+            } catch (_) {}
+            try {
+                if (window.__WDHYL_HUB__ && typeof window.__WDHYL_HUB__.close === 'function') {
+                    window.__WDHYL_HUB__.close();
+                }
+            } catch (_) {}
+            if (typeof document !== 'undefined' && document.body) {
+                for (const child of document.body.children) {
+                    if (child.id === 'wdhyl-uni-frame') {
+                        child.classList.add('wdhyl-hidden');
+                    } else if (isVisibleCardOverlayElement(child) || child.getAttribute('data-rphub-card-overlay') === '1') {
+                        child.style.setProperty('display', 'none', 'important');
+                    }
+                }
+            }
+            detectCardFullscreenOverlay();
+            showToast('已退出卡片全屏覆盖', 'info');
+        };
+
+        const handleStCompatAction = (action) => {
+            switch (action) {
+                case 'api':
+                    openModelSelector('quickModels');
+                    break;
+                case 'preset':
+                    openViewFromOverlay('presets');
+                    break;
+                case 'worldinfo':
+                    openViewFromOverlay('worldinfo');
+                    break;
+                case 'characters':
+                    openViewFromOverlay('characters');
+                    break;
+                case 'settings':
+                    openSettingsFromOverlay();
+                    break;
+                case 'new_chat':
+                    clearChat();
+                    break;
+                case 'select_chat':
+                    openStoryBranchModal();
+                    break;
+                case 'regenerate': {
+                    const lastIdx = chatHistory.value.length - 1;
+                    if (lastIdx >= 0 && (chatHistory.value[lastIdx]?.role === 'user' || (firstUserMessageIndex.value !== -1 && lastIdx > firstUserMessageIndex.value))) {
+                        regenerateMessage(lastIdx);
+                    } else {
+                        showToast('当前开场白暂无可重新生成的回复', 'info');
+                    }
+                    break;
+                }
+                default:
+                    openSettingsFromOverlay();
+                    break;
+            }
+        };
+
+        const shouldSuspendCardOverlays = computed(() => Boolean(
+            currentView.value !== 'chat'
+            || isNavigationOpen.value
+            || showModelSelector.value
+            || showConfirmModal.value
+            || showStoryBranchModal.value
+            || showCharacterEditor.value
+            || showAddCharacterMenu.value
+            || showPresetEditor.value
+            || showUiTemplateEditor.value
+            || showRegexEditor.value
+            || showWorldInfoEditor.value
+            || showActiveToolEditor.value
+            || showUserSetupModal.value
+            || showAutoImageGenModal.value
+            || showContextViewerModal.value
+            || showExportModal.value
+            || showCharacterExportModal.value
+            || showTavernHelperScriptModal.value
+        ));
+
+        watch(shouldSuspendCardOverlays, (suspended) => {
+            if (typeof document !== 'undefined' && document.body) {
+                document.body.classList.toggle('rphub-suspend-card-overlays', Boolean(suspended));
+            }
+            if (!suspended) scheduleDetectCardFullscreenOverlay();
+        }, { immediate: true });
+
         const getTavernHelperScriptListForScope = (scope) => {
             if (scope === 'preset') {
                 const set = getActivePresetSet();
@@ -16073,6 +16245,11 @@ let removedProviderConfigCleared = false;
             // --- 启动酒馆助手 (JS-Slash-Runner) 兼容层 ---
             if (activeSet) applyPresetRegexScriptsToLive(activeSet);
             initTavernHelperRuntime();
+            if (typeof MutationObserver === 'function' && document.body && !cardOverlayObserver) {
+                cardOverlayObserver = new MutationObserver(scheduleDetectCardFullscreenOverlay);
+                cardOverlayObserver.observe(document.body, { childList: true, subtree: false, attributes: true, attributeFilter: ['class', 'style'] });
+            }
+            detectCardFullscreenOverlay();
         };
 
         const handleGlobalDocumentClick = (e) => {
@@ -16151,6 +16328,8 @@ let removedProviderConfigCleared = false;
             serverClient?.disconnectEvents?.();
             activeSortable?.destroy();
             generatedImageObserver?.disconnect();
+            cardOverlayObserver?.disconnect();
+            clearTimeout(cardOverlayCheckTimer);
             generatedImageTasks.clear();
             closeNavigation();
             window.removeEventListener('message', handleWindowMessage);
@@ -16524,6 +16703,7 @@ let removedProviderConfigCleared = false;
             activePresetTavernScripts, globalTavernScripts, characterTavernScripts, activeTavernHelperScopeScripts,
             getTavernHelperScriptStatus, toggleTavernHelperScript, reloadTavernHelperScript, reloadAllTavernHelperScripts,
             triggerTavernHelperButton, openCreateTavernHelperScript, openEditTavernHelperScript,
+            hasCardFullscreenOverlay, cardOverlayGuardCollapsed, exitCardFullscreenOverlay, openSettingsFromOverlay, handleStCompatAction,
             saveEditingTavernHelperScript, deleteTavernHelperScript, importTavernHelperScripts, exportTavernHelperScripts,
             loadTavernHelperVarJson, saveTavernHelperVarJson, clearTavernHelperLogs,
             showChatPresetCardPanel, chatPresetCardTab, chatPresetRegexSearch, chatPresetPromptSearch,

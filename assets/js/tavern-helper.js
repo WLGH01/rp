@@ -1199,13 +1199,23 @@
                 if (isPlainObject(patch.data)) target.tavernVariables = deepClone(patch.data, {});
                 if (isPlainObject(patch.extra)) target.extra = deepMerge(target.extra || {}, patch.extra);
                 if (Array.isArray(patch.swipes)) target.swipes = patch.swipes.slice();
-                if (Number.isFinite(Number(patch.swipe_id))) target.swipe_id = Number(patch.swipe_id);
+                if (Number.isFinite(Number(patch.swipe_id))) {
+                    const nextSwipeId = Number(patch.swipe_id);
+                    target.swipe_id = nextSwipeId;
+                    if (patch.message === undefined && Array.isArray(target.swipes) && typeof target.swipes[nextSwipeId] === 'string') {
+                        target.content = target.swipes[nextSwipeId];
+                    }
+                }
                 affected.push(idx);
             }
             if (affected.length) {
                 saveDebounced();
                 if (option?.refresh !== 'none') safeCall(() => bridge.refreshMessages?.());
                 affected.forEach(id => {
+                    if (id === 0 && updates.some(u => Number(u?.message_id) === 0 && u?.swipe_id !== undefined)) {
+                        eventEmit(TAVERN_EVENTS.MESSAGE_SWIPED, 0);
+                        eventEmit(TAVERN_EVENTS.CHARACTER_FIRST_MESSAGE_SELECTED, Number(chat[0]?.swipe_id || 0));
+                    }
                     eventEmit(TAVERN_EVENTS.MESSAGE_EDITED, id);
                     eventEmit(TAVERN_EVENTS.MESSAGE_UPDATED, id);
                 });
@@ -1821,6 +1831,9 @@
                 groups: [],
                 eventSource,
                 eventTypes: TAVERN_EVENTS,
+                chatMetadata: {
+                    variables: getVariables({ type: 'chat' })
+                },
                 extensionSettings: cfg.extensionSettings,
                 powerUserSettings: {
                     persona_description: user.persona || ''

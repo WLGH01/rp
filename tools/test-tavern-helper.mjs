@@ -456,5 +456,18 @@ assert('导出→再导入角色卡保留脚本与变量', reimportedTh.scripts.
 const tupleImported = thMod.parseImportedTavernScriptFile(tupleCharCard);
 assert('parseImportedTavernScriptFile 支持直接从二维数组角色卡 JSON 提取脚本', tupleImported.length === 1 && tupleImported[0].name === '老卡扩展脚本');
 
+// setChatMessages 仅传 swipe_id 时自动同步 swipes[swipe_id] 到正文，且 getContext 含 chatMetadata.variables
+state.chatHistory[0].swipes = ['开场零', '开场一', '开场二'];
+state.chatHistory[0].swipe_id = 0;
+state.chatHistory[0].content = '开场零';
+let swipedEventCount = 0;
+runtime.api.eventOn(thMod.TAVERN_EVENTS.MESSAGE_SWIPED, () => { swipedEventCount += 1; });
+await runtime.api.setChatMessages([{ message_id: 0, swipe_id: 2 }]);
+assert('setChatMessages 仅修改 swipe_id 时同步正文内容', state.chatHistory[0].swipe_id === 2 && state.chatHistory[0].content === '开场二');
+assert('setChatMessages 切换开场白触发 MESSAGE_SWIPED 事件', swipedEventCount >= 1);
+runtime.api.insertOrAssignVariables({ questFlag: 'active' }, { type: 'chat' });
+const stCtxWithMeta = runtime.SillyTavern.getContext();
+assert('SillyTavern.getContext() 包含 chatMetadata.variables', stCtxWithMeta.chatMetadata?.variables?.questFlag === 'active');
+
 console.log(`\n结果: ${failed === 0 ? '通过' : '失败'} — ${passed}/${passed + failed} 项断言`);
 process.exit(failed === 0 ? 0 : 1);

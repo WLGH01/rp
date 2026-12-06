@@ -85,7 +85,7 @@
             }
         </component>
         <!-- Toast Notification Container -->
-        <div class="fixed top-5 left-1/2 -translate-x-1/2 z-[100] pointer-events-none">
+        <div class="fixed top-5 left-1/2 -translate-x-1/2 z-[100200] pointer-events-none">
             <transition-group name="toast" tag="div" class="toast-stack">
                 <div v-for="toast in toasts" :key="toast.id" role="status" :class="'toast-item toast-item--' + toast.type">
                     <span class="toast-icon" aria-hidden="true"><svg viewBox="0 0 24 24" v-html="toast.icon"></svg></span>
@@ -5863,8 +5863,51 @@
                 </div>
             </div>
         </div>
+        <!-- 第三方全屏卡片覆盖保护条：防止卡片脚本占满屏幕后无法选模型、进设置或退出 -->
+        <teleport to="body">
+            <div v-if="hasCardFullscreenOverlay && currentView === 'chat'" id="rphub-overlay-guard"
+                :class="['rphub-overlay-guard', { 'is-collapsed': cardOverlayGuardCollapsed }]"
+                role="region" aria-label="RP Hub 快捷控制">
+                <button type="button" class="rphub-overlay-guard__toggle"
+                    @click="cardOverlayGuardCollapsed = !cardOverlayGuardCollapsed"
+                    :title="cardOverlayGuardCollapsed ? '展开 RP Hub 控制条' : '收起 RP Hub 控制条'"
+                    :aria-expanded="!cardOverlayGuardCollapsed">
+                    <span class="rphub-overlay-guard__brand">RP</span>
+                    <span aria-hidden="true">{{ cardOverlayGuardCollapsed ? '›' : '‹' }}</span>
+                </button>
+                <template v-if="!cardOverlayGuardCollapsed">
+                    <button type="button" class="rphub-overlay-guard__btn" @click="toggleNavigation" title="打开 RP Hub 导航">
+                        导航
+                    </button>
+                    <button type="button" class="rphub-overlay-guard__btn" @click="openModelSelector('quickModels')" title="选择聊天模型">
+                        模型
+                    </button>
+                    <button type="button" class="rphub-overlay-guard__btn" @click="openSettingsFromOverlay" title="打开 RP Hub 设置">
+                        设置
+                    </button>
+                    <button type="button" class="rphub-overlay-guard__btn rphub-overlay-guard__btn--exit" @click="exitCardFullscreenOverlay" title="退出卡片全屏覆盖">
+                        退出全屏
+                    </button>
+                </template>
+            </div>
+        </teleport>
+
+        <!-- SillyTavern 原生按钮兼容桥：让卡片内“API / 模型 / 预设 / 世界书 / 新局”入口映射到 RP Hub 对应界面 -->
+        <div id="rphub-st-compat-bridge" class="hidden" aria-hidden="true">
+            <button id="sys-settings-button" type="button" @click="handleStCompatAction('api')"></button>
+            <button id="ai-config-button" type="button" @click="handleStCompatAction('preset')"></button>
+            <button id="WI-SP-button" type="button" @click="handleStCompatAction('worldinfo')"></button>
+            <button id="user-settings-button" type="button" @click="handleStCompatAction('settings')"></button>
+            <button id="extensions-settings-button" type="button" @click="handleStCompatAction('settings')"></button>
+            <button id="persona-management-button" type="button" @click="handleStCompatAction('settings')"></button>
+            <button id="rightNavDrawerIcon" type="button" @click="handleStCompatAction('characters')"></button>
+            <button id="option_start_new_chat" type="button" @click="handleStCompatAction('new_chat')"></button>
+            <button id="option_select_chat" type="button" @click="handleStCompatAction('select_chat')"></button>
+            <button id="option_regenerate" type="button" @click="handleStCompatAction('regenerate')"></button>
+        </div>
     </div>
 
+    <script defer src="assets/vendor/jquery/jquery.min.js"></script>
     <script type="module" src="assets/js/modules/index.js"></script>
     <script defer src="assets/js/built-in-content.js"></script>
     <script defer src="assets/js/core-utils.js"></script>

@@ -68,9 +68,9 @@ html:-webkit-full-screen #app {
     background-color: var(--c-canvas);
 }
 
-.app-native-fullscreen :is(.app-navigation-layer, .app-nav-trigger),
-html:fullscreen #app :is(.app-navigation-layer, .app-nav-trigger),
-html:-webkit-full-screen #app :is(.app-navigation-layer, .app-nav-trigger) {
+.app-native-fullscreen .app-nav-trigger,
+html:fullscreen #app .app-nav-trigger,
+html:-webkit-full-screen #app .app-nav-trigger {
     display: none !important;
 }
 
@@ -303,7 +303,7 @@ html:-webkit-full-screen #app .app-main {
 .app-nav-trigger--embedded::before { content: ''; position: absolute; inset: -3px; }
 .app-nav-trigger--embedded svg { width: 21px; height: 21px; }
 
-.app-navigation-layer { position: fixed; inset: 0; z-index: 50; }
+.app-navigation-layer { position: fixed; inset: 0; z-index: 100100; }
 .app-navigation-layer--centered { display: flex; align-items: center; justify-content: center; }
 .app-navigation-layer--centered .app-navigation-panel { position: relative; top: auto; left: auto; transform-origin: center; }
 
@@ -330,6 +330,80 @@ html:-webkit-full-screen #app .app-main {
     outline: none;
     transform-origin: top left;
     box-shadow: var(--glass-highlight), var(--shadow-3), 0 0 0 1px rgb(var(--gray-900) / 0.05);
+}
+
+/* Suspend card-injected overlays while RP Hub navigation, modals, or non-chat views are open */
+body.rphub-suspend-card-overlays :is(
+    #wdhyl-uni-frame,
+    #wdhyl-dock-top,
+    #wdhyl-dock-left,
+    #wdhyl-dock-right,
+    #wdhyl-dock-backdrop,
+    #wdhyl-hub-host,
+    #wdhyl-uni-pendant-host,
+    [data-rphub-card-overlay="1"]
+) {
+    visibility: hidden !important;
+    pointer-events: none !important;
+}
+
+.rphub-overlay-guard {
+    position: fixed;
+    left: max(12px, env(safe-area-inset-left, 0px));
+    bottom: max(12px, env(safe-area-inset-bottom, 0px));
+    z-index: 100250;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 999px;
+    background: var(--glass-bg-strong, rgba(24, 24, 27, 0.88));
+    border: 1px solid var(--glass-edge, rgba(255, 255, 255, 0.18));
+    box-shadow: var(--shadow-3, 0 10px 28px rgba(0, 0, 0, 0.35));
+    -webkit-backdrop-filter: blur(14px) saturate(150%);
+    backdrop-filter: blur(14px) saturate(150%);
+    color: var(--c-text, #f4f4f5);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    line-height: 1;
+}
+
+.rphub-overlay-guard__toggle,
+.rphub-overlay-guard__btn {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    border-radius: 999px;
+    padding: 6px 9px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.rphub-overlay-guard__toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 8px;
+    background: rgb(var(--primary-500) / 0.16);
+    color: rgb(var(--primary-500));
+}
+
+.rphub-overlay-guard__btn:hover,
+.rphub-overlay-guard__toggle:hover {
+    background: rgb(var(--primary-500) / 0.22);
+}
+
+.rphub-overlay-guard__btn--exit {
+    background: rgba(220, 38, 38, 0.16);
+    color: #ef4444;
+}
+
+.rphub-overlay-guard__btn--exit:hover {
+    background: rgba(220, 38, 38, 0.28);
 }
 
 .app-navigation-header {
