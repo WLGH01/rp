@@ -65,6 +65,17 @@ start_node_loop() {
 start_node_loop &
 SUPERVISOR_PID=$!
 
+# 等待多租户服务端就绪后再启动 nginx，避免容器重启瞬间前端请求 /api/v1/health 命中 502 竞态
+READY_TRIES=0
+while [ "${READY_TRIES}" -lt 30 ] && [ ! -f "${STOP_FILE}" ]; do
+    if curl -fsS "http://127.0.0.1:${SYNC_PORT}/v1/health" >/dev/null 2>&1; then
+        echo "[entrypoint] 多租户服务端已就绪"
+        break
+    fi
+    READY_TRIES=$((READY_TRIES + 1))
+    sleep 0.5
+done
+
 # 启动 nginx 并在主 shell 中等待，以便接收并转发容器停止信号
 nginx -g 'daemon off;' &
 NGINX_PID=$!

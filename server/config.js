@@ -66,6 +66,14 @@ export const loadConfig = (overrides = {}) => {
         ? String(overrides.cardvaultSyncApiKey || '').trim()
         : ensureCardvaultSyncKey(dataDir);
     const cardvaultSyncUser = String(overrides.cardvaultSyncUser ?? process.env.CARDVAULT_SYNC_USER ?? '').trim();
+    const autoBackupEnabled = parseBool(overrides.autoBackupEnabled ?? process.env.AUTO_BACKUP_ENABLED, true);
+    const autoBackupKeep = Math.max(1, Math.min(30, Math.round(Number(overrides.autoBackupKeep ?? process.env.AUTO_BACKUP_KEEP) || 3)));
+    const autoBackupStartupDelayMs = overrides.autoBackupStartupDelayMs !== undefined
+        ? Math.max(0, Number(overrides.autoBackupStartupDelayMs) || 0)
+        : 15_000;
+    const autoBackupCheckIntervalMs = overrides.autoBackupCheckIntervalMs !== undefined
+        ? Math.max(10_000, Number(overrides.autoBackupCheckIntervalMs) || 60 * 60 * 1000)
+        : 60 * 60 * 1000;
 
     return Object.freeze({
         port,
@@ -74,6 +82,7 @@ export const loadConfig = (overrides = {}) => {
         dbPath: path.join(dataDir, 'rphub.db'),
         usersDir: path.join(dataDir, 'users'),
         logsDir: path.join(dataDir, 'logs'),
+        backupsDir: path.join(dataDir, 'backups'),
         secretKey,
         corsOrigins,
         trustProxy,
@@ -84,6 +93,10 @@ export const loadConfig = (overrides = {}) => {
         acpProbeCooldownMs,
         cardvaultSyncApiKey,
         cardvaultSyncUser,
+        autoBackupEnabled,
+        autoBackupKeep,
+        autoBackupStartupDelayMs,
+        autoBackupCheckIntervalMs,
         cookieName: 'rphub_session',
         maxJsonBodyBytes: 64 * 1024 * 1024
     });

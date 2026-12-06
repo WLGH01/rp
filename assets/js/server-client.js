@@ -131,16 +131,26 @@
     };
 
     const detectServerMode = async () => {
-        try {
-            const health = await apiRequest('/v1/health', { timeoutMs: 6000 });
-            return {
-                available: true,
-                multitenant: health?.mode === 'server-multitenant',
-                initialized: Boolean(health?.initialized)
-            };
-        } catch {
-            return { available: false, multitenant: false, initialized: false };
+        const maxAttempts = 3;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                const health = await apiRequest('/v1/health', { timeoutMs: 6000 });
+                return {
+                    available: true,
+                    multitenant: health?.mode === 'server-multitenant',
+                    initialized: Boolean(health?.initialized)
+                };
+            } catch (err) {
+                const status = Number(err?.status) || 0;
+                const retryable = !status || status === 502 || status === 503 || status === 504;
+                if (attempt < maxAttempts && retryable) {
+                    await new Promise(resolve => setTimeout(resolve, 1000));
+                    continue;
+                }
+                return { available: false, multitenant: false, initialized: false };
+            }
         }
+        return { available: false, multitenant: false, initialized: false };
     };
 
     const bootstrap = () => apiRequest('/v1/auth/bootstrap', { timeoutMs: 8000 });
@@ -305,6 +315,11 @@
                 resolvers.forEach(r => r.resolve());
                 return;
             }
+            if (!cachedBundle) {
+                const err = new Error('尚未成功拉取服务端配置，已拒绝写入以防默认值覆盖云端数据');
+                resolvers.forEach(r => r.reject(err));
+                return;
+            }
             try {
                 const sendPut = () => apiRequest('/v1/settings', {
                     method: 'PUT',
@@ -316,7 +331,7 @@
                     res = await sendPut();
                 } catch (err) {
                     if (err?.status === 409) {
-                        // 遇到乐观锁版本冲突（另一端刚写入）：同步最新版本号后安全重试一次
+                        // 仅在本地确实已加载过服务端配置时，才允许同步版本号重试一次
                         if (Number.isFinite(Number(err?.data?.currentRevision))) {
                             settingsRevision = Number(err.data.currentRevision);
                         } else {

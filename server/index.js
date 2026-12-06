@@ -15,6 +15,7 @@ import { openDatabase } from './db/database.js';
 import { createUsersRepo } from './db/users-repo.js';
 import { createDataRepo } from './db/data-repo.js';
 import { createUserEventBus } from './services/event-bus.js';
+import { createAutoBackupService } from './services/auto-backup.js';
 import { createUserAcpPool } from './acp/acp-pool.js';
 import { authenticateRequest, sendJson } from './http-utils.js';
 import { createAuthAdminHandler } from './routes/auth-admin.js';
@@ -34,6 +35,8 @@ export const createRphubServer = (overrides = {}) => {
     const dataRepo = createDataRepo(db, config);
     const eventBus = createUserEventBus();
     const acpPool = createUserAcpPool({ config, log });
+    const autoBackup = createAutoBackupService({ db, config, usersRepo, log });
+    autoBackup.start();
 
     const authAdmin = createAuthAdminHandler({ config, usersRepo, eventBus, acpPool });
     const llmProxy = createLlmProxyHandler({ config, dataRepo });
@@ -135,13 +138,14 @@ export const createRphubServer = (overrides = {}) => {
     server.requestTimeout = 0;
 
     const close = async () => {
+        autoBackup.stop();
         eventBus.dispose();
         await acpPool.disposeAll();
         await new Promise(resolve => server.close(() => resolve()));
         try { db.close(); } catch { }
     };
 
-    return { server, config, db, usersRepo, dataRepo, eventBus, acpPool, close };
+    return { server, config, db, usersRepo, dataRepo, eventBus, acpPool, autoBackup, close };
 };
 
 // 直接执行时启动 HTTP 服务

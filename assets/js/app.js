@@ -4427,9 +4427,11 @@ let removedProviderConfigCleared = false;
                     }
                 }).catch(() => {});
 
+                return true;
             } catch (e) {
                 console.error('Failed to load saved data', e);
-                showToast('加载保存的数据失败', 'error');
+                showToast('加载保存的数据失败，已中止初始化以保护服务端配置，请刷新重试', 'error', 6000);
+                return false;
             }
         };
 
@@ -16265,7 +16267,11 @@ let removedProviderConfigCleared = false;
             if (_bootstrappedAppData) return;
             _bootstrappedAppData = true;
 
-            await loadData();
+            const loadedOk = await loadData();
+            if (!loadedOk) {
+                _bootstrappedAppData = false;
+                return;
+            }
             if (serverAuth.enabled) syncSecretStatusFromServer();
             fetchQuota(); // Fetch quota after saved settings are loaded
 
