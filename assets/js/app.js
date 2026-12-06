@@ -3451,6 +3451,10 @@ let removedProviderConfigCleared = false;
         const hasOpenedSquare = ref(false);
         const isSquareLoading = ref(true);
         const squareUrl = ref('https://rphforum.zeabur.app/');
+        // 浏览器仅在安全上下文（HTTPS / localhost / 127.0.0.1）提供 crypto.randomUUID；
+        // 若外层 RP-HUB 通过局域网 HTTP 打开，万相广场 iframe 内一键导入会因 crypto.randomUUID 缺失报错。
+        const isSquareInsecureContext = computed(() => typeof window !== 'undefined' && window.isSecureContext === false);
+        const squareInsecureNoticeDismissed = ref(false);
 
         const onSquareLoad = () => {
             isSquareLoading.value = false;
@@ -16349,7 +16353,7 @@ let removedProviderConfigCleared = false;
             chatRoundStats, conversationBodyLength, summaryCompressedBodyLength, summaryCompressionRate,
             editingCharacter, editingPreset, editingUiTemplate, toasts, chatContainer, isChatFullscreen, isMobileKeyboardOpen, inputBox, messageElements,
             isGeneratorLoading, generatorUrl, onGeneratorLoad, // Generator exports
-            hasOpenedSquare, isSquareLoading, squareUrl, onSquareLoad, // Square exports
+            hasOpenedSquare, isSquareLoading, squareUrl, onSquareLoad, isSquareInsecureContext, squareInsecureNoticeDismissed, // Square exports
             isNovelLoading, novelUrl, onNovelLoad, // Novel exports
             editorTab, characterDisplayLimit, hasOpenedCharacterManager, isDesktopCharacterLayout, characterGridView, characterDeck, useCharacterDeck, displayedCharacters, loadMoreCharacters, getCharacterWICount, getCharacterRegexCount,
             isAutoImageGenEnabled,
