@@ -96,15 +96,30 @@ try {
     const remoteId = imp.data.remote_id;
     assert.ok(remoteId);
 
-    // 4b. 验证第一次导入后角色卡（含世界书、正则、备用开场白、PNG 头像）完整写入
+    // 4b. 验证第一次导入后角色卡（含世界书、正则、备用开场白、PNG 头像）完整写入及头像元数据/接口
     const listAfterFirst = await call('/sync/list', { headers: { 'X-API-Key': syncKey } });
     assert.equal(listAfterFirst.status, 200);
     assert.equal(listAfterFirst.data.cards.length, 1);
+    assert.equal(listAfterFirst.data.cards[0].has_avatar, true);
+    assert.ok(listAfterFirst.data.cards[0].avatar_url.startsWith('/api/sync/avatar/'));
     assert.equal(listAfterFirst.data.cards[0].card_data.data.character_book.entries.length, 1);
     assert.equal(listAfterFirst.data.cards[0].card_data.data.extensions.regex_scripts.length, 1);
     assert.deepEqual(listAfterFirst.data.cards[0].card_data.data.alternate_greetings, ['Good evening, traveler.']);
 
-    // 5. 同 card_id 再次导入应幂等更新而非重复创建
+    const avatarUnauth = await fetch(`${baseUrl}${listAfterFirst.data.cards[0].avatar_url}`);
+    assert.equal(avatarUnauth.status, 401);
+    const avatarOk = await fetch(`${baseUrl}${listAfterFirst.data.cards[0].avatar_url}`, {
+        headers: { 'X-API-Key': syncKey }
+    });
+    assert.equal(avatarOk.status, 200);
+    const avatarBytes = Buffer.from(await avatarOk.arrayBuffer());
+    assert.deepEqual(avatarBytes, Buffer.from(TINY_PNG_BASE64, 'base64'));
+    const avatarMissing = await call('/api/sync/avatar/non-existent-uuid', {
+        headers: { 'X-API-Key': syncKey }
+    });
+    assert.equal(avatarMissing.status, 404);
+
+    // 5. 同 card_id 再次导入应幂等更新而非重复创建；不同 card_id 但同名也应去重复用
     const imp2 = await call('/api/sync/import', {
         method: 'POST',
         headers: { 'X-API-Key': syncKey },
@@ -118,28 +133,68 @@ try {
     assert.equal(imp2.status, 200);
     assert.equal(imp2.data.remote_id, remoteId);
 
+    const impByName = await call('/api/sync/import', {
+        method: 'POST',
+        headers: { 'X-API-Key': syncKey },
+        body: {
+            card_id: '99999999-8888-7777-6666-555555555555',
+            name: '  aria updated ',
+            tags: ['Fantasy', 'Deduped'],
+            card_data: { spec: 'chara_card_v2', data: { name: 'Aria Updated', description: 'Deduped bio' } }
+        }
+    });
+    assert.equal(impByName.status, 200);
+    assert.equal(impByName.data.remote_id, remoteId);
+
     // 6. 验证 /sync/list 与用户角色列表均可见且头像已落盘为 /api/v1/files/...
     const listRes = await call('/api/sync/list', { headers: { 'X-API-Key': syncKey } });
     assert.equal(listRes.status, 200);
     assert.equal(listRes.data.cards.length, 1);
-    assert.equal(listRes.data.cards[0].name, 'Aria Updated');
-    assert.deepEqual(listRes.data.cards[0].tags, ['Fantasy', 'Archmage']);
+    assert.equal(listRes.data.cards[0].name, 'aria updated');
+    assert.deepEqual(listRes.data.cards[0].tags, ['Fantasy', 'Deduped']);
 
     const userChars = await call('/v1/characters', { headers: { Authorization: `Bearer ${adminToken}` } });
     assert.equal(userChars.status, 200);
     assert.equal(userChars.data.characters.length, 1);
     assert.ok(String(userChars.data.characters[0].avatar).startsWith('/api/v1/files/'));
 
+    // 6b. 管理员后台可读取、自定义保存并随机重置同步密钥且无需重启立即生效
+    const adminInfo = await call('/v1/admin/users', { headers: { Authorization: `Bearer ${adminToken}` } });
+    assert.equal(adminInfo.status, 200);
+    assert.equal(adminInfo.data.system.cardvaultSyncApiKey, syncKey);
+
+    const customKey = 'rph_sync_custom_secret_2026';
+    const saveCustom = await call('/v1/admin/system', {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: { cardvaultSyncApiKey: customKey }
+    });
+    assert.equal(saveCustom.status, 200);
+    assert.equal(saveCustom.data.system.cardvaultSyncApiKey, customKey);
+    assert.equal((await call('/sync/list', { headers: { 'X-API-Key': syncKey } })).status, 401);
+    assert.equal((await call('/sync/list', { headers: { 'X-API-Key': customKey } })).status, 200);
+
+    const rotated = await call('/v1/admin/system', {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: { rotateCardvaultSyncKey: true }
+    });
+    assert.equal(rotated.status, 200);
+    const activeKey = rotated.data.system.cardvaultSyncApiKey;
+    assert.ok(activeKey.startsWith('rph_sync_') && activeKey !== customKey);
+    assert.equal((await call('/sync/list', { headers: { 'X-API-Key': customKey } })).status, 401);
+    assert.equal((await call('/sync/list', { headers: { 'X-API-Key': activeKey } })).status, 200);
+
     // 7. 删除接口校验
     const delRes = await call('/sync/delete', {
         method: 'POST',
-        headers: { 'X-API-Key': syncKey },
-        body: { remote_ids: [remoteId], card_ids: [cardVaultId] }
+        headers: { 'X-API-Key': activeKey },
+        body: { remote_ids: [remoteId], card_ids: ['99999999-8888-7777-6666-555555555555'] }
     });
     assert.equal(delRes.status, 200);
     assert.equal(delRes.data.deleted_count, 1);
 
-    const afterDel = await call('/sync/list', { headers: { 'X-API-Key': syncKey } });
+    const afterDel = await call('/sync/list', { headers: { 'X-API-Key': activeKey } });
     assert.equal(afterDel.data.cards.length, 0);
 
     console.log('RP-Hub CardVault sync integration test PASSED!');

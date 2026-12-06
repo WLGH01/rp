@@ -1,5 +1,7 @@
 // 认证（注册/登录/登出/改密/会话）与管理员账号管理路由（含首账号超级管理员、公开注册开关与邀请码）。
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { getClientIp } from '../config.js';
 import { buildSessionCookie, readJsonBody, sendJson } from '../http-utils.js';
 import { hashPassword, sha256Hex, signJwt, verifyPassword } from '../security/crypto.js';
@@ -7,6 +9,22 @@ import { hashPassword, sha256Hex, signJwt, verifyPassword } from '../security/cr
 const AUTH_BODY_LIMIT = 64 * 1024;
 
 export const createAuthAdminHandler = ({ config, usersRepo, eventBus, acpPool }) => {
+    const getCardvaultSyncKey = () => String(
+        usersRepo.getSystemOption('cardvault_sync_api_key', '') || config.cardvaultSyncApiKey || ''
+    ).trim();
+
+    const persistCardvaultSyncKey = (nextKey) => {
+        usersRepo.setSystemOption('cardvault_sync_api_key', nextKey);
+        try {
+            if (config.dataDir) {
+                fs.mkdirSync(config.dataDir, { recursive: true });
+                const keyFile = path.join(config.dataDir, '.cardvault_sync_key');
+                fs.writeFileSync(keyFile, `${nextKey}\n`, { mode: 0o600 });
+                try { fs.chmodSync(keyFile, 0o600); } catch { }
+            }
+        } catch { }
+    };
+
     const authAttempts = new Map(); // ip -> { count, resetAt }
     const checkAuthRateLimit = (ip, maxAttempts = 20, windowMs = 15 * 60 * 1000) => {
         const now = Date.now();
@@ -186,7 +204,8 @@ export const createAuthAdminHandler = ({ config, usersRepo, eventBus, acpPool })
                     invites: usersRepo.listInviteCodes(),
                     system: {
                         allowRegistration: usersRepo.isRegistrationOpen(),
-                        activeAcpUsers: acpPool.size()
+                        activeAcpUsers: acpPool.size(),
+                        cardvaultSyncApiKey: getCardvaultSyncKey()
                     }
                 });
             }
@@ -223,9 +242,37 @@ export const createAuthAdminHandler = ({ config, usersRepo, eventBus, acpPool })
                         ipAddress: getClientIp(req, config)
                     });
                 }
+                if (body?.rotateCardvaultSyncKey === true) {
+                    const nextKey = `rph_sync_${crypto.randomBytes(24).toString('hex')}`;
+                    persistCardvaultSyncKey(nextKey);
+                    usersRepo.writeAuditLog({
+                        actorUserId: auth.user.id,
+                        action: 'admin_rotate_cardvault_sync_key',
+                        detail: { preview: `${nextKey.slice(0, 10)}...` },
+                        ipAddress: getClientIp(req, config)
+                    });
+                } else if (typeof body?.cardvaultSyncApiKey === 'string') {
+                    const trimmed = body.cardvaultSyncApiKey.trim();
+                    if (trimmed.length < 12 || trimmed.length > 256) {
+                        return sendJson(req, res, config, 400, {
+                            ok: false,
+                            error: '同步密钥长度需为 12-256 位'
+                        });
+                    }
+                    persistCardvaultSyncKey(trimmed);
+                    usersRepo.writeAuditLog({
+                        actorUserId: auth.user.id,
+                        action: 'admin_update_cardvault_sync_key',
+                        detail: { length: trimmed.length },
+                        ipAddress: getClientIp(req, config)
+                    });
+                }
                 return sendJson(req, res, config, 200, {
                     ok: true,
-                    system: { allowRegistration: usersRepo.isRegistrationOpen() }
+                    system: {
+                        allowRegistration: usersRepo.isRegistrationOpen(),
+                        cardvaultSyncApiKey: getCardvaultSyncKey()
+                    }
                 });
             }
 

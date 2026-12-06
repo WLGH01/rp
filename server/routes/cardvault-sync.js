@@ -5,6 +5,8 @@
 //   POST /sync/delete | /api/sync/delete
 
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { buildCorsHeaders } from '../config.js';
 import { readJsonBody, sendJson } from '../http-utils.js';
 
 const SYNC_LIST_PATHS = new Set(['/sync/list', '/api/sync/list']);
@@ -131,11 +133,16 @@ const toCardVaultItem = (char = {}) => {
     const altGreetings = Array.isArray(char.alternate_greetings)
         ? char.alternate_greetings.map(String).filter(s => s.trim().length > 0)
         : [];
+    const rawAvatar = String(char.avatar || '').trim();
+    const uuid = String(char.uuid || '');
+    const hasAvatar = Boolean(rawAvatar);
 
     return {
-        remote_id: String(char.uuid || ''),
+        remote_id: uuid,
         card_id: char.cardvaultCardId ? String(char.cardvaultCardId) : undefined,
         name: String(char.name || '未命名角色'),
+        has_avatar: hasAvatar,
+        avatar_url: hasAvatar && uuid ? `/api/sync/avatar/${encodeURIComponent(uuid)}` : '',
         tags,
         card_data: {
             spec: 'chara_card_v2',
@@ -175,17 +182,22 @@ export const createCardvaultSyncHandler = ({ config, dataRepo, usersRepo, eventB
         return activeUsers.find(u => u.role === 'admin') || activeUsers[0];
     };
 
+    const getActiveSyncKey = () => String(
+        usersRepo?.getSystemOption?.('cardvault_sync_api_key', '') || config.cardvaultSyncApiKey || ''
+    ).trim();
+
     return async (req, res, url) => {
         const p = url.pathname;
         const isList = req.method === 'GET' && SYNC_LIST_PATHS.has(p);
         const isImport = req.method === 'POST' && SYNC_IMPORT_PATHS.has(p);
         const isDelete = req.method === 'POST' && SYNC_DELETE_PATHS.has(p);
+        const avatarMatch = req.method === 'GET' ? /^\/(?:api\/)?sync\/avatar\/([^/?#]+)$/.exec(p) : null;
 
-        if (!isList && !isImport && !isDelete) {
+        if (!isList && !isImport && !isDelete && !avatarMatch) {
             return false;
         }
 
-        const expectedKey = String(config.cardvaultSyncApiKey || '').trim();
+        const expectedKey = getActiveSyncKey();
         const providedKey = String(req.headers['x-api-key'] || '').trim();
         if (!expectedKey || !timingSafeEqualString(providedKey, expectedKey)) {
             return sendJson(req, res, config, 401, { ok: false, error: 'Invalid X-API-Key' });
@@ -197,6 +209,56 @@ export const createCardvaultSyncHandler = ({ config, dataRepo, usersRepo, eventB
                 ok: false,
                 error: 'RP-Hub 尚未初始化任何活跃用户账号，请先在 RP-Hub 完成首次注册'
             });
+        }
+
+        if (avatarMatch) {
+            const charUuid = decodeURIComponent(avatarMatch[1]);
+            const char = dataRepo.getCharacter(user.id, charUuid);
+            const rawAvatar = String(char?.avatar || '').trim();
+            if (!char || !rawAvatar) {
+                return sendJson(req, res, config, 404, { ok: false, error: 'Avatar not found' });
+            }
+
+            const fileMatch = /^(?:\/api)?\/v1\/files\/([^/?#]+)/.exec(rawAvatar);
+            if (fileMatch) {
+                const file = dataRepo.getMediaFileForUser(user.id, decodeURIComponent(fileMatch[1]));
+                if (!file || !fs.existsSync(file.absPath)) {
+                    return sendJson(req, res, config, 404, { ok: false, error: 'Avatar file missing' });
+                }
+                const stat = fs.statSync(file.absPath);
+                res.writeHead(200, {
+                    'Content-Type': file.mime || 'image/png',
+                    'Content-Length': stat.size,
+                    'Cache-Control': 'private, max-age=300',
+                    'X-Content-Type-Options': 'nosniff',
+                    ...buildCorsHeaders(req, config)
+                });
+                const stream = fs.createReadStream(file.absPath);
+                stream.on('error', () => {
+                    if (!res.writableEnded) res.destroy();
+                });
+                stream.pipe(res);
+                return true;
+            }
+
+            const dataUrlMatch = /^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=\s]+)$/i.exec(rawAvatar);
+            if (dataUrlMatch) {
+                const buf = Buffer.from(dataUrlMatch[2].replace(/\s+/g, ''), 'base64');
+                if (!buf.length) {
+                    return sendJson(req, res, config, 404, { ok: false, error: 'Empty avatar data' });
+                }
+                res.writeHead(200, {
+                    'Content-Type': dataUrlMatch[1].toLowerCase(),
+                    'Content-Length': buf.length,
+                    'Cache-Control': 'private, max-age=300',
+                    'X-Content-Type-Options': 'nosniff',
+                    ...buildCorsHeaders(req, config)
+                });
+                res.end(buf);
+                return true;
+            }
+
+            return sendJson(req, res, config, 404, { ok: false, error: 'Unsupported avatar format' });
         }
 
         if (isList) {
@@ -212,11 +274,18 @@ export const createCardvaultSyncHandler = ({ config, dataRepo, usersRepo, eventB
             const rawCardData = body?.card_data && typeof body.card_data === 'object' ? body.card_data : {};
             const inner = rawCardData.data && typeof rawCardData.data === 'object' ? rawCardData.data : rawCardData;
             const incomingCardId = String(body?.card_id || '').trim();
+            const incomingName = String(body?.name || inner.name || '').trim();
 
             const existingList = dataRepo.listCharacters(user.id);
-            const matched = existingList.find(
+            let matched = existingList.find(
                 c => (incomingCardId && (c.cardvaultCardId === incomingCardId || c.uuid === incomingCardId))
             );
+            if (!matched && incomingName) {
+                const targetNameLower = incomingName.toLowerCase();
+                matched = existingList.find(
+                    c => String(c.name || '').trim().toLowerCase() === targetNameLower
+                );
+            }
 
             const worldRaw = inner.character_book || rawCardData.character_book || null;
             let worldList = [];
@@ -244,7 +313,7 @@ export const createCardvaultSyncHandler = ({ config, dataRepo, usersRepo, eventB
                 ...(matched || {}),
                 uuid,
                 ...(incomingCardId ? { cardvaultCardId: incomingCardId } : {}),
-                name: String(body?.name || inner.name || matched?.name || '未命名角色').slice(0, 120),
+                name: (String(body?.name || inner.name || matched?.name || '未命名角色').trim() || '未命名角色').slice(0, 120),
                 description: String(inner.description ?? matched?.description ?? ''),
                 personality: String(inner.personality ?? matched?.personality ?? ''),
                 scenario: String(inner.scenario ?? matched?.scenario ?? ''),

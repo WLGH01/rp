@@ -1224,6 +1224,10 @@ let removedProviderConfigCleared = false;
             invites: [],
             allowRegistration: false,
             activeAcpUsers: 0,
+            cardvaultSyncKey: '',
+            cardvaultSyncKeyDraft: '',
+            showCardvaultSyncKey: false,
+            savingCardvaultSyncKey: false,
             newUser: { username: '', displayName: '', password: '', role: 'user', acpEnabled: false, storageQuotaMb: 1024 },
             newInviteNote: ''
         });
@@ -1261,6 +1265,8 @@ let removedProviderConfigCleared = false;
                 adminState.invites = Array.isArray(res.invites) ? res.invites : [];
                 adminState.allowRegistration = Boolean(res.system?.allowRegistration);
                 adminState.activeAcpUsers = Number(res.system?.activeAcpUsers) || 0;
+                adminState.cardvaultSyncKey = String(res.system?.cardvaultSyncApiKey || '');
+                adminState.cardvaultSyncKeyDraft = adminState.cardvaultSyncKey;
             } catch (error) {
                 showToast(error?.message || '加载管理员列表失败', 'error');
             } finally {
@@ -1411,6 +1417,72 @@ let removedProviderConfigCleared = false;
                 showToast(adminState.allowRegistration ? '已开启公开注册' : '已关闭公开注册', 'success');
             } catch (error) {
                 showToast(error?.message || '更新注册开关失败', 'error');
+            }
+        };
+        const copyTextSafely = async (text) => {
+            if (!text) return false;
+            try {
+                if (navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(text);
+                    return true;
+                }
+            } catch { }
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                const ok = document.execCommand('copy');
+                document.body.removeChild(ta);
+                return ok;
+            } catch {
+                return false;
+            }
+        };
+        const adminCopyCardvaultSyncKey = async () => {
+            const key = String(adminState.cardvaultSyncKey || '').trim();
+            if (!key) {
+                showToast('尚未生成同步密钥', 'warning');
+                return;
+            }
+            const ok = await copyTextSafely(key);
+            showToast(ok ? '已复制 CardVault 同步密钥' : '当前环境不支持自动复制，请显示后手动复制', ok ? 'success' : 'warning');
+        };
+        const adminSaveCardvaultSyncKey = async () => {
+            const trimmed = String(adminState.cardvaultSyncKeyDraft || '').trim();
+            if (trimmed.length < 12 || trimmed.length > 256) {
+                showToast('同步密钥长度需为 12-256 位', 'warning');
+                return;
+            }
+            adminState.savingCardvaultSyncKey = true;
+            try {
+                const res = await serverClient.adminUpdateSystem({ cardvaultSyncApiKey: trimmed });
+                adminState.cardvaultSyncKey = String(res.system?.cardvaultSyncApiKey || trimmed);
+                adminState.cardvaultSyncKeyDraft = adminState.cardvaultSyncKey;
+                showToast('已保存 CardVault 同步密钥并立即生效', 'success');
+            } catch (error) {
+                showToast(error?.message || '保存同步密钥失败', 'error');
+            } finally {
+                adminState.savingCardvaultSyncKey = false;
+            }
+        };
+        const adminRotateCardvaultSyncKey = async () => {
+            if (!window.confirm('重置后旧密钥会立即失效，需要在 CardVault 中更新为新密钥，确定继续？')) {
+                return;
+            }
+            adminState.savingCardvaultSyncKey = true;
+            try {
+                const res = await serverClient.adminUpdateSystem({ rotateCardvaultSyncKey: true });
+                adminState.cardvaultSyncKey = String(res.system?.cardvaultSyncApiKey || '');
+                adminState.cardvaultSyncKeyDraft = adminState.cardvaultSyncKey;
+                const copied = await copyTextSafely(adminState.cardvaultSyncKey);
+                showToast(copied ? '已重置同步密钥并复制到剪贴板' : '已重置同步密钥并立即生效', 'success');
+            } catch (error) {
+                showToast(error?.message || '重置同步密钥失败', 'error');
+            } finally {
+                adminState.savingCardvaultSyncKey = false;
             }
         };
         const adminCreateUserAccount = async () => {
@@ -16832,6 +16904,7 @@ let removedProviderConfigCleared = false;
             serverAuth, adminState, currentProviderMaskedKey, clearCurrentProviderSecret,
             submitServerAuth, logoutServerAccount, submitChangePassword, revokeServerSession,
             refreshServerAccountInfo, refreshAdminPanel, adminToggleRegistration,
+            adminCopyCardvaultSyncKey, adminSaveCardvaultSyncKey, adminRotateCardvaultSyncKey,
             adminCreateUserAccount, adminPatchUser, adminResetUserPassword,
             adminGenerateInvite, adminRevokeInvite,
             showCharacterExportModal, openCharacterExportModal, confirmCharacterExport, // Character Export Modal
