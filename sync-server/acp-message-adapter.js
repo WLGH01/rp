@@ -205,6 +205,7 @@ const normalizeEntryTextForFingerprint = (entry) => {
             .replace(/\[M\d{1,6}\]/g, '');
     } else if (entry?.role === 'user') {
         text = text
+            .replace(/<ephemeral_preset_context>[\s\S]*?<\/ephemeral_preset_context>/gi, '')
             .replace(/<next_response>[\s\S]*?<\/next_response>/gi, '')
             .replace(/<enhanced_memory_recall>[\s\S]*?<\/enhanced_memory_recall>/gi, '')
             .replace(/<ui_template_state_context>[\s\S]*?<\/ui_template_state_context>/gi, '')
@@ -327,6 +328,29 @@ export const buildAcpPromptBlocks = ({ entries, leadingSystem = [], trailingSyst
     return [{ type: 'text', text: combinedText }, ...blocks];
 };
 
+const BALANCED_SHORT_ANCHOR_MAX_CHARS = 900;
+const CORE_TAIL_ANCHOR_RE = /<FORMAT>|# 终审执行规则|# 终局执行命令|<ry_rule_demographic_decoupling>/i;
+
+export const resolveTrailingDedupPolicy = ({
+    deduplicateTrailingNotes = false,
+    trailingDedupMode = '',
+    trailingRefreshInterval = 0
+} = {}) => {
+    const rawMode = String(trailingDedupMode || '').trim().toLowerCase();
+    const mode = (rawMode === 'off' || rawMode === 'balanced' || rawMode === 'full')
+        ? rawMode
+        : (deduplicateTrailingNotes ? 'full' : 'off');
+    const parsedRefresh = Math.floor(Number(trailingRefreshInterval) || 0);
+    const refreshInterval = mode === 'off'
+        ? 0
+        : (parsedRefresh > 0 ? Math.max(2, Math.min(50, parsedRefresh)) : 0);
+    return { mode, refreshInterval };
+};
+
+const isProtectedShortTailAnchor = (cleanNote) => (
+    cleanNote.length <= BALANCED_SHORT_ANCHOR_MAX_CHARS || CORE_TAIL_ANCHOR_RE.test(cleanNote)
+);
+
 const collectSystemNoteHashes = ({ entries = [], trailingNotes = [] }) => {
     const hashes = new Set();
     for (const entry of entries) {
@@ -343,15 +367,25 @@ const collectSystemNoteHashes = ({ entries = [], trailingNotes = [] }) => {
     return hashes;
 };
 
-const takeUnseenSystemNotes = (notes, seenHashes, deduplicate = false) => {
+const takeUnseenSystemNotes = (notes, seenHashes, { mode = 'off', forceRefresh = false } = {}) => {
     const out = [];
     for (const note of (Array.isArray(notes) ? notes : [])) {
         const clean = trimNormalized(note);
         if (!clean) continue;
         const digest = sha256(clean);
-        if (deduplicate && seenHashes.has(digest)) continue;
+        const alreadySent = seenHashes.has(digest);
         seenHashes.add(digest);
-        out.push(clean);
+        if (mode === 'off' || forceRefresh) {
+            out.push(clean);
+            continue;
+        }
+        if (mode === 'balanced' && isProtectedShortTailAnchor(clean)) {
+            out.push(clean);
+            continue;
+        }
+        if (!alreadySent) {
+            out.push(clean);
+        }
     }
     return out;
 };
@@ -359,14 +393,25 @@ const takeUnseenSystemNotes = (notes, seenHashes, deduplicate = false) => {
 /**
  * 综合当前请求与已缓存会话状态，决策是「增量续聊」还是「新建会话」。
  */
-export const planAcpTurn = ({ messages, previousSession = null, resetSession = false, deduplicateTrailingNotes = false }) => {
+export const planAcpTurn = ({
+    messages,
+    previousSession = null,
+    resetSession = false,
+    deduplicateTrailingNotes = false,
+    trailingDedupMode = '',
+    trailingRefreshInterval = 0
+}) => {
     const parsed = splitRphubMessages(messages);
     const { leadingSystem, dialogueEntries, trailingSystemNotes, systemPrompt, systemHash } = parsed;
     // Google Antigravity 上游会对 _meta.antigravity.systemPrompt.append 做严格风控（遇到 COT/长 RP 设定
     // 容易误返回 HTTP 429 RESOURCE_EXHAUSTED），因此 session/new 仅附带轻量纯引导，
     // 完整预设/世界书/COT 在新建会话的首轮 promptBlocks 中下发，效果一致且不触发假 429。
     const sessionSystemPrompt = buildAcpSessionFraming();
-    const dedupEnabled = Boolean(deduplicateTrailingNotes);
+    const policy = resolveTrailingDedupPolicy({
+        deduplicateTrailingNotes,
+        trailingDedupMode,
+        trailingRefreshInterval
+    });
 
     const canReuse = Boolean(
         !resetSession
@@ -380,11 +425,22 @@ export const planAcpTurn = ({ messages, previousSession = null, resetSession = f
 
     if (canReuse) {
         const sentSystemNoteHashes = new Set(previousSession.sentSystemNoteHashes || []);
+        const prevTurnsSinceRefresh = Math.max(0, Math.floor(Number(previousSession.reuseTurnsSinceTrailingRefresh) || 0));
+        const nextTurns = prevTurnsSinceRefresh + 1;
+        const shouldForceRefresh = policy.mode !== 'off' && policy.refreshInterval > 0 && nextTurns >= policy.refreshInterval;
+        const nextReuseTurnsSinceRefresh = (policy.mode === 'off' || shouldForceRefresh) ? 0 : nextTurns;
+
         const deltaEntries = dialogueEntries.slice(previousSession.confirmedPrefixCount).map((entry) => ({
             ...entry,
-            precedingSystemNotes: takeUnseenSystemNotes(entry.precedingSystemNotes, sentSystemNoteHashes, dedupEnabled)
+            precedingSystemNotes: takeUnseenSystemNotes(entry.precedingSystemNotes, sentSystemNoteHashes, {
+                mode: policy.mode,
+                forceRefresh: shouldForceRefresh
+            })
         }));
-        const incrementalTrailingNotes = takeUnseenSystemNotes(trailingSystemNotes, sentSystemNoteHashes, dedupEnabled);
+        const incrementalTrailingNotes = takeUnseenSystemNotes(trailingSystemNotes, sentSystemNoteHashes, {
+            mode: policy.mode,
+            forceRefresh: shouldForceRefresh
+        });
         const promptBlocks = buildAcpPromptBlocks({
             entries: deltaEntries,
             trailingSystemNotes: incrementalTrailingNotes,
@@ -399,6 +455,9 @@ export const planAcpTurn = ({ messages, previousSession = null, resetSession = f
             promptBlocks,
             dialogueEntries,
             sentSystemNoteHashes,
+            reuseTurnsSinceTrailingRefresh: nextReuseTurnsSinceRefresh,
+            trailingRefreshed: shouldForceRefresh,
+            trailingDedupMode: policy.mode,
             inputEntryCount: dialogueEntries.length
         };
     }
@@ -422,6 +481,9 @@ export const planAcpTurn = ({ messages, previousSession = null, resetSession = f
         promptBlocks,
         dialogueEntries,
         sentSystemNoteHashes,
+        reuseTurnsSinceTrailingRefresh: 0,
+        trailingRefreshed: false,
+        trailingDedupMode: policy.mode,
         inputEntryCount: dialogueEntries.length
     };
 };

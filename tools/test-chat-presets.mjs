@@ -325,12 +325,29 @@ section('6b) 宏求值：静态预设留在前缀，逐轮动态宏分流到尾�
     assertTrue('含 {{roll 1d100}} 的骰池条目被识别为动态', detail.volatileEntries.has(byName.dice_pool));
     assertEqual('同条目内静态 setvar 不被同条目的 roll 传染', detail.volatileEntries.has(byName.cot_dice || byName.cot_after), false);
     assertEqual('下游消费静态 setvar 仍保留在稳定区', byName.cot_after.content, '思维=静态骰池思维');
-    assertTrue('含 {{LastUserMessage}} 的条目被识别为动态', detail.volatileEntries.has(byName.user_input));
+    assertTrue('含 {{LastUserMessage}} 的条目在默认模式下被识别为动态', detail.volatileEntries.has(byName.user_input));
     assertTrue('嵌套动态 setvar 传播到下游 getvar 条目', detail.volatileEntries.has(byName.nested_dyn));
     assertTrue('绿灯分流占位符条目被识别为动态', detail.volatileEntries.has(byName.shunt_slot));
     assertEqual('evaluateSillyTavernMacros 兼容返回同构数组',
         presets.evaluateSillyTavernMacros(macroEntries, { lastUserMessage: '测试输入', charName: '艾莉丝' }).length,
         detail.entries.length);
+
+    // 安全分流模式（replaceLastUserWithRef=true + lastGenerationType 不再误判为动态）
+    const safeEntries = [
+        { name: 'pace_len', role: 'system', content: 'CONTINUE GATE ({{lastGenerationType}}) {{setvar::cot_pace::字数}}' },
+        { name: 'user_input', role: 'system', content: '<USER_INPUT>{{LastUserMessage}}</USER_INPUT>' },
+        { name: 'dice_pool', role: 'system', content: 'R1={{roll 1d100}}' }
+    ];
+    const safeDetail = presets.evaluateSillyTavernMacrosDetailed(safeEntries, {
+        lastUserMessage: '敏感或普通用户输入原文',
+        replaceLastUserWithRef: true,
+        lastGenerationType: 'normal'
+    });
+    const safeByName = Object.fromEntries(safeDetail.entries.map(item => [item.name, item]));
+    assertEqual('lastGenerationType 不再把字数基线误判为动态条目', safeDetail.volatileEntries.has(safeByName.pace_len), false);
+    assertEqual('开启安全引用后 {{LastUserMessage}} 替换为静态指引且不重复裸露原文', safeByName.user_input.content, '<USER_INPUT>[当前用户输入见下方最新对话消息]</USER_INPUT>');
+    assertEqual('开启安全引用后仅含 LastUserMessage 的条目可稳定留在前缀区', safeDetail.volatileEntries.has(safeByName.user_input), false);
+    assertTrue('纯骰池 {{roll 1d100}} 仍可分流到当前用户消息', safeDetail.volatileEntries.has(safeByName.dice_pool));
 }
 
 // --- 7. 真实酒馆预设文件（可选）---

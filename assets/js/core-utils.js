@@ -1596,7 +1596,8 @@ window.RPHubUtils = {
      * 供上下文装配把动态条目移至历史末尾，避免污染 messages[0] 导致缓存与 ACP 会话复用每轮失效。
      * 不含 `{{` 的普通预设走 O(1) 快速路径原样返回，零性能与兼容性影响。
      */
-    const VOLATILE_PRESET_MACRO_RE = /^(?:lastusermessage|lastcharmessage|lastgenerationtype|random::|roll[:\s]|get_(?:global|preset|character|chat|message)_variable::|词条分流::)/i;
+    const VOLATILE_PRESET_MACRO_RE = /^(?:lastusermessage|lastcharmessage|random::|roll[:\s]|get_(?:global|preset|character|chat|message)_variable::|词条分流::)/i;
+    const VOLATILE_PRESET_MACRO_NO_USER_RE = /^(?:lastcharmessage|random::|roll[:\s]|get_(?:global|preset|character|chat|message)_variable::|词条分流::)/i;
     const findEnclosingSetvarKey = (text, offset) => {
         let depth = 0;
         for (let i = offset - 2; i >= 0; i -= 1) {
@@ -1650,7 +1651,11 @@ window.RPHubUtils = {
         seedMap(vars, context.characterVariables);
         seedMap(vars, context.chatVariables, true);
         seedMap(vars, context.initialVars);
-        const lastUserMessage = String(context.lastUserMessage || '');
+        const replaceLastUserWithRef = Boolean(context?.replaceLastUserWithRef);
+        const volatileRe = replaceLastUserWithRef ? VOLATILE_PRESET_MACRO_NO_USER_RE : VOLATILE_PRESET_MACRO_RE;
+        const lastUserMessage = replaceLastUserWithRef
+            ? '[当前用户输入见下方最新对话消息]'
+            : String(context.lastUserMessage || '');
         const lastCharMessage = String(context.lastCharMessage || '');
         const lastGenType = String(context.lastGenerationType || 'normal');
         const charName = String(context.charName || '');
@@ -1684,7 +1689,7 @@ window.RPHubUtils = {
                         }
                     };
 
-                    if (VOLATILE_PRESET_MACRO_RE.test(raw)) recordVolatile();
+                    if (volatileRe.test(raw)) recordVolatile();
 
                     if (lower === 'trim') { changed = true; return '\u0000TRIM\u0000'; }
                     if (lower === 'lastusermessage') { changed = true; return lastUserMessage; }

@@ -944,6 +944,10 @@
                                                     :class="acpState.lastSessionReused ? 'text-primary-600' : 'text-gray-500'">
                                                     {{ acpState.lastSessionReused ? '会话复用' : '新会话' }}
                                                 </span>
+                                                <span v-if="chatUsageSummary.latestCacheHitRate !== null"
+                                                    class="px-1.5 py-0.5 rounded-md bg-teal-50 text-teal-700 text-[10px] font-semibold tabular-nums">
+                                                    命中率 {{ formatCacheHitRate(chatUsageSummary.latestCacheHitRate) }}
+                                                </span>
                                             </div>
                                             <button type="button" @click="refreshAcpQuota()" :disabled="acpState.quotaLoading || acpState.authBusy"
                                                 class="flex-none inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-gray-200/80 text-gray-600 hover:text-primary-600 hover:border-primary-300 transition-colors disabled:opacity-50"
@@ -2333,14 +2337,39 @@
                                         </div>
                                     </label>
 
-                                    <label class="flex items-start gap-2.5 rounded-xl bg-white/80 border border-teal-100 px-3 py-2.5 cursor-pointer select-none">
-                                        <input v-model="settings.acpDeduplicateTrailingNotes" type="checkbox"
-                                            class="mt-0.5 h-4 w-4 rounded border-gray-300 text-teal-600 focus:ring-teal-500">
-                                        <div class="text-xs leading-relaxed">
-                                            <div class="font-semibold text-gray-700">启用增量尾注/深度注入去重（b93f241 缓存优化，默认关闭）</div>
-                                            <div class="text-[11px] text-gray-500">开启后复用 ACP 会话时，自动跳过同一会话已发过的静态深度注入或后置指令，仅发送变化内容；长对话建议配合下方「分代总结开新会话」防止规则失忆。</div>
+                                    <div class="rounded-xl bg-white/90 border border-teal-100 p-3 space-y-2.5">
+                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                            <div class="text-xs font-bold text-gray-700">缓存命中率控制（安全过审与 KV/ACP 缓存调节）</div>
+                                            <span v-if="chatUsageSummary.latestCacheHitRate !== null" class="text-[11px] font-semibold text-teal-700 tabular-nums">
+                                                最近命中率：{{ formatCacheHitRate(chatUsageSummary.latestCacheHitRate) }}
+                                            </span>
                                         </div>
-                                    </label>
+                                        <label class="flex items-start gap-2.5 cursor-pointer select-none">
+                                            <input v-model="settings.acpIsolateVolatileMacros" type="checkbox"
+                                                class="mt-0.5 h-4 w-4 rounded border-gray-300 text-teal-600 focus:ring-teal-500">
+                                            <div class="text-xs leading-relaxed">
+                                                <div class="font-semibold text-gray-700">预设动态宏安全分流（防污染 messages[0]，默认关闭）</div>
+                                                <div class="text-[11px] text-gray-500">关闭时完全保留原始预设顺序（与撤回 15f9a36 一致，最稳过审）；开启后将 <code class="font-mono">{{roll}}</code> 等逐轮随机数移入当前用户消息前部、并用静态占位替代 <code class="font-mono">{{LastUserMessage}}</code> 避免敏感原文在系统层重复裸露，让日月等预设也能在 ACP / 直连下吃到高缓存。</div>
+                                            </div>
+                                        </label>
+                                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs pt-1">
+                                            <div>
+                                                <label class="block text-[11px] font-bold text-gray-600 mb-1">ACP 尾注/注入去重模式（b93f241）</label>
+                                                <select v-model="settings.acpTrailingDedupMode"
+                                                    class="w-full h-9 bg-gray-50/70 border border-gray-200 rounded-lg px-2.5 text-gray-800 text-xs focus:bg-white focus:border-teal-500 focus:outline-none">
+                                                    <option value="off">关闭（每轮全发静态尾注 · 最稳过审/防失忆）</option>
+                                                    <option value="balanced">均衡保活（跳过长块，保留短格式/破限锚点 · 推荐）</option>
+                                                    <option value="full">极限去重（仅发动态项 · 最高命中率，需配分代总结）</option>
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label class="block text-[11px] font-bold text-gray-600 mb-1">每隔 N 轮重申 1 次完整尾注（0 = 不重申）</label>
+                                                <input v-model.number="settings.acpTrailingRefreshInterval" type="number" min="0" max="50" step="1"
+                                                    :disabled="settings.acpTrailingDedupMode === 'off'"
+                                                    class="w-full h-9 bg-gray-50/70 border border-gray-200 rounded-lg px-3 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none disabled:opacity-50">
+                                            </div>
+                                        </div>
+                                    </div>
 
                                     <div class="rounded-xl bg-white/90 border border-teal-100 p-3 space-y-2.5">
                                         <div class="flex flex-wrap items-center justify-between gap-2">

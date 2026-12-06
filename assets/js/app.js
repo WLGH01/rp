@@ -638,8 +638,11 @@ const app = createApp({
             acpRemoteToken: '',
             // 合规护栏：默认仅允许用户主动发起的主对话走 ACP，禁止后台辅助任务（记忆压缩/Tag/UI 模板/TTS 助手）自动高频调用 ACP。
             acpAllowAuxTasks: false,
-            // 默认关闭 b93f241 尾注/深度注入去重开关（可在 ACP 设置中随时开启）
+            // 默认关闭尾注去重与动态宏分流（可在 ACP 设置中按需调档控制命中率）
             acpDeduplicateTrailingNotes: false,
+            acpTrailingDedupMode: 'off',
+            acpTrailingRefreshInterval: 5,
+            acpIsolateVolatileMacros: false,
             // 长会话同窗分代总结与无缝新 ACP 会话（保持聊天框历史完整展示，对 AI 仅发前情总结+最近原文）
             acpAutoRolloverEnabled: false,
             acpRolloverFloorInterval: 30,
@@ -3542,7 +3545,9 @@ let removedProviderConfigCleared = false;
                     conversationKey,
                     assistantName: isMainChat ? String(currentCharacter.value?.name || '') : '',
                     resetSession: Boolean(rest.resetSession) || !isMainChat,
-                    deduplicateTrailingNotes: isMainChat && Boolean(settings.acpDeduplicateTrailingNotes),
+                    deduplicateTrailingNotes: isMainChat && settings.acpTrailingDedupMode !== 'off',
+                    trailingDedupMode: isMainChat ? String(settings.acpTrailingDedupMode || 'off') : 'off',
+                    trailingRefreshInterval: isMainChat ? (Number(settings.acpTrailingRefreshInterval) || 0) : 0,
                     stream: rest.stream,
                     timeoutMs: rest.timeoutMs,
                     signal: rest.signal,
@@ -4038,6 +4043,14 @@ let removedProviderConfigCleared = false;
                 }
                 settings.fontSize = normalizeFontSize(settings.fontSize);
                 settings.acpDeduplicateTrailingNotes = Boolean(settings.acpDeduplicateTrailingNotes);
+                if (!['off', 'balanced', 'full'].includes(String(settings.acpTrailingDedupMode || ''))) {
+                    settings.acpTrailingDedupMode = settings.acpDeduplicateTrailingNotes ? 'full' : 'off';
+                }
+                {
+                    const parsedRefresh = Math.round(Number(settings.acpTrailingRefreshInterval));
+                    settings.acpTrailingRefreshInterval = Number.isFinite(parsedRefresh) ? Math.max(0, Math.min(50, parsedRefresh)) : 5;
+                }
+                settings.acpIsolateVolatileMacros = Boolean(settings.acpIsolateVolatileMacros);
                 settings.acpAutoRolloverEnabled = Boolean(settings.acpAutoRolloverEnabled);
                 settings.acpRolloverFloorInterval = Math.max(4, Math.min(500, Math.round(Number(settings.acpRolloverFloorInterval) || 30)));
                 settings.acpRolloverKeepFloors = Math.max(0, Math.min(20, Math.round(Number(settings.acpRolloverKeepFloors) || 4)));
@@ -10277,11 +10290,13 @@ let removedProviderConfigCleared = false;
                 .map(normalizePreset)
                 .filter(p => isPresetEnabled(p) && p.content.trim());
             const latestAssistantMessage = [...chatHistory.value].reverse().find(message => message?.role === 'assistant');
+            const isolateVolatilePresetMacros = Boolean(settings.acpIsolateVolatileMacros);
             const macroEvalContext = {
                 lastUserMessage: String(latestUserMessage?.content || ''),
                 lastCharMessage: String(latestAssistantMessage?.content || ''),
                 charName: String(currentCharacter.value?.name || ''),
                 userName: String(user.name || ''),
+                replaceLastUserWithRef: isolateVolatilePresetMacros && Boolean(latestUserMessage),
                 globalVariables: tavernHelperRuntime?.api?.getVariables?.({ type: 'global' }) || {},
                 presetVariables: tavernHelperRuntime?.api?.getVariables?.({ type: 'preset' }) || {},
                 characterVariables: tavernHelperRuntime?.api?.getVariables?.({ type: 'character' }) || {},
@@ -10294,7 +10309,7 @@ let removedProviderConfigCleared = false;
                     volatileEntries: new Set()
                 };
             const enabledPresets = macroEval.entries;
-            const volatilePresetEntries = macroEval.volatileEntries || new Set();
+            const volatilePresetEntries = isolateVolatilePresetMacros ? (macroEval.volatileEntries || new Set()) : new Set();
             const writingStylePresets = enabledPresets.filter(p => p.name === BUILTIN_PRESETS.writingStyle.name);
             const cotPresets = enabledPresets.filter(p => p.name === 'COT');
             const systemPresets = enabledPresets.filter(p => p.name !== 'COT'
@@ -10307,10 +10322,10 @@ let removedProviderConfigCleared = false;
                 .map(p => p.content)
                 .join('\n\n');
             const allOtherPresets = systemPresets.filter(p => p.name !== '破限');
-            // 含逐轮动态宏（{{lastUserMessage}}/{{roll}}/{{random}} 等）的条目放到聊天历史末尾，
-            // 避免污染 messages[0] 导致 KV-Cache 与 ACP 会话复用每轮失效。
+            // 仅在显式开启「动态宏安全分流」时，才将含 {{roll}}/{{random}} 等逐轮变化条目的结果
+            // 放入当前用户消息前部（不新建末尾 system、不重复裸放用户敏感原文），默认关闭保持原始安全顺序。
             const otherPresets = allOtherPresets.filter(p => !volatilePresetEntries.has(p));
-            const trailingSystemPresets = allOtherPresets.filter(p => volatilePresetEntries.has(p));
+            const ephemeralVolatilePresets = allOtherPresets.filter(p => volatilePresetEntries.has(p));
 
             const charPrompt = getCurrentCharacterPrompt();
             const mesExample = currentCharacter.value.mes_example;
@@ -10606,6 +10621,30 @@ let removedProviderConfigCleared = false;
                 .filter(m => String(m.content || '').trim())
             );
             appendPendingUiTemplateCorrection(messages);
+            if (ephemeralVolatilePresets.length > 0) {
+                const ephemeralText = `<ephemeral_preset_context>\n${ephemeralVolatilePresets.map(p => p.content).join('\n\n---\n\n')}\n</ephemeral_preset_context>`;
+                let lastUserIdx = -1;
+                for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
+                    if (messages[idx]?.role === 'user') {
+                        lastUserIdx = idx;
+                        break;
+                    }
+                }
+                if (lastUserIdx >= 0) {
+                    const prevContent = messages[lastUserIdx].content;
+                    if (typeof prevContent === 'string') {
+                        messages[lastUserIdx] = {
+                            ...messages[lastUserIdx],
+                            content: prevContent ? `${prevContent}\n\n${ephemeralText}` : ephemeralText
+                        };
+                    } else if (Array.isArray(prevContent)) {
+                        messages[lastUserIdx] = {
+                            ...messages[lastUserIdx],
+                            content: [...prevContent, { type: 'text', text: `\n\n${ephemeralText}` }]
+                        };
+                    }
+                }
+            }
             appendNextResponsePrompt(messages, {
                 cotEnabled: cotPresets.length > 0,
                 useThinkingTag: usesThinkingCotTag(requestModel),
@@ -10654,12 +10693,6 @@ let removedProviderConfigCleared = false;
                 } else {
                     messages.push({ role: 'user', content: tailUiBlocks });
                 }
-            }
-            if (trailingSystemPresets.length > 0) {
-                messages.push({
-                    role: 'system',
-                    content: trailingSystemPresets.map(p => p.content).join('\n\n---\n\n')
-                });
             }
             messages = postprocessContextMessages(messages).map((message, index, array) => ({
                 ...message,

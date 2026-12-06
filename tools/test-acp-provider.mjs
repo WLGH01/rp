@@ -246,6 +246,75 @@ check('planAcpTurn 支持 deduplicateTrailingNotes 开关切换去重与全量�
     assert.ok(!p2On.promptBlocks[0].text.includes('静态后置规则：保持输出结构'));
     assert.ok(!p2On.promptBlocks[0].text.includes('静态深度注入世界书'));
     assert.ok(p2On.promptBlocks[0].text.includes('D100=58'));
+
+    const p3Off = planAcpTurn({ messages: t2Msgs, previousSession: sess1, deduplicateTrailingNotes: false });
+    assert.equal(p3Off.mode, 'reuse');
+
+    // balanced 均衡保活 + periodic refresh + <ephemeral_preset_context> 指纹剥离
+    const longRule = { role: 'system', content: '长静态铁律：' + '必须严格遵守的细则。'.repeat(180) };
+    const shortFormat = { role: 'system', content: '<FORMAT>\n<thinking></thinking><content></content>\n</FORMAT>' };
+    const bp1 = planAcpTurn({
+        messages: [
+            lead,
+            { role: 'user', content: '你好\n\n<ephemeral_preset_context>\nR1=12\n</ephemeral_preset_context>' },
+            longRule,
+            shortFormat,
+            { role: 'system', content: 'D100=12' }
+        ],
+        trailingDedupMode: 'balanced',
+        trailingRefreshInterval: 2
+    });
+    const bc1 = computeNextConfirmedPrefix({ dialogueEntries: bp1.dialogueEntries, assistantText: '第一回' });
+    const bp2 = planAcpTurn({
+        messages: [
+            lead,
+            { role: 'user', content: '你好' },
+            { role: 'assistant', content: '第一回' },
+            { role: 'user', content: '继续\n\n<ephemeral_preset_context>\nR1=77\n</ephemeral_preset_context>' },
+            longRule,
+            shortFormat,
+            { role: 'system', content: 'D100=77' }
+        ],
+        previousSession: {
+            sessionId: 'sess-bal-rp',
+            systemHash: bp1.systemHash,
+            ...bc1,
+            sentSystemNoteHashes: bp1.sentSystemNoteHashes,
+            reuseTurnsSinceTrailingRefresh: bp1.reuseTurnsSinceTrailingRefresh
+        },
+        trailingDedupMode: 'balanced',
+        trailingRefreshInterval: 2
+    });
+    assert.equal(bp2.mode, 'reuse', '剥离 <ephemeral_preset_context> 后历史 user 指纹应保持一致并复用会话');
+    assert.ok(!bp2.promptBlocks[0].text.includes('长静态铁律'), 'balanced 非刷新轮跳过长块');
+    assert.ok(bp2.promptBlocks[0].text.includes('<FORMAT>'), 'balanced 保留短格式锚点');
+    assert.equal(bp2.reuseTurnsSinceTrailingRefresh, 1);
+
+    const bc2 = computeNextConfirmedPrefix({ dialogueEntries: bp2.dialogueEntries, assistantText: '第二回' });
+    const bp3 = planAcpTurn({
+        messages: [
+            lead,
+            { role: 'user', content: '你好' },
+            { role: 'assistant', content: '第一回' },
+            { role: 'user', content: '继续' },
+            { role: 'assistant', content: '第二回' },
+            { role: 'user', content: '第三回' },
+            longRule,
+            shortFormat,
+            { role: 'system', content: 'D100=99' }
+        ],
+        previousSession: {
+            sessionId: 'sess-bal-rp',
+            systemHash: bp2.systemHash,
+            ...bc2,
+            sentSystemNoteHashes: bp2.sentSystemNoteHashes,
+            reuseTurnsSinceTrailingRefresh: bp2.reuseTurnsSinceTrailingRefresh
+        },
+        trailingDedupMode: 'balanced',
+        trailingRefreshInterval: 2
+    });
+    assert.ok(bp3.promptBlocks[0].text.includes('长静态铁律'), '到达刷新周期时重申完整静态尾注');
+    assert.equal(bp3.reuseTurnsSinceTrailingRefresh, 0);
 });
 
 await checkAsync('RPHubStoryBranches 长会话分代总结纯函数与分支持久化正确性', async () => {

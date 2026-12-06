@@ -1098,6 +1098,8 @@ export class AcpRuntimeBridge {
         assistantName = '',
         resetSession = false,
         deduplicateTrailingNotes = false,
+        trailingDedupMode = '',
+        trailingRefreshInterval = 0,
         timeoutMs = DEFAULT_CHAT_IDLE_TIMEOUT_MS,
         signal = null,
         onEvent = null
@@ -1136,7 +1138,9 @@ export class AcpRuntimeBridge {
                 messages,
                 previousSession: existing,
                 resetSession: Boolean(resetSession),
-                deduplicateTrailingNotes: Boolean(deduplicateTrailingNotes)
+                deduplicateTrailingNotes: Boolean(deduplicateTrailingNotes),
+                trailingDedupMode,
+                trailingRefreshInterval
             });
 
             const executeWithPlan = async (currentPlan) => {
@@ -1163,7 +1167,9 @@ export class AcpRuntimeBridge {
                             messages,
                             previousSession: null,
                             resetSession: true,
-                            deduplicateTrailingNotes: Boolean(deduplicateTrailingNotes)
+                            deduplicateTrailingNotes: Boolean(deduplicateTrailingNotes),
+                            trailingDedupMode,
+                            trailingRefreshInterval
                         });
                     } else {
                         throw error;
@@ -1198,6 +1204,7 @@ export class AcpRuntimeBridge {
                 sentSystemNoteHashes: existing?.sentSystemNoteHashes instanceof Set
                     ? new Set(existing.sentSystemNoteHashes)
                     : new Set(existing?.sentSystemNoteHashes || []),
+                reuseTurnsSinceTrailingRefresh: Number(existing?.reuseTurnsSinceTrailingRefresh) || 0,
                 updatedAt: Date.now(),
                 busy: true
             };
@@ -1394,6 +1401,7 @@ export class AcpRuntimeBridge {
                     sessionEntry.sentSystemNoteHashes = currentPlan.sentSystemNoteHashes instanceof Set
                         ? currentPlan.sentSystemNoteHashes
                         : new Set(currentPlan.sentSystemNoteHashes || []);
+                    sessionEntry.reuseTurnsSinceTrailingRefresh = Number(currentPlan.reuseTurnsSinceTrailingRefresh) || 0;
                     sessionEntry.updatedAt = Date.now();
                     sessionEntry.busy = false;
                 }
@@ -1441,7 +1449,9 @@ export class AcpRuntimeBridge {
                         messages,
                         previousSession: null,
                         resetSession: true,
-                        deduplicateTrailingNotes: Boolean(deduplicateTrailingNotes)
+                        deduplicateTrailingNotes: Boolean(deduplicateTrailingNotes),
+                        trailingDedupMode,
+                        trailingRefreshInterval
                     });
                     return await executeWithPlan(freshPlan);
                 }

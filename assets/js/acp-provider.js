@@ -348,6 +348,8 @@
                     assistantName: String(options.assistantName || ''),
                     resetSession: Boolean(options.resetSession),
                     deduplicateTrailingNotes: Boolean(options.deduplicateTrailingNotes),
+                    trailingDedupMode: String(options.trailingDedupMode || ''),
+                    trailingRefreshInterval: Number(options.trailingRefreshInterval) || 0,
                     stream,
                     timeoutMs: idleTimeoutMs
                 }),
