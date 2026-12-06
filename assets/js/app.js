@@ -10297,7 +10297,7 @@ let removedProviderConfigCleared = false;
                 ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '';
             target.content = `${String(target.content || '').trimEnd()}${replyToolReminder}\n\n${prompt}`;
         };
-        const buildAcpImageGenConfig = (tagTool = null) => {
+        const buildAcpImageGenConfig = (tagToolConfig = null) => {
             const autoEnabled = isAutoImageGenEnabled.value === true;
             if (!autoEnabled) return { enabled: false };
             const imageGenCount = Math.min(8, Math.max(2, Number(settings.imageGenCount) || 2));
@@ -10308,11 +10308,13 @@ let removedProviderConfigCleared = false;
                 : String(settings.imageModel || '');
             const lexiconEntry = worldInfo.value.find(w => w?.comment === '生图Tag词典');
             const lexiconEnabled = lexiconEntry ? lexiconEntry.enabled !== false : true;
+            // ACP 开启「自动生图」即默认联动内置 lookup_image_tags MCP，无需额外到「主动工具」面板手动开启；
+            // 若用户在主动工具里填写了自定义 mcpUrl/mcpTool/resultCount，仍沿用其配置。
             const rulesText = BUILTIN_PROMPTS.buildAutoImageGenPrompt({
                 count: imageGenCount,
                 provider: settings.imageProvider,
                 model: autoImageGenModel,
-                tagLookupTool: tagTool ? 'lookup_image_tags' : ''
+                tagLookupTool: 'lookup_image_tags'
             });
             const lexiconText = lexiconEnabled
                 ? BUILTIN_PROMPTS.buildImageTagLexicon({
@@ -10325,10 +10327,10 @@ let removedProviderConfigCleared = false;
                 count: imageGenCount,
                 provider: String(settings.imageProvider || ''),
                 model: autoImageGenModel,
-                tagLookupEnabled: Boolean(tagTool),
-                tagLookupLimit: tagTool ? getTagLookupLimit(tagTool) : 8,
-                mcpUrl: tagTool ? String(tagTool.mcpUrl || '').trim() : '',
-                mcpTool: tagTool ? String(tagTool.mcpTool || '').trim() : '',
+                tagLookupEnabled: true,
+                tagLookupLimit: tagToolConfig ? getTagLookupLimit(tagToolConfig) : 8,
+                mcpUrl: tagToolConfig ? String(tagToolConfig.mcpUrl || '').trim() : '',
+                mcpTool: tagToolConfig ? String(tagToolConfig.mcpTool || '').trim() : '',
                 rulesText,
                 lexiconText
             };
@@ -10347,10 +10349,10 @@ let removedProviderConfigCleared = false;
             const latestUserMessage = [...chatHistory.value].reverse().find(message => message?.role === 'user');
             const latestUserIndex = chatHistory.value.indexOf(latestUserMessage);
             const enabledActiveTools = getEnabledActiveTools();
-            // ACP 对话启用内置原生 MCP（get_image_gen_spec / lookup_image_tags）与开关联动，
-            // 不再把「生图 Tag 查询」重复塞进文本 <active_tools> 列表。
-            const acpTagTool = isAcpRequest ? (enabledActiveTools.find(isTagActiveTool) || null) : null;
-            const acpImageGenConfig = isAcpRequest ? buildAcpImageGenConfig(acpTagTool) : null;
+            // ACP 对话启用内置原生 MCP（get_image_gen_spec / lookup_image_tags）与「自动生图」开关联动，
+            // 打开生图即自动携带 lookup_image_tags（同时沿用 tool_tag 中的自定义端点/条数），并从文本 <active_tools> 排除避免重复。
+            const acpTagToolConfig = isAcpRequest ? (normalizeActiveTools().find(isTagActiveTool) || null) : null;
+            const acpImageGenConfig = isAcpRequest ? buildAcpImageGenConfig(acpTagToolConfig) : null;
             const requestTools = (activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE)
                 ? enabledActiveTools.filter(tool => !(isAcpRequest && isTagActiveTool(tool)))
                 : [];
@@ -10744,7 +10746,7 @@ let removedProviderConfigCleared = false;
                 useThinkingTag: usesThinkingCotTag(requestModel),
                 replyInTool: useReplyInTool,
                 acpImageMcp: isAcpRequest,
-                acpTagLookupEnabled: Boolean(acpTagTool),
+                acpTagLookupEnabled: Boolean(acpImageGenConfig?.tagLookupEnabled),
                 writingStylePrompt: writingStylePresets
                     .map(preset => preset.content
                         .replace(/^\s*<writing_style>\s*/i, '')
