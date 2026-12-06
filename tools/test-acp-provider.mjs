@@ -250,13 +250,13 @@ check('planAcpTurn 支持 deduplicateTrailingNotes 开关切换去重与全量�
     const p3Off = planAcpTurn({ messages: t2Msgs, previousSession: sess1, deduplicateTrailingNotes: false });
     assert.equal(p3Off.mode, 'reuse');
 
-    // balanced 均衡保活 + periodic refresh + <ephemeral_preset_context> 指纹剥离
+    // balanced 均衡保活 + periodic refresh
     const longRule = { role: 'system', content: '长静态铁律：' + '必须严格遵守的细则。'.repeat(180) };
     const shortFormat = { role: 'system', content: '<FORMAT>\n<thinking></thinking><content></content>\n</FORMAT>' };
     const bp1 = planAcpTurn({
         messages: [
             lead,
-            { role: 'user', content: '你好\n\n<ephemeral_preset_context>\nR1=12\n</ephemeral_preset_context>' },
+            { role: 'user', content: '你好' },
             longRule,
             shortFormat,
             { role: 'system', content: 'D100=12' }
@@ -270,7 +270,7 @@ check('planAcpTurn 支持 deduplicateTrailingNotes 开关切换去重与全量�
             lead,
             { role: 'user', content: '你好' },
             { role: 'assistant', content: '第一回' },
-            { role: 'user', content: '继续\n\n<ephemeral_preset_context>\nR1=77\n</ephemeral_preset_context>' },
+            { role: 'user', content: '继续' },
             longRule,
             shortFormat,
             { role: 'system', content: 'D100=77' }
@@ -285,7 +285,7 @@ check('planAcpTurn 支持 deduplicateTrailingNotes 开关切换去重与全量�
         trailingDedupMode: 'balanced',
         trailingRefreshInterval: 2
     });
-    assert.equal(bp2.mode, 'reuse', '剥离 <ephemeral_preset_context> 后历史 user 指纹应保持一致并复用会话');
+    assert.equal(bp2.mode, 'reuse', 'balanced 模式在非刷新轮仍可复用会话并跳过长块');
     assert.ok(!bp2.promptBlocks[0].text.includes('长静态铁律'), 'balanced 非刷新轮跳过长块');
     assert.ok(bp2.promptBlocks[0].text.includes('<FORMAT>'), 'balanced 保留短格式锚点');
     assert.equal(bp2.reuseTurnsSinceTrailingRefresh, 1);

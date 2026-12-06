@@ -205,7 +205,6 @@ const normalizeEntryTextForFingerprint = (entry) => {
             .replace(/\[M\d{1,6}\]/g, '');
     } else if (entry?.role === 'user') {
         text = text
-            .replace(/<ephemeral_preset_context>[\s\S]*?<\/ephemeral_preset_context>/gi, '')
             .replace(/<next_response>[\s\S]*?<\/next_response>/gi, '')
             .replace(/<enhanced_memory_recall>[\s\S]*?<\/enhanced_memory_recall>/gi, '')
             .replace(/<ui_template_state_context>[\s\S]*?<\/ui_template_state_context>/gi, '')

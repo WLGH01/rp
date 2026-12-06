@@ -2344,14 +2344,6 @@
                                                 最近命中率：{{ formatCacheHitRate(chatUsageSummary.latestCacheHitRate) }}
                                             </span>
                                         </div>
-                                        <label class="flex items-start gap-2.5 cursor-pointer select-none">
-                                            <input v-model="settings.acpIsolateVolatileMacros" type="checkbox"
-                                                class="mt-0.5 h-4 w-4 rounded border-gray-300 text-teal-600 focus:ring-teal-500">
-                                            <div class="text-xs leading-relaxed">
-                                                <div class="font-semibold text-gray-700">预设动态宏安全分流（防污染 messages[0]，默认关闭）</div>
-                                                <div class="text-[11px] text-gray-500">关闭时完全保留原始预设顺序（与撤回 15f9a36 一致，最稳过审）；开启后将 <code class="font-mono">{{roll}}</code> 等逐轮随机数移入当前用户消息前部、并用静态占位替代 <code class="font-mono">{{LastUserMessage}}</code> 避免敏感原文在系统层重复裸露，让日月等预设也能在 ACP / 直连下吃到高缓存。</div>
-                                            </div>
-                                        </label>
                                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs pt-1">
                                             <div>
                                                 <label class="block text-[11px] font-bold text-gray-600 mb-1">ACP 尾注/注入去重模式（b93f241）</label>

@@ -301,8 +301,8 @@ const frozenBefore = JSON.stringify(frozen);
 presets.normalizePresetEntry(frozen);
 assertEqual('归一化不修改入参', JSON.stringify(frozen), frozenBefore);
 
-// --- 6b. 宏求值与动态宏分流（防止污染 messages[0] 破坏缓存） ---
-section('6b) 宏求值：静态预设留在前缀，逐轮动态宏分流到尾部');
+// --- 6b. 宏求值（仅保留原位宏展开，不做 messages[0] 分流） ---
+section('6b) 宏求值：按条目顺序展开变量与常用酒馆宏');
 {
     const macroEntries = [
         { name: 'init', role: 'system', content: '{{setvar::static_rule::固定规则}}{{setvar::dyn_roll::{{roll 1d6}} {{getvar::static_rule}}}}' },
@@ -313,41 +313,18 @@ section('6b) 宏求值：静态预设留在前缀，逐轮动态宏分流到尾�
         { name: 'nested_dyn', role: 'system', content: '结果={{getvar::dyn_roll}}' },
         { name: 'shunt_slot', role: 'system', content: '<Supplementary_Setting>{{词条分流::绿灯}}</Supplementary_Setting>' }
     ];
-    const detail = presets.evaluateSillyTavernMacrosDetailed(macroEntries, {
+    const evaluated = presets.evaluateSillyTavernMacros(macroEntries, {
         lastUserMessage: '测试输入',
         charName: '艾莉丝',
         userName: '旅人'
     });
-    const byName = Object.fromEntries(detail.entries.map(item => [item.name, item]));
+    const byName = Object.fromEntries(evaluated.map(item => [item.name, item]));
     assertEqual('纯 setvar 条目求值后为空被过滤', Boolean(byName.init), false);
-    assertEqual('静态条目未被误判为动态', detail.volatileEntries.has(byName.static), false);
     assertEqual('静态条目正确展开 char 与静态 getvar', byName.static.content, '角色=艾莉丝，规则=固定规则');
-    assertTrue('含 {{roll 1d100}} 的骰池条目被识别为动态', detail.volatileEntries.has(byName.dice_pool));
-    assertEqual('同条目内静态 setvar 不被同条目的 roll 传染', detail.volatileEntries.has(byName.cot_dice || byName.cot_after), false);
-    assertEqual('下游消费静态 setvar 仍保留在稳定区', byName.cot_after.content, '思维=静态骰池思维');
-    assertTrue('含 {{LastUserMessage}} 的条目在默认模式下被识别为动态', detail.volatileEntries.has(byName.user_input));
-    assertTrue('嵌套动态 setvar 传播到下游 getvar 条目', detail.volatileEntries.has(byName.nested_dyn));
-    assertTrue('绿灯分流占位符条目被识别为动态', detail.volatileEntries.has(byName.shunt_slot));
-    assertEqual('evaluateSillyTavernMacros 兼容返回同构数组',
-        presets.evaluateSillyTavernMacros(macroEntries, { lastUserMessage: '测试输入', charName: '艾莉丝' }).length,
-        detail.entries.length);
-
-    // 安全分流模式（replaceLastUserWithRef=true + lastGenerationType 不再误判为动态）
-    const safeEntries = [
-        { name: 'pace_len', role: 'system', content: 'CONTINUE GATE ({{lastGenerationType}}) {{setvar::cot_pace::字数}}' },
-        { name: 'user_input', role: 'system', content: '<USER_INPUT>{{LastUserMessage}}</USER_INPUT>' },
-        { name: 'dice_pool', role: 'system', content: 'R1={{roll 1d100}}' }
-    ];
-    const safeDetail = presets.evaluateSillyTavernMacrosDetailed(safeEntries, {
-        lastUserMessage: '敏感或普通用户输入原文',
-        replaceLastUserWithRef: true,
-        lastGenerationType: 'normal'
-    });
-    const safeByName = Object.fromEntries(safeDetail.entries.map(item => [item.name, item]));
-    assertEqual('lastGenerationType 不再把字数基线误判为动态条目', safeDetail.volatileEntries.has(safeByName.pace_len), false);
-    assertEqual('开启安全引用后 {{LastUserMessage}} 替换为静态指引且不重复裸露原文', safeByName.user_input.content, '<USER_INPUT>[当前用户输入见下方最新对话消息]</USER_INPUT>');
-    assertEqual('开启安全引用后仅含 LastUserMessage 的条目可稳定留在前缀区', safeDetail.volatileEntries.has(safeByName.user_input), false);
-    assertTrue('纯骰池 {{roll 1d100}} 仍可分流到当前用户消息', safeDetail.volatileEntries.has(safeByName.dice_pool));
+    assertEqual('同条目 setvar 被下游正确读取', byName.cot_after.content, '思维=静态骰池思维');
+    assertEqual('LastUserMessage 原位展开', byName.user_input.content, '<USER_INPUT>测试输入</USER_INPUT>');
+    assertTrue('roll 与嵌套 getvar 正确展开', /\d+ 固定规则/.test(byName.nested_dyn.content));
+    assertEqual('evaluateSillyTavernMacrosDetailed 已撤回移除', typeof presets.evaluateSillyTavernMacrosDetailed, 'undefined');
 }
 
 // --- 7. 真实酒馆预设文件（可选）---
