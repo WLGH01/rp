@@ -94,9 +94,9 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         const count = Math.min(8, Math.max(2, Number(imageGenCount) || 2));
         if (acpImageMcp) {
             const lookupHint = acpTagLookupEnabled
-                ? '；遇到不确定的画面概念可按 <active_tools> 协议使用 <tool_call> 调用生图 Tag 查询工具查词'
+                ? '；遇到不确定的画面概念必须按 <active_tools> 协议用 <tool_call> 调用生图 Tag 查询工具实时查词'
                 : '';
-            return `当前已开启自动生图（最高优先级格式要求）：严格遵守系统已注入的 [RP-Hub Automatic Image Generation Spec] 生图规范与 Danbooru Tag 词典${lookupHint}，在本轮正文内部按剧情穿插 ${count} 张插图（每张单独成行严格写成 image###英文画面标签###，禁止放进代码块或聚在末尾）。`;
+            return `当前已开启自动生图（最高优先级格式要求）：严格遵守系统已注入的 [RP-Hub Automatic Image Generation Spec] 精简生图规范${lookupHint}，在本轮正文内部按剧情穿插 ${count} 张插图（每张单独成行严格写成 image###英文画面标签###，禁止放进代码块或聚在末尾）。`;
         }
         const provider = String(imageProvider || '').trim();
         const model = String(imageModel || '').trim().toLowerCase();
@@ -942,7 +942,7 @@ ${floorLine}
 # 四、权重与排除（SD / Forge 语法）
 - 加权：\`(tag:1.2)\`；减权：\`(tag:0.8)\`。**不要用 NovelAI 的 \`1.3::tag::\`**。
 - 需要让后面的内容重新起一段时写 \`BREAK\`（长提示词尤其有用）。
-- 容易被顺带画出来的东西用反向标签明确排除：no bra、no panties、no text；其余交给本站的负面提示词。
+- 容易被顺带画出来的东西用反向标签明确排除：no text、no headwear；其余交给本站的负面提示词。
 
 # 五、输出前自检（逐条过，删掉互斥项）
 - 取景只留一个：close-up / upper body / lower body / full body / cowboy shot。
@@ -953,7 +953,7 @@ ${floorLine}
 - 只写画面里**看得见**的东西：不要写内心、回忆、幻想、声音、气味、比喻、台词原文和下一步计划。
 </生图提示词硬规则>
 
-注意：如为 nsfw 场景，必须显式写 explicit / nsfw 与身体状态标签（nude、nipples、spread legs、cum 之类），不要用含蓄说法；同人/已有作品角色的官方角色名放在角色标签最前面。
+注意：请按当前剧情实际可见状态准确写出人物服装、身体细节与画面元素；同人/已有作品角色的官方角色名放在角色标签最前面。
 ${tagLookupTool ? `\n不确定某个概念的准确 tag 时，先调用 \`${tagLookupTool}\` 工具查它的真实拼写与别称，拿到结果再写提示词；查不到就用词典里最接近的 tag，**不要编**。\n` : ''}
 ${archRules}
 ### 提示词生成指导
@@ -1005,7 +1005,7 @@ ${archRules}
                 '<模型约束 · NovelAI V4.5>',
                 '- 预算：base + 所有角色段**合计约 512 个 T5 token**，超了会被截断（画面直接跑偏），写完自查。',
                 '- tag 数量：合计 **60 个以上**（base ≥25、每个角色段 ≥30），但**不要超过 512 T5 token**；宁可精炼也不能被截断 —— 被截断等于后半段全丢。',
-                '- 成人向：必须显式写 rating:explicit 与身体状态 tag（nude、nipples、spread legs、cum…），V4.5 不会自己补；含蓄说法一律无效。',
+                '- 成人向：必须按实际可见状态显式写清画面与身体状态 tag，V4.5 不会自己补；含蓄说法一律无效。',
                 '- **不要写 V5 专属 tag**：complexity 系列、depthness、has alpha 这一类 V4.5 没有，写了只是白占额度。',
                 '- **不要写中文与 emoji**：V4.5 用 T5 词表，非拉丁字符基本不支持，会白占额度或直接丢字；全部用英文 tag。',
                 '- 多角色（最多 6 个）：用 | 分段 ——「人数与场景 | 角色1 | 角色2」。人数 tag（2girls/1boy）只写在第一段；每个角色段开头写 girl/boy/other（不带数字），只写这个角色本人（这一段是防串味的关键）。',
@@ -1024,6 +1024,79 @@ ${archRules}
             ].join('\n');
         }
         return '';
+    };
+
+    // ACP 专用精简版生图硬规则（方案 A）：
+    // 只注入几百字核心硬规则并按当前生图后端/模型（V4.5 / V5 / V3 / SDXL / Anima）自动切换语法，
+    // 不注入 6.8KB 静态 Tag 词典，强制模型遇到不确定的画面概念时通过 <tool_call> 实时查词，
+    // 兼顾极低 token 占用、高前缀缓存命中率，且避免冗余示例词触发 Google 上游 429 过滤。
+    const buildAcpCompactImageGenPrompt = ({ count: imageGenCount = 2, model = '', provider = '', tagLookupTool = '' } = {}) => {
+        const count = Math.min(8, Math.max(2, Math.round(Number(imageGenCount) || 2)));
+        const providerStr = String(provider || '').trim();
+        const modelStr = String(model || '').trim();
+        const isSd = isSdImageProvider(providerStr);
+
+        let syntaxBlock = '';
+        if (isSd) {
+            const key = normalizeSdPromptArch(modelStr);
+            if (key === 'anima') {
+                syntaxBlock = [
+                    '【当前后端：SD · Anima】',
+                    '- 信息量：每张 ≥200 token（约 120～200 个 tag，可配 1～2 句简短英文自然语言补清人物互动），不超过 512 token。',
+                    '- 语法：**禁止写 `|` 和 `::`**；加权用 `(tag:1.2)`，减权用 `(tag:0.8)`。',
+                    '- 多人：用人数 tag（1girl / 2girls / 1boy 等）开头，同一角色的外貌/服装/动作 tag 紧邻书写防串味，按画面从左到右排列。'
+                ].join('\n');
+            } else {
+                syntaxBlock = [
+                    '【当前后端：SD · SDXL / Forge】',
+                    '- 信息量：每张 ≥100 个英文 tag（约 120+ token），精炼不灌水。',
+                    '- 语法：**禁止写 `|` 和 `::`**；加权用 `(tag:1.2)`，减权用 `(tag:0.8)`，分段可用 `BREAK`。',
+                    '- 多人：用人数 tag 开头，同一角色的外貌/服装/动作 tag 紧邻书写防串味，按画面从左到右排列。'
+                ].join('\n');
+            }
+        } else if (modelStr.startsWith('nai-diffusion-5')) {
+            const posRule = providerStr === 'novelai'
+                ? '网关下**不要写 @定位**，仅靠 `|` 分段顺序表达站位。'
+                : '段首可选 `@左上/@中/@右下` 或 `@0.3,0.7` 定位。';
+            syntaxBlock = [
+                '【当前后端：NovelAI V5】',
+                '- 信息量：base + 角色段合计 **≥70 个 tag**（base ≥25、每角色 ≥30；预算 703/1471，不刻意写满）。',
+                '- 多角色（≥2 人）：必须用 `|` 分栏「人数与场景 | 角色1 | 角色2 …」，人数 tag 只放 base，角色段以 `girl / boy / other`（无数字）开头且只写该角色本人；互动用 `source#动作 / target#动作 / mutual#动作` 并可用一句英文自然语言补充。' + posRule,
+                '- 权重：`1.3::tag::` 加权、`0.6::tag::` 减权、`-1::tag::` 排除；可按需用 V5 的 `low/medium/high complexity`、`depthness`、`year XXXX`。'
+            ].join('\n');
+        } else if (modelStr.startsWith('nai-diffusion-3') || modelStr.startsWith('nai-diffusion-furry-3')) {
+            syntaxBlock = [
+                '【当前后端：NovelAI V3】',
+                '- 信息量：合计 **≥60 个英文 tag**；**不要用 `|` 分栏**，整段平铺，越靠前的 tag 权重越高。',
+                '- 权重：`1.3::tag::` 加权、`0.6::tag::` 减权；不要写画面文字（可加 `no text`）。'
+            ].join('\n');
+        } else {
+            const posRule = providerStr === 'novelai'
+                ? '网关下**不要写 @定位**，仅靠 `|` 分段顺序表达站位。'
+                : '段首可选 `@左上/@中/@右下`（5×5 网格）或 `@0.1,0.5` 定位。';
+            syntaxBlock = [
+                '【当前后端：NovelAI V4.5】',
+                '- 信息量：合计 **≥60 个英文 tag**（base ≥25、每角色 ≥30），**总长不超过 512 T5 token** 防截断。',
+                '- 多角色（≥2 人，最多 6 人）：必须用 `|` 分栏「人数与场景 | 角色1 | 角色2 …」，人数 tag 只放 base，角色段以 `girl / boy / other`（无数字）开头且只写该角色本人；互动用 `source#动作 / target#动作 / mutual#动作` 写进各自角色段。' + posRule,
+                '- 权重：`1.3::tag::` 加权、`0.6::tag::` 减权、`-1::tag::` 排除；禁写 V5 专属 tag（complexity/depthness/has alpha）与中文/emoji。'
+            ].join('\n');
+        }
+
+        return [
+            '<auto_image_gen>',
+            `每次回复必须严格穿插 **${count} 张**插图，按剧情先后分散放在各自对应段落之后：第一张图前、任意两张图之间及最后一张图后都必须有非空正文（禁止相邻出图、禁止聚在开头/结尾、禁止放进代码块）。`,
+            '格式：每张单独成行 `image###英文Tag###`（单行、不换行、无 `\\n`、无中文、无画师名、无质量词、标签用空格不用下划线）。',
+            '',
+            syntaxBlock,
+            '',
+            '【取词与画面一致性】',
+            tagLookupTool
+                ? `- **按需查词（必须优先使用）**：遇到不确定的服装、姿势、镜头、场景或同人角色英文 tag 时，先通过 \`<tool_call>\` 调用 \`${tagLookupTool}\` 查真实 Danbooru 拼写，严禁自造英文长句。`
+                : '- 使用标准 Danbooru 英文 tag，严禁自造英文长句。',
+            '- 只写画面客观可见元素：人数与身份（同人角色英文全名放角色段最前）、稳定外貌、当下着装、姿势手部动作、表情视线、人物/物品交互、取景与机位（各只留一个不冲突项）、地点光线与剧情状态；不写内心、回忆、声音或台词。',
+            '- 同一角色不写互斥状态（如同时 sitting 与 standing）；单人画面不写第二人部位；未换场景时保持环境与外貌一致。',
+            '</auto_image_gen>'
+        ].join('\n');
     };
 
     const buildAutoImageGenPrompt = (options) => {
@@ -1139,6 +1212,7 @@ image###英文Tag###
     const prompts = Object.freeze({
         buildActiveToolSystemPrompt,
         buildAutoImageGenPrompt,
+        buildAcpCompactImageGenPrompt,
         buildAutoVoicePrompt,
         buildMimoVoiceDesignPrompt,
         buildMimoDirectionPrompt,

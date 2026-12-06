@@ -10316,23 +10316,20 @@ let removedProviderConfigCleared = false;
                 : String(settings.imageModel || '');
             const lexiconEntry = worldInfo.value.find(w => w?.comment === '生图Tag词典');
             const lexiconEnabled = lexiconEntry ? lexiconEntry.enabled !== false : true;
-            // ACP 开启「自动生图」即默认联动生图 Tag 查询（通过 ACP 文本 <tool_call> 协议执行，不依赖 agy 暴露原生 MCP 工具），
-            // 无需额外到「主动工具」面板手动开启；若用户在主动工具里填写了自定义 mcpUrl/mcpTool/resultCount，仍沿用其配置。
+            // ACP 方案 A：仅注入几百字按当前生图后端/模型（V4.5 / V5 / V3 / SDXL / Anima）自动切换的核心硬规则，
+            // 不塞入 6.8KB 静态大词典，强制模型遇到不确定的画面概念时通过 <tool_call> 实时查 Danbooru Tag。
             const resolvedTagToolName = (tagToolConfig && tagToolConfig.mode !== 'aux')
                 ? String(tagToolConfig.callName || 'lookup_image_tags')
                 : '';
-            const rulesText = BUILTIN_PROMPTS.buildAutoImageGenPrompt({
+            const rulesText = (typeof BUILTIN_PROMPTS.buildAcpCompactImageGenPrompt === 'function'
+                ? BUILTIN_PROMPTS.buildAcpCompactImageGenPrompt
+                : BUILTIN_PROMPTS.buildAutoImageGenPrompt)({
                 count: imageGenCount,
                 provider: settings.imageProvider,
                 model: autoImageGenModel,
                 tagLookupTool: resolvedTagToolName
             });
-            const lexiconText = lexiconEnabled
-                ? BUILTIN_PROMPTS.buildImageTagLexicon({
-                    model: autoImageGenModel,
-                    provider: settings.imageProvider
-                })
-                : '';
+            const lexiconText = '';
             return {
                 enabled: true,
                 count: imageGenCount,
