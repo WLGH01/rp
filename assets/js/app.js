@@ -47,6 +47,7 @@ const {
     getApiUsagePayload,
     getImageTagRegex,
     getToastIcon,
+    matchesUsageModel,
     normalizeApiUsage,
     parseCot,
     resolveRequestReasoningEffort,
@@ -3268,11 +3269,16 @@ let removedProviderConfigCleared = false;
             getTokenUsageCategory,
             getUncachedInputTokens,
             recordApiUsage,
+            showTokenUsageModelFilter,
             showTokenUsageTimeFilter,
             summarizeUsageRecords,
             tokenUsageChatScope,
             tokenUsageFilter,
             tokenUsageHistory,
+            tokenUsageModelBreakdown,
+            tokenUsageModelFilter,
+            tokenUsageModelFilterLabel,
+            tokenUsageModelOptions,
             tokenUsagePage,
             tokenUsagePageCount,
             tokenUsageStats,
@@ -3290,6 +3296,8 @@ let removedProviderConfigCleared = false;
             generateUUID,
             getApiKey: () => settings.apiKey,
             getApiUrl: () => settings.apiUrl,
+            getCurrentModel: () => String(settings.model || '').trim(),
+            getCurrentProviderId: () => String(resolveProviderRequestTarget(settings.model, settings.modelProviderId)?.providerId || ''),
             getCurrentStoryScopeId: () => buildStoryBranchScopeId(currentCharacter.value?.uuid, activeStoryBranchId.value) || '',
             normalizeApiUsage,
             saveStoredValue: setStoredValue,
@@ -14815,6 +14823,7 @@ let removedProviderConfigCleared = false;
         // 底部工具栏（剧情分支旁）：当前聊天通道的额度 / Token / 缓存命中率浮层（ACP 仅手动刷新，DeepSeek 仅展示总余额）
         const showChatUsagePanel = ref(false);
         const chatUsageScope = ref('current_chat'); // 'current_chat' | 'all_chats'
+        const chatUsageModelScope = ref('current_model'); // 'current_model' | 'all_models'
         const chatUsageTimeRange = ref('24h'); // '24h' | '7d' | 'all'
         const apiQuotaSnapshots = reactive({});
 
@@ -14998,14 +15007,20 @@ let removedProviderConfigCleared = false;
             String(buildStoryBranchScopeId(currentCharacter.value?.uuid, activeStoryBranchId.value) || '')
         ));
 
-        // Token 统计按「当前聊天 / 全部聊天」拆分（并叠加时间范围筛选）
+        // Token 统计按「当前聊天 / 全部聊天」+「当前模型 / 全部模型」+ 时间范围筛选
         const chatUsageScopedRecords = computed(() => {
+            let list = chatUsageTimeScopedHistory.value;
             if (chatUsageScope.value === 'current_chat') {
                 const scopeId = currentChatUsageScopeId.value;
                 if (!scopeId) return [];
-                return chatUsageTimeScopedHistory.value.filter(record => String(record?.storyScopeId || '') === scopeId);
+                list = list.filter(record => String(record?.storyScopeId || '') === scopeId);
             }
-            return chatUsageTimeScopedHistory.value;
+            if (chatUsageModelScope.value === 'current_model') {
+                const info = activeChatProviderInfo.value;
+                if (!info.model) return [];
+                list = list.filter(record => matchesUsageModel(record, info.model, info.providerId));
+            }
+            return list;
         });
 
         const chatUsageSummary = computed(() => {
@@ -15013,6 +15028,7 @@ let removedProviderConfigCleared = false;
             const stats = summarizeUsageRecords(records);
             const latestRecord = records.find(r => r.type === 'chat' || r.type === 'tool_continuation') || records[0] || null;
             const latestCacheHitRate = latestRecord ? getRecordCacheHitRate(latestRecord) : null;
+            const modelCount = new Set(records.map(r => String(r?.model || '').trim() || '__unknown__')).size;
             const deepseekRecords = records.filter(r => classifyUsageProvider(r) === 'deepseek');
             const dsStats = summarizeUsageRecords(deepseekRecords);
             // DeepSeek V3/R1 官方公开阶梯参考估算（人民币：缓存命中 0.2 元/M、未命中 2 元/M、输出 3 元/M，仅作参考）
@@ -15026,6 +15042,7 @@ let removedProviderConfigCleared = false;
                 ...stats,
                 latestRecord,
                 latestCacheHitRate,
+                modelCount,
                 deepseekTokens: dsStats.totalTokens,
                 deepseekEstimatedCny,
                 deepseekSavedCny
@@ -15948,6 +15965,9 @@ let removedProviderConfigCleared = false;
                 && !e.target.closest('.settings-help-popover')) {
                 settingsHelpTopic.value = '';
             }
+            if (showTokenUsageModelFilter.value && !e.target.closest('.token-usage-model-filter-container')) {
+                showTokenUsageModelFilter.value = false;
+            }
             if (showTokenUsageTimeFilter.value && !e.target.closest('.token-usage-time-filter-container')) {
                 showTokenUsageTimeFilter.value = false;
             }
@@ -16254,7 +16274,9 @@ let removedProviderConfigCleared = false;
             createStoryBranch, deleteSelectedStoryBranch,
             selectStoryBranchNode, switchStoryBranch, handleStoryRouteNodeClick,
             startStoryRouteDrag, moveStoryRouteDrag, endStoryRouteDrag,
-            tokenUsageHistory, tokenUsagePage, tokenUsagePageCount, tokenUsageFilter, tokenUsageChatScope, tokenUsageTimeFilter,
+            tokenUsageHistory, tokenUsagePage, tokenUsagePageCount, tokenUsageFilter, tokenUsageChatScope,
+            tokenUsageModelFilter, showTokenUsageModelFilter, tokenUsageModelFilterLabel, tokenUsageModelOptions, tokenUsageModelBreakdown,
+            tokenUsageTimeFilter,
             showTokenUsageTimeFilter, tokenUsageTimeFilterOptions, tokenUsageTimeFilterLabel,
             filteredTokenUsageHistory, tokenUsageStats, displayedTokenUsageHistory,
             latestMainTokenUsage, formatLatestTokenCount,
@@ -16388,7 +16410,7 @@ let removedProviderConfigCleared = false;
             saveEditingTavernHelperScript, deleteTavernHelperScript, importTavernHelperScripts, exportTavernHelperScripts,
             loadTavernHelperVarJson, saveTavernHelperVarJson, clearTavernHelperLogs,
             showChatPresetCardPanel, chatPresetCardTab, chatPresetRegexSearch, chatPresetPromptSearch,
-            showChatUsagePanel, chatUsageScope, chatUsageTimeRange, apiQuotaSnapshots, activeChatProviderInfo,
+            showChatUsagePanel, chatUsageScope, chatUsageModelScope, chatUsageTimeRange, apiQuotaSnapshots, activeChatProviderInfo,
             chatUsageSummary, acpCurrentModelQuotaPercent, chatBarUsagePill, chatUsageButtonTitle,
             refreshApiProviderQuota, toggleChatUsagePanel,
             formatQuotaCurrency, formatShortClockTime, formatAcpQuotaResetTime,

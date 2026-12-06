@@ -2396,6 +2396,11 @@
             filter: { type: String, default: 'all' },
             chatScope: { type: String, default: 'all' },
             hasCurrentChat: { type: Boolean, default: false },
+            modelFilter: { type: String, default: 'all' },
+            showModelFilter: Boolean,
+            modelFilterLabel: { type: String, default: '全部模型' },
+            modelFilterOptions: { type: Array, default: () => [] },
+            modelBreakdown: { type: Array, default: () => [] },
             timeFilter: { type: String, default: 'all' },
             showTimeFilter: Boolean,
             timeFilterLabel: { type: String, default: '' },
@@ -2416,7 +2421,8 @@
             classifyProvider: { type: Function, default: () => 'openai' }
         },
         emits: [
-            'menu', 'clear', 'update:filter', 'update:chat-scope', 'update:time-filter', 'update:show-time-filter',
+            'menu', 'clear', 'update:filter', 'update:chat-scope', 'update:model-filter', 'update:show-model-filter',
+            'update:time-filter', 'update:show-time-filter',
             'update:page', 'update:help-topic'
         ],
         setup(props) {
@@ -2445,18 +2451,24 @@
                     || !Number.isFinite(record?.outputCharacters) || record.outputCharacters <= 0) return '';
                 return `${Math.round(record.outputCharacters * 1000 / record.durationMs)} 字/s`;
             };
+            const getCategoryProviderLabel = (kind) => {
+                if (kind === 'acp') return 'ACP';
+                if (kind === 'deepseek') return 'DeepSeek';
+                return 'OpenAPI';
+            };
+            const toggleModelBreakdownFilter = (item) => {
+                const isSelected = props.modelFilter === item.key || (props.modelFilter === '__current__' && item.isCurrent);
+                return isSelected ? 'all' : item.key;
+            };
             return {
                 filterOptions,
                 formatDuration,
                 formatOutputSpeed,
                 formatQuota: quota => `¥${(Math.trunc(quota / 500000 * 10000) / 10000).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`,
-                getProviderBadgeLabel: (record) => {
-                    const kind = props.classifyProvider(record);
-                    if (kind === 'acp') return 'ACP';
-                    if (kind === 'deepseek') return 'DeepSeek';
-                    return 'OpenAPI';
-                },
+                getCategoryProviderLabel,
+                getProviderBadgeLabel: (record) => getCategoryProviderLabel(props.classifyProvider(record)),
                 parts,
+                toggleModelBreakdownFilter,
                 total,
                 totalReports,
                 typeLabels: Object.fromEntries(filterOptions.map(option => [option.value, option.label]))
@@ -2485,34 +2497,69 @@
                             @click="$emit('update:filter', option.value)" class="segmented-switch__option"
                             :class="{ 'is-active': filter === option.value }">{{ option.label }}</button>
                     </div>
-                    <button v-if="hasCurrentChat" type="button"
-                        @click="$emit('update:chat-scope', chatScope === 'current' ? 'all' : 'current')"
-                        class="usage-range-button flex-none"
-                        :class="{ 'text-primary-600 border-primary-300': chatScope === 'current' }"
-                        :title="chatScope === 'current' ? '当前仅显示正在聊天的角色/分支，点击切换全部聊天' : '当前显示全部聊天，点击仅看当前聊天'">
-                        {{ chatScope === 'current' ? '当前聊天' : '全部聊天' }}
-                    </button>
-                    <div class="token-usage-time-filter-container relative flex-none">
-                        <button type="button" @click="$emit('update:show-time-filter', !showTimeFilter)"
-                            class="usage-range-button"
-                            aria-label="筛选 Token 记录时间范围" :aria-expanded="showTimeFilter">
-                            <svg fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true">
-                                <circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path>
-                            </svg>
-                            {{ timeFilterLabel }}
+                    <div class="usage-toolbar__filters">
+                        <button v-if="hasCurrentChat" type="button"
+                            @click="$emit('update:chat-scope', chatScope === 'current' ? 'all' : 'current')"
+                            class="usage-range-button flex-none"
+                            :class="{ 'is-filtered': chatScope === 'current' }"
+                            :title="chatScope === 'current' ? '当前仅显示正在聊天的角色/分支，点击切换全部聊天' : '当前显示全部聊天，点击仅看当前聊天'">
+                            {{ chatScope === 'current' ? '当前聊天' : '全部聊天' }}
                         </button>
-                        <transition name="dropdown">
-                            <div v-if="showTimeFilter" class="usage-range-menu" role="menu">
-                                <button v-for="option in timeFilterOptions" :key="option.value" type="button" role="menuitemradio"
-                                    :aria-checked="timeFilter === option.value" :class="{ 'is-active': timeFilter === option.value }"
-                                    @click="$emit('update:time-filter', option.value); $emit('update:show-time-filter', false)">
-                                    {{ option.label }}
-                                    <svg v-if="timeFilter === option.value" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">
-                                        <path d="M5 13l4 4L19 7"></path>
-                                    </svg>
-                                </button>
-                            </div>
-                        </transition>
+                        <div class="token-usage-model-filter-container relative flex-none">
+                            <button type="button"
+                                @click="$emit('update:show-model-filter', !showModelFilter); $emit('update:show-time-filter', false)"
+                                class="usage-range-button usage-model-button"
+                                :class="{ 'is-filtered': modelFilter !== 'all' }"
+                                :title="modelFilterLabel"
+                                aria-label="按模型筛选 Token 记录" :aria-expanded="showModelFilter">
+                                <svg fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">
+                                    <rect x="4" y="4" width="16" height="16" rx="3"></rect>
+                                    <path d="M9 9h6v6H9z"></path>
+                                </svg>
+                                <span class="usage-model-button__label">{{ modelFilterLabel }}</span>
+                            </button>
+                            <transition name="dropdown">
+                                <div v-if="showModelFilter" class="usage-range-menu usage-model-menu" role="menu">
+                                    <button v-for="option in modelFilterOptions" :key="option.value" type="button" role="menuitemradio"
+                                        :aria-checked="modelFilter === option.value" :class="{ 'is-active': modelFilter === option.value }"
+                                        @click="$emit('update:model-filter', option.value); $emit('update:show-model-filter', false)">
+                                        <span class="usage-range-menu__text">
+                                            <span class="truncate">{{ option.label }}</span>
+                                            <small v-if="option.sublabel" class="usage-range-menu__sub">{{ option.sublabel }}</small>
+                                        </span>
+                                        <span class="usage-range-menu__right">
+                                            <span v-if="Number.isFinite(option.count)" class="usage-range-menu__count">{{ option.count }}</span>
+                                            <svg v-if="modelFilter === option.value" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">
+                                                <path d="M5 13l4 4L19 7"></path>
+                                            </svg>
+                                        </span>
+                                    </button>
+                                </div>
+                            </transition>
+                        </div>
+                        <div class="token-usage-time-filter-container relative flex-none">
+                            <button type="button"
+                                @click="$emit('update:show-time-filter', !showTimeFilter); $emit('update:show-model-filter', false)"
+                                class="usage-range-button"
+                                aria-label="筛选 Token 记录时间范围" :aria-expanded="showTimeFilter">
+                                <svg fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true">
+                                    <circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path>
+                                </svg>
+                                {{ timeFilterLabel }}
+                            </button>
+                            <transition name="dropdown">
+                                <div v-if="showTimeFilter" class="usage-range-menu" role="menu">
+                                    <button v-for="option in timeFilterOptions" :key="option.value" type="button" role="menuitemradio"
+                                        :aria-checked="timeFilter === option.value" :class="{ 'is-active': timeFilter === option.value }"
+                                        @click="$emit('update:time-filter', option.value); $emit('update:show-time-filter', false)">
+                                        {{ option.label }}
+                                        <svg v-if="timeFilter === option.value" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">
+                                            <path d="M5 13l4 4L19 7"></path>
+                                        </svg>
+                                    </button>
+                                </div>
+                            </transition>
+                        </div>
                     </div>
                 </div>
 
@@ -2540,6 +2587,43 @@
                         </li>
                     </ul>
                 </section>
+
+                <template v-if="modelBreakdown.length > 0">
+                    <div class="list-heading">
+                        <h3>按模型统计</h3>
+                        <span>共 {{ modelBreakdown.length }} 个模型 · 点击可筛选</span>
+                    </div>
+                    <div class="usage-model-grid">
+                        <button v-for="item in modelBreakdown" :key="item.key" type="button"
+                            class="usage-model-card"
+                            :class="{ 'is-active': modelFilter === item.key || (modelFilter === '__current__' && item.isCurrent) }"
+                            @click="$emit('update:model-filter', toggleModelBreakdownFilter(item))">
+                            <div class="usage-model-card__head">
+                                <div class="usage-model-card__title-wrap">
+                                    <span class="usage-model-card__name" :title="item.label">{{ item.label }}</span>
+                                    <span v-if="item.isCurrent" class="usage-model-card__current">当前</span>
+                                </div>
+                                <span class="usage-provider-tag" :class="'usage-provider-tag--' + item.providerCategory">{{ getCategoryProviderLabel(item.providerCategory) }}</span>
+                            </div>
+                            <div class="usage-model-card__metrics">
+                                <span class="usage-model-card__total">{{ formatAggregate(item.stats.totalTokens, item.stats.requests) }}<small>tokens</small></span>
+                                <span class="usage-model-card__meta">
+                                    {{ item.stats.requests }}次 · 命中 {{ formatCacheHitRate(item.stats.cacheHitRate) }}
+                                    <template v-if="item.stats.actualQuotaReports > 0"> · {{ formatQuota(item.stats.actualQuota) }}</template>
+                                </span>
+                            </div>
+                            <div class="usage-model-card__bar" aria-hidden="true">
+                                <span :style="{ width: (item.stats.totalTokens > 0 ? Math.max(3, Math.round(item.sharePercent)) : 0) + '%' }"></span>
+                            </div>
+                            <div class="usage-model-card__breakdown">
+                                <span><i class="usage-swatch usage-tone--input"></i>入 {{ formatAggregate(item.stats.inputTokens, item.stats.inputTokensReports) }}</span>
+                                <span><i class="usage-swatch usage-tone--cache"></i>缓 {{ formatAggregate(item.stats.cacheReadTokens, item.stats.cacheReadTokensReports) }}</span>
+                                <span><i class="usage-swatch usage-tone--output"></i>出 {{ formatAggregate(item.stats.outputTokens, item.stats.outputTokensReports) }}</span>
+                                <span class="usage-model-card__share">{{ item.sharePercent.toFixed(1) }}%</span>
+                            </div>
+                        </button>
+                    </div>
+                </template>
 
                 <div class="list-heading">
                     <h3>请求日志</h3>

@@ -999,7 +999,7 @@
                                         </div>
                                     </div>
 
-                                    <!-- Token & Cache Hit Rate Section (Split: 当前聊天 / 全部聊天) -->
+                                    <!-- Token & Cache Hit Rate Section (Split: 当前聊天 / 全部聊天 × 当前模型 / 全部模型) -->
                                     <div class="rounded-xl bg-gray-50 px-3 py-2.5 space-y-2">
                                         <!-- Scope Switch (当前聊天 / 全部聊天) + Time Range -->
                                         <div class="flex items-center justify-between gap-1.5">
@@ -1024,6 +1024,23 @@
                                                     {{ tr.label }}
                                                 </button>
                                             </div>
+                                        </div>
+                                        <!-- Model Scope Switch (当前模型 / 全部模型) -->
+                                        <div class="flex items-center justify-between gap-1.5">
+                                            <div class="flex items-center gap-0.5 rounded-lg bg-gray-100/80 p-0.5 flex-none">
+                                                <button v-for="ms in [
+                                                    { id: 'current_model', label: '当前模型' },
+                                                    { id: 'all_models', label: '全部模型' }
+                                                ]" :key="ms.id" type="button" @click="chatUsageModelScope = ms.id"
+                                                    :class="['px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors',
+                                                        chatUsageModelScope === ms.id ? 'bg-white text-primary-600 shadow-sm' : 'text-gray-500 hover:text-gray-700']">
+                                                    {{ ms.label }}
+                                                </button>
+                                            </div>
+                                            <span class="min-w-0 truncate text-[10px] font-mono text-gray-400 text-right"
+                                                :title="chatUsageModelScope === 'current_model' ? (activeChatProviderInfo.model || '未选择模型') : `共 ${chatUsageSummary.modelCount} 个模型`">
+                                                {{ chatUsageModelScope === 'current_model' ? (activeChatProviderInfo.model || '未选择模型') : (chatUsageSummary.modelCount > 0 ? `含 ${chatUsageSummary.modelCount} 个模型` : '暂无模型') }}
+                                            </span>
                                         </div>
                                         <!-- Cache Hit Rate -->
                                         <div class="space-y-1">
@@ -1065,9 +1082,23 @@
                                                 <div class="font-mono font-semibold text-primary-600 tabular-nums mt-0.5">{{ formatTokenAggregate(chatUsageSummary.totalTokens, chatUsageSummary.requests) }}</div>
                                             </div>
                                         </div>
-                                        <div v-if="chatUsageScope === 'current_chat' && chatUsageSummary.requests === 0 && tokenUsageHistory.length > 0"
+                                        <div v-if="chatUsageSummary.requests === 0 && tokenUsageHistory.length > 0"
                                             class="text-[10px] text-gray-400 text-center">
-                                            当前聊天暂无记录，新对话将自动按聊天统计
+                                            <template v-if="chatUsageModelScope === 'current_model' && !activeChatProviderInfo.model">
+                                                当前未选择模型，可切换「全部模型」查看
+                                            </template>
+                                            <template v-else-if="chatUsageScope === 'current_chat' && chatUsageModelScope === 'current_model'">
+                                                当前聊天暂无此模型记录，可切换「全部模型」查看
+                                            </template>
+                                            <template v-else-if="chatUsageModelScope === 'current_model'">
+                                                当前模型在所选范围内暂无记录
+                                            </template>
+                                            <template v-else-if="chatUsageScope === 'current_chat'">
+                                                当前聊天暂无记录，新对话将自动按聊天统计
+                                            </template>
+                                            <template v-else>
+                                                所选时间范围内暂无记录
+                                            </template>
                                         </div>
                                         <!-- Latest Turn Footer -->
                                         <div v-if="chatUsageSummary.latestRecord" class="border-t border-gray-200/70 pt-2 space-y-0.5">
@@ -5041,6 +5072,9 @@
 
             <token-usage-view :show="currentView === 'usage'" :history-length="tokenUsageHistory.length"
                 :filter="tokenUsageFilter" :chat-scope="tokenUsageChatScope" :has-current-chat="Boolean(currentCharacter?.uuid)"
+                :model-filter="tokenUsageModelFilter" :show-model-filter="showTokenUsageModelFilter"
+                :model-filter-label="tokenUsageModelFilterLabel" :model-filter-options="tokenUsageModelOptions"
+                :model-breakdown="tokenUsageModelBreakdown"
                 :time-filter="tokenUsageTimeFilter"
                 :show-time-filter="showTokenUsageTimeFilter" :time-filter-label="tokenUsageTimeFilterLabel"
                 :time-filter-options="tokenUsageTimeFilterOptions" :stats="tokenUsageStats"
@@ -5053,6 +5087,8 @@
                 @menu="toggleNavigation"
                 @clear="clearTokenUsageHistory" @update:filter="tokenUsageFilter = $event"
                 @update:chat-scope="tokenUsageChatScope = $event"
+                @update:model-filter="tokenUsageModelFilter = $event"
+                @update:show-model-filter="showTokenUsageModelFilter = $event"
                 @update:time-filter="tokenUsageTimeFilter = $event"
                 @update:show-time-filter="showTokenUsageTimeFilter = $event"
                 @update:page="tokenUsagePage = $event" @update:help-topic="settingsHelpTopic = $event">

@@ -443,6 +443,8 @@
         generateUUID,
         getApiKey,
         getApiUrl,
+        getCurrentModel,
+        getCurrentProviderId,
         getCurrentStoryScopeId,
         normalizeApiUsage,
         saveStoredValue,
@@ -452,6 +454,8 @@
         const tokenUsagePage = ref(1);
         const tokenUsageFilter = ref('all');
         const tokenUsageChatScope = ref('all'); // 'all' | 'current'
+        const tokenUsageModelFilter = ref('all'); // 'all' | '__current__' | '__unknown__' | <model>
+        const showTokenUsageModelFilter = ref(false);
         const tokenUsageTimeFilter = ref('all');
         const showTokenUsageTimeFilter = ref(false);
         const tokenUsageTimeFilterOptions = Object.freeze([
@@ -473,7 +477,7 @@
             if (type === 'ui_template') return 'variables';
             return 'chat';
         };
-        const filteredTokenUsageHistory = computed(() => {
+        const baseFilteredTokenUsageHistory = computed(() => {
             const timeRange = tokenUsageTimeRanges[tokenUsageTimeFilter.value];
             const cutoff = timeRange ? Date.now() - timeRange : 0;
             const activeScopeId = tokenUsageChatScope.value === 'current'
@@ -490,7 +494,35 @@
                 return Number.isFinite(timestamp) && timestamp >= cutoff;
             });
         });
-        const { classifyUsageProvider, computeCacheHitRate, formatCacheHitRate } = window.RPHubUtils || {};
+        const { classifyUsageProvider, computeCacheHitRate, formatCacheHitRate, matchesUsageModel } = window.RPHubUtils || {};
+        const safeMatchesUsageModel = (record, targetModel, targetProviderId = '') => {
+            if (typeof matchesUsageModel === 'function') return matchesUsageModel(record, targetModel, targetProviderId);
+            const model = String(targetModel || '').trim();
+            if (!model) return false;
+            if (String(record?.model || '').trim() !== model) return false;
+            const targetPid = String(targetProviderId || '').trim();
+            const recordPid = String(record?.providerId || '').trim();
+            if (targetPid && recordPid && targetPid !== recordPid) return false;
+            return true;
+        };
+        const getUsageModelKey = (record) => {
+            const model = String(record?.model || '').trim();
+            return model || '__unknown__';
+        };
+        const matchesTokenUsageModelFilter = (record, filterValue) => {
+            if (!filterValue || filterValue === 'all') return true;
+            if (filterValue === '__current__') {
+                const activeModel = String(getCurrentModel?.() || '').trim();
+                const activePid = String(getCurrentProviderId?.() || '').trim();
+                return safeMatchesUsageModel(record, activeModel, activePid);
+            }
+            return getUsageModelKey(record) === filterValue;
+        };
+        const filteredTokenUsageHistory = computed(() => {
+            const filterValue = tokenUsageModelFilter.value;
+            if (!filterValue || filterValue === 'all') return baseFilteredTokenUsageHistory.value;
+            return baseFilteredTokenUsageHistory.value.filter(record => matchesTokenUsageModelFilter(record, filterValue));
+        });
         const safeClassifyUsageProvider = (record) => {
             if (typeof classifyUsageProvider === 'function') return classifyUsageProvider(record);
             const kind = String(record?.providerKind || '').trim().toLowerCase();
@@ -572,6 +604,83 @@
             return stats;
         };
         const tokenUsageStats = computed(() => summarizeUsageRecords(filteredTokenUsageHistory.value));
+        const tokenUsageModelBreakdown = computed(() => {
+            const activeModel = String(getCurrentModel?.() || '').trim();
+            const activePid = String(getCurrentProviderId?.() || '').trim();
+            const groups = new Map();
+            baseFilteredTokenUsageHistory.value.forEach(record => {
+                const key = getUsageModelKey(record);
+                if (!groups.has(key)) groups.set(key, []);
+                groups.get(key).push(record);
+            });
+            const items = Array.from(groups.entries()).map(([key, records]) => {
+                const stats = summarizeUsageRecords(records);
+                const latest = records[0] || null;
+                const model = key === '__unknown__' ? '' : key;
+                return {
+                    key,
+                    model,
+                    label: model || '未知模型',
+                    providerCategory: safeClassifyUsageProvider(latest),
+                    isCurrent: Boolean(activeModel && records.some(r => safeMatchesUsageModel(r, activeModel, activePid))),
+                    stats,
+                    latestTimestamp: Number(latest?.timestamp) || 0
+                };
+            });
+            const grandTotal = items.reduce((sum, item) => sum + (item.stats.totalTokens || 0), 0);
+            items.forEach(item => {
+                item.sharePercent = grandTotal > 0 ? Math.min(100, Math.max(0, (item.stats.totalTokens / grandTotal) * 100)) : 0;
+            });
+            items.sort((a, b) => (b.stats.totalTokens - a.stats.totalTokens)
+                || (b.stats.requests - a.stats.requests)
+                || (b.latestTimestamp - a.latestTimestamp));
+            return items;
+        });
+        const tokenUsageModelOptions = computed(() => {
+            const activeModel = String(getCurrentModel?.() || '').trim();
+            const activePid = String(getCurrentProviderId?.() || '').trim();
+            const options = [{
+                value: 'all',
+                label: '全部模型',
+                count: baseFilteredTokenUsageHistory.value.length
+            }];
+            if (activeModel) {
+                const currentCount = baseFilteredTokenUsageHistory.value.filter(r => safeMatchesUsageModel(r, activeModel, activePid)).length;
+                options.push({
+                    value: '__current__',
+                    label: '当前模型',
+                    sublabel: activeModel,
+                    count: currentCount
+                });
+            }
+            const seen = new Set(['all', '__current__']);
+            tokenUsageModelBreakdown.value.forEach(item => {
+                seen.add(item.key);
+                options.push({
+                    value: item.key,
+                    label: item.label,
+                    count: item.stats.requests
+                });
+            });
+            if (tokenUsageModelFilter.value && !seen.has(tokenUsageModelFilter.value)) {
+                options.push({
+                    value: tokenUsageModelFilter.value,
+                    label: tokenUsageModelFilter.value === '__unknown__' ? '未知模型' : tokenUsageModelFilter.value,
+                    count: 0
+                });
+            }
+            return options;
+        });
+        const tokenUsageModelFilterLabel = computed(() => {
+            const val = tokenUsageModelFilter.value;
+            if (!val || val === 'all') return '全部模型';
+            if (val === '__current__') {
+                const activeModel = String(getCurrentModel?.() || '').trim();
+                return activeModel ? `当前: ${activeModel}` : '当前模型';
+            }
+            if (val === '__unknown__') return '未知模型';
+            return val;
+        });
         const tokenUsagePageCount = computed(() => Math.max(
             1,
             Math.ceil(filteredTokenUsageHistory.value.length / pageSize)
@@ -671,7 +780,7 @@
             });
         };
 
-        watch([tokenUsageFilter, tokenUsageChatScope, tokenUsageTimeFilter], () => { tokenUsagePage.value = 1; });
+        watch([tokenUsageFilter, tokenUsageChatScope, tokenUsageTimeFilter, tokenUsageModelFilter], () => { tokenUsagePage.value = 1; });
         watch(tokenUsagePageCount, count => { tokenUsagePage.value = Math.min(tokenUsagePage.value, count); });
 
         return {
@@ -701,11 +810,16 @@
             // 上游 2.0.3 把这个导出删了，但本地 app.js 仍从 useTokenUsage 解构它；
             // 函数体本身保留着（内部还有 3 处调用），这里补回导出避免解构出 undefined。
             saveTokenUsageHistoryNow,
+            showTokenUsageModelFilter,
             showTokenUsageTimeFilter,
             summarizeUsageRecords,
             tokenUsageChatScope,
             tokenUsageFilter,
             tokenUsageHistory,
+            tokenUsageModelBreakdown,
+            tokenUsageModelFilter,
+            tokenUsageModelFilterLabel,
+            tokenUsageModelOptions,
             tokenUsagePage,
             tokenUsagePageCount,
             tokenUsageStats,

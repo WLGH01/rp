@@ -277,6 +277,16 @@ const classifyUsageProvider = (record) => {
     return 'openai';
 };
 
+const matchesUsageModel = (record, targetModel, targetProviderId = '') => {
+    const model = String(targetModel || '').trim();
+    if (!model) return false;
+    if (String(record?.model || '').trim() !== model) return false;
+    const targetPid = String(targetProviderId || '').trim();
+    const recordPid = String(record?.providerId || '').trim();
+    if (targetPid && recordPid && targetPid !== recordPid) return false;
+    return true;
+};
+
 const computeCacheHitRate = (inputTokens, cacheReadTokens) => {
     if (!Number.isFinite(inputTokens) || inputTokens <= 0) return null;
     if (!Number.isFinite(cacheReadTokens)) return null;
@@ -416,6 +426,7 @@ window.RPHubUtils = {
     classifyUsageProvider,
     computeCacheHitRate,
     formatCacheHitRate,
+    matchesUsageModel,
     getImageTagRegex,
     getToastIcon,
     isAvatarWorthShrinking,
