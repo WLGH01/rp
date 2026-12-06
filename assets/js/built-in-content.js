@@ -94,17 +94,17 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         const count = Math.min(8, Math.max(2, Number(imageGenCount) || 2));
         const provider = String(imageProvider || '').trim();
         const model = String(imageModel || '').trim().toLowerCase();
-        let detailRule = '每张合计不少于 60 个英文 tag（base ≥25、每个角色段 ≥30，严禁只写十几个词）；2 人及以上必须用 | 分栏「人数与场景 | 角色1 | 角色2」';
+        let detailRule = '每个 tag 之间必须用英文逗号「, 」分隔（严禁用 | 分隔单个 tag）；单人画面严禁出现 |，仅 2 人及以上才用 | 分栏「公共场景 | 角色1 | 角色2」；每张合计不少于 60 个英文 tag（base ≥25、每个角色段 ≥30，严禁只写十几个词）';
         if (provider === 'stable-diffusion') {
             detailRule = model === 'anima'
-                ? '每张至少 200 token（约 120+ 英文 tag 或标签+自然语言混合，严禁只写十几个词）；禁止使用 | 分栏'
-                : '每张合计不少于 100 个英文 tag（约 120+ token，严禁只写十几个词）；禁止使用 | 分栏';
+                ? '每个 tag 之间用英文逗号「, 」分隔，禁止使用 | 分栏；每张至少 200 token（约 120+ 英文 tag 或标签+自然语言混合，严禁只写十几个词）'
+                : '每个 tag 之间用英文逗号「, 」分隔，禁止使用 | 分栏；每张合计不少于 100 个英文 tag（约 120+ token，严禁只写十几个词）';
         } else if (provider === 'comfyui') {
-            detailRule = '每张合计不少于 60 个英文 tag（覆盖人物外貌、服装、姿势、表情、互动、镜头与环境光线，严禁只写十几个词）';
+            detailRule = '每个 tag 之间用英文逗号「, 」分隔，禁止使用 | 分栏；每张合计不少于 60 个英文 tag（覆盖人物外貌、服装、姿势、表情、互动、镜头与环境光线，严禁只写十几个词）';
         } else if (model.startsWith('nai-diffusion-5')) {
-            detailRule = '每张合计不少于 70 个英文 tag（base ≥25、每个角色段 ≥30，严禁只写十几个词）；2 人及以上必须用 | 分栏「人数与场景 | 角色1 | 角色2」';
+            detailRule = '每个 tag 之间必须用英文逗号「, 」分隔（严禁用 | 分隔单个 tag）；单人画面严禁出现 |，仅 2 人及以上才用 | 分栏「公共场景 | 角色1 | 角色2」；每张合计不少于 70 个英文 tag（base ≥25、每个角色段 ≥30，严禁只写十几个词）';
         } else if (model.startsWith('nai-diffusion-3') || model.startsWith('nai-diffusion-furry-3')) {
-            detailRule = '每张合计不少于 60 个英文 tag（严禁只写十几个词）；整段平铺，不要使用 | 分栏';
+            detailRule = '每个 tag 之间用英文逗号「, 」分隔，整段平铺不要使用 | 分栏；每张合计不少于 60 个英文 tag（严禁只写十几个词）';
         }
         if (acpImageMcp) {
             const lookupHint = acpTagLookupEnabled
@@ -1087,7 +1087,8 @@ ${archRules}
             syntaxBlock = [
                 '【当前后端：NovelAI V5】',
                 '- 信息量：base + 角色段合计 **≥70 个 tag**（base ≥25、每角色 ≥30；预算 703/1471，不刻意写满）。',
-                '- 多角色（≥2 人）：必须用 `|` 分栏「人数与场景 | 角色1 | 角色2 …」，人数 tag 只放 base，角色段以 `girl / boy / other`（无数字）开头且只写该角色本人；互动用 `source#动作 / target#动作 / mutual#动作` 并可用一句英文自然语言补充。' + posRule,
+                '- 单人画面（1girl / 1boy）或空镜：**严禁出现任何 `|` 字符**，全部 tag 用英文逗号 `, ` 平铺（例：`image###1girl, indoors, bedroom, soft lighting, upper body, long black hair, blue eyes, white shirt, looking at viewer, ...###`）。',
+                '- 多角色（≥2 人）：段内每个 tag 仍用英文逗号 `, ` 分隔，**只在「公共场景 / 角色1 / 角色2」之间写 1 个 `|`（整行最多 2～6 个 `|`，严禁用 `|` 分隔单个 tag！）**；人数 tag 只放 base，角色段以 `girl / boy / other`（无数字）开头（例：`image###1girl, 1boy, indoors, ... | girl, long hair, ... | boy, short hair, ...###`）；互动用 `source#动作 / target#动作 / mutual#动作` 并可用一句英文自然语言补充。' + posRule,
                 '- 权重：`1.3::tag::` 加权、`0.6::tag::` 减权、`-1::tag::` 排除；可按需用 V5 的 `low/medium/high complexity`、`depthness`、`year XXXX`。'
             ].join('\n');
         } else if (modelStr.startsWith('nai-diffusion-3') || modelStr.startsWith('nai-diffusion-furry-3')) {
@@ -1103,7 +1104,8 @@ ${archRules}
             syntaxBlock = [
                 '【当前后端：NovelAI V4.5】',
                 '- 信息量：合计 **≥60 个英文 tag**（base ≥25、每角色 ≥30），**总长不超过 512 T5 token** 防截断。',
-                '- 多角色（≥2 人，最多 6 人）：必须用 `|` 分栏「人数与场景 | 角色1 | 角色2 …」，人数 tag 只放 base，角色段以 `girl / boy / other`（无数字）开头且只写该角色本人；互动用 `source#动作 / target#动作 / mutual#动作` 写进各自角色段。' + posRule,
+                '- 单人画面（1girl / 1boy）或空镜：**严禁出现任何 `|` 字符**，全部 tag 用英文逗号 `, ` 平铺（例：`image###1girl, indoors, bedroom, soft lighting, upper body, long black hair, blue eyes, white shirt, looking at viewer, ...###`）。',
+                '- 多角色（≥2 人，最多 6 人）：段内每个 tag 仍用英文逗号 `, ` 分隔，**只在「公共场景 / 角色1 / 角色2」之间写 1 个 `|`（整行最多 2～6 个 `|`，严禁用 `|` 分隔单个 tag！）**；人数 tag 只放 base，角色段以 `girl / boy / other`（无数字）开头（例：`image###1girl, 1boy, indoors, ... | girl, long hair, ... | boy, short hair, ...###`）；互动用 `source#动作 / target#动作 / mutual#动作` 写进各自角色段。' + posRule,
                 '- 权重：`1.3::tag::` 加权、`0.6::tag::` 减权、`-1::tag::` 排除；禁写 V5 专属 tag（complexity/depthness/has alpha）与中文/emoji。'
             ].join('\n');
         }
@@ -1111,7 +1113,7 @@ ${archRules}
         return [
             '<auto_image_gen>',
             `每次回复必须严格穿插 **${count} 张**插图，按剧情先后分散放在各自对应段落之后：第一张图前、任意两张图之间及最后一张图后都必须有非空正文（禁止相邻出图、禁止聚在开头/结尾、禁止放进代码块）。`,
-            '格式：每张单独成行 `image###英文Tag###`（单行、不换行、无 `\\n`、无中文、无画师名、无质量词、标签用空格不用下划线）。',
+            '格式：每张单独成行 `image###tag1, tag2, tag3, ...###`（**所有 tag 之间一律用英文逗号 `, ` 分隔，绝不把 `|` 当逗号用**；单行、不换行、无 `\\n`、无中文、无画师名、无质量词、标签用空格不用下划线）。',
             '',
             syntaxBlock,
             '',

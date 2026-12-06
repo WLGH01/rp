@@ -1806,10 +1806,10 @@ check('normalizeAcpUsage 兼容多种缓存字段，且关闭/开启 ACP 生图�
     const pV5 = compact({ count: 3, provider: 'novelai-official', model: 'nai-diffusion-5-full', tagLookupTool: 'search_image_tags' });
     const pSdxl = compact({ count: 3, provider: 'stable-diffusion', model: 'sdxl', tagLookupTool: 'search_image_tags' });
     const pAnima = compact({ count: 3, provider: 'stable-diffusion', model: 'anima', tagLookupTool: 'search_image_tags' });
-    assert.ok(pV45.includes('NovelAI V4.5') && pV45.includes('512 T5 token') && pV45.includes('search_image_tags') && pV45.length < 1200);
-    assert.ok(pV5.includes('NovelAI V5') && pV5.includes('703/1471') && pV5.length < 1200);
-    assert.ok(pSdxl.includes('SDXL') && pSdxl.includes('(tag:1.2)') && pSdxl.length < 1200);
-    assert.ok(pAnima.includes('Anima') && pAnima.includes('≥200 token') && pAnima.length < 1200);
+    assert.ok(pV45.includes('NovelAI V4.5') && pV45.includes('512 T5 token') && pV45.includes('search_image_tags') && pV45.length < 1500);
+    assert.ok(pV5.includes('NovelAI V5') && pV5.includes('703/1471') && pV5.length < 1500);
+    assert.ok(pSdxl.includes('SDXL') && pSdxl.includes('(tag:1.2)') && pSdxl.length < 1500);
+    assert.ok(pAnima.includes('Anima') && pAnima.includes('≥200 token') && pAnima.length < 1500);
 });
 
 await checkAsync('前端 app.js / index.html / Dockerfile 对 ACP 生图 MCP 与缓存提示完成接线', async () => {
