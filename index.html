@@ -2211,93 +2211,82 @@
                                                     class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-white text-teal-700 border border-teal-200">
                                                     {{ acpState.tierName }}
                                                 </span>
-                                            </div>
-                                            <p class="text-xs text-gray-500">
-                                                直接对接官方 Antigravity ACP Runtime（无需 API Key、不经第三方 OpenAI 网关、凭据仅由官方 Runtime 本地管理）。
-                                                <span v-if="acpState.runtimeName" class="font-mono text-gray-600">
+                                                <span v-if="acpState.runtimeName" class="text-[11px] font-mono text-gray-400">
                                                     {{ acpState.runtimeName }} {{ acpState.runtimeVersion }}
                                                 </span>
-                                            </p>
+                                            </div>
                                         </div>
                                         <div class="flex flex-wrap items-center gap-2">
                                             <button type="button" @click="refreshAcpStatus({ includeQuota: false, refresh: true })"
                                                 :disabled="acpState.loading || acpState.authBusy"
                                                 class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-gray-200 text-gray-700 hover:border-teal-300 hover:text-teal-700 transition-all disabled:opacity-50"
-                                                title="仅检测连接与模型列表，不调用 agy usage CLI">
+                                                title="仅检测连接与模型列表">
                                                 {{ acpState.loading ? '检测中...' : '刷新状态' }}
                                             </button>
                                             <button type="button" @click="refreshAcpQuota()"
                                                 :disabled="acpState.quotaLoading || acpState.authBusy"
                                                 class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-teal-200 text-teal-700 hover:bg-teal-50 transition-all disabled:opacity-50"
-                                                title="手动调用一次官方 agy usage --json 查询剩余额度（不会自动刷新）">
-                                                {{ acpState.quotaLoading ? '查询额度中...' : '查询额度' }}
+                                                title="手动查询一次剩余额度">
+                                                {{ acpState.quotaLoading ? '查询中...' : '查询额度' }}
                                             </button>
                                             <button type="button" @click="resetCurrentAcpSession(false)"
                                                 :disabled="acpState.loading || acpState.authBusy"
                                                 class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-gray-200 text-gray-700 hover:border-teal-300 hover:text-teal-700 transition-all disabled:opacity-50"
-                                                title="清空当前对话缓存的 ACP 会话，下一轮将重新同步完整上下文">
-                                                重置当前会话
+                                                title="清空当前对话缓存的 ACP 会话">
+                                                重置会话
                                             </button>
                                         </div>
                                     </div>
 
-                                    <!-- 连接方式选择：方案一（容器内置/本机同源） vs 方案二（电脑端局域网桥接） -->
-                                    <div class="space-y-2">
-                                        <label class="block text-[11px] font-bold text-gray-500 uppercase tracking-wider">ACP 连接方式</label>
-                                        <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
-                                            <button type="button" @click="setAcpConnectionMode('local')"
-                                                :class="['p-3 rounded-xl border-2 text-left transition-all', settings.acpConnectionMode !== 'remote' ? 'bg-white border-teal-500 shadow-sm' : 'bg-white/60 border-gray-200 hover:border-teal-200']">
-                                                <div class="flex items-center justify-between gap-2">
-                                                    <span class="text-xs font-bold text-gray-800">方案一：容器内置 / 本机模式</span>
-                                                    <span v-if="settings.acpConnectionMode !== 'remote'" class="text-[10px] font-bold text-teal-600">当前</span>
-                                                </div>
-                                                <p class="text-[11px] text-gray-500 mt-1">使用当前 RPHub 服务（含 Unraid 镜像）内置的官方 agy，登录态持久化在 /data。</p>
-                                            </button>
-                                            <button type="button" @click="setAcpConnectionMode('remote')"
-                                                :class="['p-3 rounded-xl border-2 text-left transition-all', settings.acpConnectionMode === 'remote' ? 'bg-white border-teal-500 shadow-sm' : 'bg-white/60 border-gray-200 hover:border-teal-200']">
-                                                <div class="flex items-center justify-between gap-2">
-                                                    <span class="text-xs font-bold text-gray-800">方案二：电脑端局域网桥接</span>
-                                                    <span v-if="settings.acpConnectionMode === 'remote'" class="text-[10px] font-bold text-teal-600">当前</span>
-                                                </div>
-                                                <p class="text-[11px] text-gray-500 mt-1">直接复用 Windows / Mac / Linux 电脑上已安装且已登录的官方 agy。</p>
-                                            </button>
-                                        </div>
+                                    <!-- 连接方式选择 -->
+                                    <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                        <button type="button" @click="setAcpConnectionMode('local')"
+                                            :class="['p-2.5 rounded-xl border-2 text-left transition-all', settings.acpConnectionMode !== 'remote' ? 'bg-white border-teal-500 shadow-sm' : 'bg-white/60 border-gray-200 hover:border-teal-200']">
+                                            <div class="flex items-center justify-between gap-2">
+                                                <span class="text-xs font-bold text-gray-800">本机 / 容器内置</span>
+                                                <span v-if="settings.acpConnectionMode !== 'remote'" class="text-[10px] font-bold text-teal-600">当前</span>
+                                            </div>
+                                            <p class="text-[11px] text-gray-400 mt-0.5">使用当前服务内置 agy</p>
+                                        </button>
+                                        <button type="button" @click="setAcpConnectionMode('remote')"
+                                            :class="['p-2.5 rounded-xl border-2 text-left transition-all', settings.acpConnectionMode === 'remote' ? 'bg-white border-teal-500 shadow-sm' : 'bg-white/60 border-gray-200 hover:border-teal-200']">
+                                            <div class="flex items-center justify-between gap-2">
+                                                <span class="text-xs font-bold text-gray-800">电脑端局域网桥接</span>
+                                                <span v-if="settings.acpConnectionMode === 'remote'" class="text-[10px] font-bold text-teal-600">当前</span>
+                                            </div>
+                                            <p class="text-[11px] text-gray-400 mt-0.5">连接电脑端已登录的 agy</p>
+                                        </button>
                                     </div>
 
-                                    <!-- 方案二专属配置 -->
-                                    <div v-if="settings.acpConnectionMode === 'remote'" class="rounded-xl bg-white/90 border border-teal-100 p-3 space-y-3">
-                                        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    <!-- 桥接配置 -->
+                                    <div v-if="settings.acpConnectionMode === 'remote'" class="rounded-xl bg-white/90 border border-teal-100 p-3 space-y-2.5">
+                                        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                                             <div>
-                                                <label class="block text-[11px] font-bold text-gray-600 mb-1">电脑端桥接地址</label>
+                                                <label class="block text-[11px] font-bold text-gray-600 mb-1">桥接地址</label>
                                                 <input v-model="settings.acpRemoteUrl" type="text"
-                                                    class="w-full h-10 bg-gray-50/70 border border-gray-200 rounded-xl px-3 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none placeholder-gray-400"
+                                                    class="w-full h-9 bg-gray-50/70 border border-gray-200 rounded-lg px-3 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none placeholder-gray-400"
                                                     placeholder="http://192.168.1.50:8791/v1/acp">
                                             </div>
                                             <div>
-                                                <label class="block text-[11px] font-bold text-gray-600 mb-1">桥接访问令牌（可选）</label>
+                                                <label class="block text-[11px] font-bold text-gray-600 mb-1">访问令牌（可选）</label>
                                                 <input v-model="settings.acpRemoteToken" type="password"
-                                                    class="w-full h-10 bg-gray-50/70 border border-gray-200 rounded-xl px-3 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none placeholder-gray-400"
-                                                    placeholder="未在电脑端设置 --token 时留空">
+                                                    class="w-full h-9 bg-gray-50/70 border border-gray-200 rounded-lg px-3 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none placeholder-gray-400"
+                                                    placeholder="留空表示无需令牌">
                                             </div>
                                         </div>
-                                        <p class="text-[11px] text-gray-500 leading-relaxed">
-                                            在已安装官方 <code class="font-mono text-gray-700">agy</code> 的电脑上运行
-                                            <code class="font-mono text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded">node tools/acp-bridge.mjs</code>
-                                            （Windows 可直接双击 <code class="font-mono text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded">tools/start-acp-bridge.bat</code>），
-                                            把终端打印的局域网地址填到上方后点击「刷新状态」即可。
+                                        <p class="text-[11px] text-gray-400">
+                                            电脑运行 <code class="font-mono text-teal-700">node tools/acp-bridge.mjs</code> 后填入局域网地址并点击「刷新状态」。
                                         </p>
                                         <div v-if="acpMixedContentWarning" class="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-800">
-                                            当前页面通过 HTTPS 访问，浏览器会拦截指向 HTTP 局域网地址的直连请求。请改用局域网 HTTP 访问 RPHub，或在 Unraid 的 nginx 中把该地址反代到同源路径后填入相对路径（如 <code class="font-mono">/acp-desktop/v1/acp</code>）。
+                                            HTTPS 页面无法直连 HTTP 局域网地址，请改用 HTTP 访问或反代为相对路径（如 <code class="font-mono">/acp-desktop/v1/acp</code>）。
                                         </div>
                                     </div>
 
-                                    <!-- 方案一专属配置 -->
-                                    <div v-else class="pt-1">
-                                        <label class="block text-[11px] font-bold text-gray-500 mb-1.5">
-                                            本地同源 ACP 桥接路径（可选，默认 <code class="font-mono">/api/v1/acp</code>）
-                                        </label>
+                                    <!-- 本机路径 -->
+                                    <div v-else>
+                                        <label class="block text-[11px] font-bold text-gray-500 mb-1">本地路径</label>
                                         <input v-model="settings.acpEndpoint" type="text"
-                                            class="w-full h-10 bg-white border border-gray-200 rounded-xl px-3 text-gray-700 font-mono text-xs focus:border-teal-500 focus:outline-none placeholder-gray-400"
+                                            class="w-full h-9 bg-white border border-gray-200 rounded-lg px-3 text-gray-700 font-mono text-xs focus:border-teal-500 focus:outline-none placeholder-gray-400"
                                             placeholder="/api/v1/acp">
                                     </div>
 
@@ -2320,91 +2309,98 @@
                                                 </div>
                                             </div>
                                         </div>
-                                        <p class="text-[11px] text-gray-400">
-                                            额度仅在手动点击「查询额度」时通过官方 CLI <code class="font-mono">agy usage --json</code> 获取，不会自动刷新。<span v-if="acpState.quotaUpdatedAt">（最近查询：{{ formatShortClockTime(acpState.quotaUpdatedAt) }}）</span>
+                                        <p v-if="acpState.quotaUpdatedAt" class="text-[11px] text-gray-400 text-right tabular-nums">
+                                            更新于 {{ formatShortClockTime(acpState.quotaUpdatedAt) }}
                                         </p>
                                     </div>
-                                    <p v-else-if="acpState.authenticated" class="text-[11px] text-gray-400">
-                                        为避免频繁调用官方 CLI，ACP 额度已关闭自动刷新；如需查看剩余额度请手动点击上方「查询额度」。
-                                    </p>
 
-                                    <label class="flex items-start gap-2.5 rounded-xl bg-white/80 border border-teal-100 px-3 py-2.5 cursor-pointer select-none">
-                                        <input v-model="settings.acpAllowAuxTasks" type="checkbox"
-                                            class="mt-0.5 h-4 w-4 rounded border-gray-300 text-teal-600 focus:ring-teal-500">
-                                        <div class="text-xs leading-relaxed">
-                                            <div class="font-semibold text-gray-700">允许辅助任务使用 ACP（默认关闭，推荐保持关闭）</div>
-                                            <div class="text-[11px] text-gray-500">关闭时仅用户主动发起的主对话走 ACP；记忆总结、Tag 查询、UI 模板提取、TTS 助手等后台辅助任务会被拦截，建议为辅助任务单独绑定 API Key 模型以降低消费级 OAuth 风控风险。</div>
+                                    <label class="flex items-center justify-between gap-3 rounded-xl bg-white/85 border border-teal-100 px-3 py-2.5 cursor-pointer select-none"
+                                        title="关闭时记忆总结、Tag 查询、UI 模板提取、TTS 助手等辅助任务不走 ACP，可降低风控风险">
+                                        <div class="flex items-center gap-2 min-w-0">
+                                            <span class="text-xs font-semibold text-gray-700">允许辅助任务使用 ACP</span>
+                                            <span class="text-[11px] text-gray-400">建议关闭</span>
+                                        </div>
+                                        <div class="relative inline-flex flex-none items-center">
+                                            <input v-model="settings.acpAllowAuxTasks" type="checkbox" class="settings-toggle-input sr-only">
+                                            <div class="settings-toggle settings-toggle--teal"></div>
                                         </div>
                                     </label>
 
                                     <div class="rounded-xl bg-white/90 border border-teal-100 p-3 space-y-2.5">
                                         <div class="flex flex-wrap items-center justify-between gap-2">
-                                            <div class="text-xs font-bold text-gray-700">缓存命中率控制（安全过审与 KV/ACP 缓存调节）</div>
+                                            <div class="text-xs font-bold text-gray-700">尾注去重</div>
                                             <span v-if="chatUsageSummary.latestCacheHitRate !== null" class="text-[11px] font-semibold text-teal-700 tabular-nums">
-                                                最近命中率：{{ formatCacheHitRate(chatUsageSummary.latestCacheHitRate) }}
+                                                命中率 {{ formatCacheHitRate(chatUsageSummary.latestCacheHitRate) }}
                                             </span>
                                         </div>
-                                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs pt-1">
-                                            <div>
-                                                <label class="block text-[11px] font-bold text-gray-600 mb-1">ACP 尾注/注入去重模式（b93f241）</label>
-                                                <select v-model="settings.acpTrailingDedupMode"
-                                                    class="w-full h-9 bg-gray-50/70 border border-gray-200 rounded-lg px-2.5 text-gray-800 text-xs focus:bg-white focus:border-teal-500 focus:outline-none">
-                                                    <option value="off">关闭（每轮全发静态尾注 · 最稳过审/防失忆）</option>
-                                                    <option value="balanced">均衡保活（跳过长块，保留短格式/破限锚点 · 推荐）</option>
-                                                    <option value="full">极限去重（仅发动态项 · 最高命中率，需配分代总结）</option>
-                                                </select>
-                                            </div>
-                                            <div>
-                                                <label class="block text-[11px] font-bold text-gray-600 mb-1">每隔 N 轮重申 1 次完整尾注（0 = 不重申）</label>
-                                                <input v-model.number="settings.acpTrailingRefreshInterval" type="number" min="0" max="50" step="1"
-                                                    :disabled="settings.acpTrailingDedupMode === 'off'"
-                                                    class="w-full h-9 bg-gray-50/70 border border-gray-200 rounded-lg px-3 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none disabled:opacity-50">
-                                            </div>
+                                        <div class="grid grid-cols-3 gap-1.5 rounded-lg bg-gray-100/80 p-1">
+                                            <button type="button" @click="setAcpTrailingDedupMode('off')"
+                                                title="每轮全发静态尾注，最稳过审"
+                                                :class="['h-8 rounded-md text-xs font-semibold transition-all', settings.acpTrailingDedupMode === 'off' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500 hover:text-gray-700']">
+                                                关闭
+                                            </button>
+                                            <button type="button" @click="setAcpTrailingDedupMode('balanced')"
+                                                title="跳过长规则，保留短格式与破限锚点"
+                                                :class="['h-8 rounded-md text-xs font-semibold transition-all', settings.acpTrailingDedupMode === 'balanced' ? 'bg-white text-teal-700 shadow-sm' : 'text-gray-500 hover:text-gray-700']">
+                                                均衡 · 推荐
+                                            </button>
+                                            <button type="button" @click="setAcpTrailingDedupMode('full')"
+                                                title="仅发动态项，最高命中率"
+                                                :class="['h-8 rounded-md text-xs font-semibold transition-all', settings.acpTrailingDedupMode === 'full' ? 'bg-white text-teal-700 shadow-sm' : 'text-gray-500 hover:text-gray-700']">
+                                                极限
+                                            </button>
+                                        </div>
+                                        <div v-if="settings.acpTrailingDedupMode !== 'off'" class="flex items-center justify-between gap-3 pt-0.5 text-xs">
+                                            <span class="text-[11px] font-medium text-gray-600">每几轮重申完整尾注（0=不重申）</span>
+                                            <input v-model.number="settings.acpTrailingRefreshInterval" @change="sanitizeAcpNumberSettings" type="number" min="0" max="50" step="1"
+                                                class="w-20 h-8 bg-gray-50/70 border border-gray-200 rounded-lg px-2.5 text-center text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none">
                                         </div>
                                     </div>
 
                                     <div class="rounded-xl bg-white/90 border border-teal-100 p-3 space-y-2.5">
                                         <div class="flex flex-wrap items-center justify-between gap-2">
-                                            <div class="text-xs font-bold text-gray-700">长会话分代总结与无缝新 ACP 会话（保留同窗完整对话）</div>
-                                            <span class="text-[11px] font-medium text-teal-700">
-                                                <template v-if="currentAcpRolloverStats.hasSummary">已归档 {{ currentAcpRolloverStats.archivedFloors }} 条 · 总结 {{ currentAcpRolloverStats.summaryLength }} 字（当前未归档 {{ currentAcpRolloverStats.unarchivedVisibleFloors }} 条）</template>
-                                                <template v-else>当前未归档：{{ currentAcpRolloverStats.unarchivedVisibleFloors }} 条</template>
+                                            <div class="text-xs font-bold text-gray-700">长会话总结</div>
+                                            <span class="text-[11px] font-medium text-teal-700 tabular-nums">
+                                                <template v-if="currentAcpRolloverStats.hasSummary">已归档 {{ currentAcpRolloverStats.archivedFloors }} · 待归档 {{ currentAcpRolloverStats.unarchivedVisibleFloors }} 条</template>
+                                                <template v-else>待归档 {{ currentAcpRolloverStats.unarchivedVisibleFloors }} 条</template>
                                             </span>
                                         </div>
-                                        <div class="flex flex-wrap gap-2">
-                                            <button type="button" @click="runManualAcpRollover()"
-                                                :disabled="acpRolloverBusy || isConversationBusy"
-                                                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white transition-all disabled:opacity-50">
-                                                {{ acpRolloverBusy ? '正在生成前情总结...' : '手动总结并开新 ACP 会话' }}
-                                            </button>
-                                            <button type="button" @click="openAcpRolloverSummaryEditor()"
-                                                :disabled="acpRolloverBusy"
-                                                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 transition-all disabled:opacity-50">
-                                                查看/编辑前情总结
-                                            </button>
+                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                            <div class="flex flex-wrap gap-2">
+                                                <button type="button" @click="runManualAcpRollover()"
+                                                    :disabled="acpRolloverBusy || isConversationBusy"
+                                                    class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white transition-all disabled:opacity-50">
+                                                    {{ acpRolloverBusy ? '总结中...' : '立即总结开新会话' }}
+                                                </button>
+                                                <button type="button" @click="openAcpRolloverSummaryEditor()"
+                                                    :disabled="acpRolloverBusy"
+                                                    class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 transition-all disabled:opacity-50">
+                                                    前情总结
+                                                </button>
+                                            </div>
+                                            <label class="inline-flex items-center gap-2 cursor-pointer select-none"
+                                                title="达到触发条数时自动静默总结并开启新 ACP 会话（聊天框仍保留全文）">
+                                                <span class="text-xs font-semibold text-gray-700">自动总结</span>
+                                                <div class="relative inline-flex flex-none items-center">
+                                                    <input v-model="settings.acpAutoRolloverEnabled" type="checkbox" class="settings-toggle-input sr-only">
+                                                    <div class="settings-toggle settings-toggle--teal"></div>
+                                                </div>
+                                            </label>
                                         </div>
-                                        <label class="flex items-start gap-2.5 pt-1 cursor-pointer select-none">
-                                            <input v-model="settings.acpAutoRolloverEnabled" type="checkbox"
-                                                class="mt-0.5 h-4 w-4 rounded border-gray-300 text-teal-600 focus:ring-teal-500">
-                                            <div class="text-xs leading-relaxed">
-                                                <div class="font-semibold text-gray-700">达到设定对话条数自动静默总结并无缝开启新 ACP 会话</div>
-                                                <div class="text-[11px] text-gray-500">发新消息前若未归档条数达到阈值，将先静默归档旧楼并生成前情提要注入前置缓存、重置 ACP 会话，随后立刻续写（界面仍保留完整全文供上滑回看）。优先使用记忆设置里的非 ACP 副模型，未配置则自动使用当前主模型。</div>
-                                            </div>
-                                        </label>
-                                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                                            <div>
-                                                <label class="block text-[11px] font-bold text-gray-600 mb-1">触发阈值（未归档可见对话条数）</label>
-                                                <input v-model.number="settings.acpRolloverFloorInterval" type="number" min="4" max="500" step="1"
-                                                    class="w-full h-9 bg-gray-50/70 border border-gray-200 rounded-lg px-3 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none">
+                                        <div :class="['grid gap-2.5 text-xs', settings.acpAutoRolloverEnabled ? 'grid-cols-2' : 'grid-cols-1']">
+                                            <div v-if="settings.acpAutoRolloverEnabled">
+                                                <label class="block text-[11px] font-medium text-gray-600 mb-1">触发条数</label>
+                                                <input v-model.number="settings.acpRolloverFloorInterval" @change="sanitizeAcpNumberSettings" type="number" min="4" max="500" step="1"
+                                                    class="w-full h-8 bg-gray-50/70 border border-gray-200 rounded-lg px-2.5 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none">
                                             </div>
                                             <div>
-                                                <label class="block text-[11px] font-bold text-gray-600 mb-1">新会话保留最近原文（对话条数）</label>
-                                                <input v-model.number="settings.acpRolloverKeepFloors" type="number" min="0" max="20" step="1"
-                                                    class="w-full h-9 bg-gray-50/70 border border-gray-200 rounded-lg px-3 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none">
+                                                <label class="block text-[11px] font-medium text-gray-600 mb-1">保留最近（条）</label>
+                                                <input v-model.number="settings.acpRolloverKeepFloors" @change="sanitizeAcpNumberSettings" type="number" min="0" max="20" step="1"
+                                                    class="w-full h-8 bg-gray-50/70 border border-gray-200 rounded-lg px-2.5 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none">
                                             </div>
                                         </div>
-                                        <details class="text-[11px] text-gray-600">
-                                            <summary class="cursor-pointer font-semibold select-none">自定义前情总结提示词模板（留空使用默认结构化模板）</summary>
+                                        <details class="text-[11px] text-gray-500">
+                                            <summary class="cursor-pointer font-medium select-none">自定义总结提示词</summary>
                                             <textarea v-model="settings.acpRolloverSummaryPrompt" rows="4"
                                                 :placeholder="DEFAULT_ACP_ROLLOVER_PROMPT"
                                                 class="mt-2 w-full bg-gray-50/70 border border-gray-200 rounded-lg p-2.5 text-gray-700 text-xs leading-relaxed focus:bg-white focus:border-teal-500 focus:outline-none"></textarea>

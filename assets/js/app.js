@@ -1630,6 +1630,19 @@ let removedProviderConfigCleared = false;
                 refreshAcpStatus({ includeQuota: false, refresh: false, silent: true });
             }
         };
+        const setAcpTrailingDedupMode = (mode) => {
+            const next = ['off', 'balanced', 'full'].includes(mode) ? mode : 'off';
+            settings.acpTrailingDedupMode = next;
+            settings.acpDeduplicateTrailingNotes = next !== 'off';
+        };
+        const sanitizeAcpNumberSettings = () => {
+            const parsedRefresh = Math.round(Number(settings.acpTrailingRefreshInterval));
+            settings.acpTrailingRefreshInterval = Number.isFinite(parsedRefresh) ? Math.max(0, Math.min(50, parsedRefresh)) : 0;
+            const parsedInterval = Math.round(Number(settings.acpRolloverFloorInterval));
+            settings.acpRolloverFloorInterval = Number.isFinite(parsedInterval) ? Math.max(4, Math.min(500, parsedInterval)) : 30;
+            const parsedKeep = Math.round(Number(settings.acpRolloverKeepFloors));
+            settings.acpRolloverKeepFloors = Number.isFinite(parsedKeep) ? Math.max(0, Math.min(20, parsedKeep)) : 4;
+        };
         const startAcpLogin = async (options = {}) => {
             if (acpState.authBusy) return;
             const forceCodeFlow = Boolean(options?.forceCodeFlow);
@@ -3546,7 +3559,7 @@ let removedProviderConfigCleared = false;
                     resetSession: Boolean(rest.resetSession) || !isMainChat,
                     deduplicateTrailingNotes: isMainChat && settings.acpTrailingDedupMode !== 'off',
                     trailingDedupMode: isMainChat ? String(settings.acpTrailingDedupMode || 'off') : 'off',
-                    trailingRefreshInterval: isMainChat ? (Number(settings.acpTrailingRefreshInterval) || 0) : 0,
+                    trailingRefreshInterval: isMainChat ? Math.max(0, Math.min(50, Math.round(Number(settings.acpTrailingRefreshInterval) || 0))) : 0,
                     stream: rest.stream,
                     timeoutMs: rest.timeoutMs,
                     signal: rest.signal,
@@ -16827,7 +16840,7 @@ let removedProviderConfigCleared = false;
             hiddenChatMessageCount, loadEarlierChatMessages,
             firstUserMessageIndex, lastSelfMessageIndex,
             isGenerating, isRemoteGenerating, remoteEstimatedTime, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, isRecognizingImages, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
-            user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, refreshAcpQuota, acpRolloverBusy, showAcpRolloverModal, acpRolloverModalMode, acpRolloverDraft, acpRolloverPendingPlan, currentAcpRolloverState, currentAcpRolloverStats, DEFAULT_ACP_ROLLOVER_PROMPT, runManualAcpRollover, openAcpRolloverSummaryEditor, confirmAcpRolloverModal, clearAcpRolloverSummary, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
+            user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, refreshAcpQuota, setAcpTrailingDedupMode, sanitizeAcpNumberSettings, acpRolloverBusy, showAcpRolloverModal, acpRolloverModalMode, acpRolloverDraft, acpRolloverPendingPlan, currentAcpRolloverState, currentAcpRolloverStats, DEFAULT_ACP_ROLLOVER_PROMPT, runManualAcpRollover, openAcpRolloverSummaryEditor, confirmAcpRolloverModal, clearAcpRolloverSummary, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             // 生图方式与 SD 专用
             isSdProvider, imageProviderOptions, sdCapabilities, refreshSdCapabilities, sdModelOptions, sdVaeOptions, sdSamplerOptions, sdSchedulerOptions,
             // Forge 专属：UI Preset（架构档位）+ Text Encoder 多选 + Shift/Distilled CFG
