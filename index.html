@@ -1715,30 +1715,10 @@
             </div>
 
             <!-- Square View -->
-            <div v-if="hasOpenedSquare" v-show="currentView === 'square'" class="h-full overflow-hidden flex flex-col bg-gray-50 relative">
-                <div v-if="isSquareInsecureContext && !squareInsecureNoticeDismissed"
-                    class="flex-none flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-900">
-                    <div class="flex items-center gap-2 min-w-0">
-                        <span class="font-semibold flex-none">导入受限：</span>
-                        <span class="leading-snug">当前为非 HTTPS 局域网/HTTP 地址，万相广场内点击「导入」会触发 <code class="px-1 py-0.5 rounded bg-amber-100/80 font-mono text-[11px]">crypto.randomUUID</code> 报错。请改用 <code class="px-1 py-0.5 rounded bg-amber-100/80 font-mono text-[11px]">HTTPS</code> / <code class="px-1 py-0.5 rounded bg-amber-100/80 font-mono text-[11px]">localhost</code> 访问，或在新窗口下载角色卡后手动导入。</span>
-                    </div>
-                    <div class="flex items-center gap-2 flex-none ml-auto">
-                        <a :href="squareUrl" target="_blank" rel="noopener noreferrer"
-                            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 transition-colors">
-                            新窗口打开
-                        </a>
-                        <button type="button" @click="squareInsecureNoticeDismissed = true"
-                            class="px-2 py-1 rounded-lg text-amber-800 hover:bg-amber-100 transition-colors"
-                            aria-label="关闭提示">
-                            关闭
-                        </button>
-                    </div>
-                </div>
-                <div class="flex-1 min-h-0 relative flex flex-col">
-                    <embedded-view-content :src="squareUrl" :loading="isSquareLoading"
-                        loading-text="加载万相广场中..." @menu="toggleNavigation" @load="onSquareLoad">
-                    </embedded-view-content>
-                </div>
+            <div v-if="hasOpenedSquare" v-show="currentView === 'square'" id="square-embedded-host" class="h-full overflow-hidden flex flex-col bg-gray-50 relative">
+                <embedded-view-content :src="squareUrl" :loading="isSquareLoading"
+                    loading-text="加载万相广场中..." @menu="toggleNavigation" @load="onSquareLoad">
+                </embedded-view-content>
             </div>
 
             <!-- Novel View -->

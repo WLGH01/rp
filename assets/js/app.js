@@ -2238,10 +2238,10 @@ let removedProviderConfigCleared = false;
         );
         let workshopImportPending = false;
         let squareImportPending = false;
-        const getSquareOrigin = () => new URL(squareUrl.value).origin;
+        const getSquareOrigin = () => new URL(squareUrl.value, window.location.href).origin;
         const getSquareFrame = () => (
-            document.querySelector(`iframe[src="${squareUrl.value}"]`)
-            || document.querySelector(`iframe[src^="${getSquareOrigin()}"]`)
+            document.querySelector('#square-embedded-host iframe')
+            || document.querySelector(`iframe[src="${squareUrl.value}"]`)
         );
         // The plaza follows RP-Hub's day/night theme while it is embedded here.
         const sendSquareTheme = (target = getSquareFrame()?.contentWindow) => target?.postMessage(
@@ -3751,13 +3751,19 @@ let removedProviderConfigCleared = false;
         };
 
         // Square State（首次打开后保活，避免切页重载海外站点或打断正在下载的卡片）
+        const SQUARE_DIRECT_URL = 'https://rphforum.zeabur.app/';
+        const resolveSquareUrl = () => {
+            // 非安全上下文（如局域网 HTTP）下浏览器会隐藏 crypto.randomUUID，导致跨域广场内一键导入报错；
+            // 自动走同源反代 /api/v1/square-proxy/ 并注入 polyfill，实现免新开窗口直接导入。
+            if (typeof window !== 'undefined' && window.isSecureContext === false && /^https?:$/i.test(window.location?.protocol || '')) {
+                const apiBase = String(window.RPHubServerClient?.apiBase || '/api').trim().replace(/\/+$/, '');
+                return `${apiBase}/v1/square-proxy/`;
+            }
+            return SQUARE_DIRECT_URL;
+        };
         const hasOpenedSquare = ref(false);
         const isSquareLoading = ref(true);
-        const squareUrl = ref('https://rphforum.zeabur.app/');
-        // 浏览器仅在安全上下文（HTTPS / localhost / 127.0.0.1）提供 crypto.randomUUID；
-        // 若外层 RP-HUB 通过局域网 HTTP 打开，万相广场 iframe 内一键导入会因 crypto.randomUUID 缺失报错。
-        const isSquareInsecureContext = computed(() => typeof window !== 'undefined' && window.isSecureContext === false);
-        const squareInsecureNoticeDismissed = ref(false);
+        const squareUrl = ref(resolveSquareUrl());
 
         const onSquareLoad = () => {
             isSquareLoading.value = false;
@@ -17019,7 +17025,7 @@ let removedProviderConfigCleared = false;
             chatRoundStats, conversationBodyLength, summaryCompressedBodyLength, summaryCompressionRate,
             editingCharacter, editingPreset, editingUiTemplate, toasts, chatContainer, isChatFullscreen, isMobileKeyboardOpen, inputBox, messageElements,
             isGeneratorLoading, generatorUrl, onGeneratorLoad, // Generator exports
-            hasOpenedSquare, isSquareLoading, squareUrl, onSquareLoad, isSquareInsecureContext, squareInsecureNoticeDismissed, // Square exports
+            hasOpenedSquare, isSquareLoading, squareUrl, onSquareLoad, // Square exports
             isNovelLoading, novelUrl, onNovelLoad, // Novel exports
             editorTab, characterDisplayLimit, hasOpenedCharacterManager, isDesktopCharacterLayout, characterGridView, characterDeck, useCharacterDeck, displayedCharacters, loadMoreCharacters, getCharacterWICount, getCharacterRegexCount,
             isAutoImageGenEnabled,
