@@ -149,9 +149,9 @@
         };
 
         const cleanConfig = {
-            ADD_TAGS: ['details', 'summary', 'iframe', 'svg', 'path', 'g', 'circle', 'rect', 'defs', 'linearGradient', 'stop', 'style', 'div', 'span', 'script', 'button', 'input'],
+            ADD_TAGS: ['details', 'summary', 'iframe', 'svg', 'path', 'g', 'circle', 'rect', 'defs', 'linearGradient', 'stop', 'style', 'div', 'span', 'script', 'button', 'input', 'a', 'ul', 'li', 'section', 'article', 'header', 'footer'],
             // data-tts-* 是语音框的点击数据，被 DOMPurify 剥掉的话点朗读就拿不到台词与音色。
-            ADD_ATTR: ['style', 'open', 'srcdoc', 'sandbox', 'frameborder', 'allow', 'allowfullscreen', 'allowtransparency', 'class', 'id', 'viewBox', 'fill', 'stroke', 'stroke-width', 'd', 'stroke-linecap', 'stroke-linejoin', 'x1', 'y1', 'x2', 'y2', 'offset', 'stop-color', 'stop-opacity', 'width', 'height', 'onclick', 'type', 'value', 'checked', 'data-slash', 'data-tts-name', 'data-tts-emotion', 'data-tts-text', 'data-rphub-html-frame', 'data-rphub-inline-style', 'data-rphub-inline-script', 'role', 'tabindex', 'title'],
+            ADD_ATTR: ['style', 'open', 'srcdoc', 'sandbox', 'frameborder', 'allow', 'allowfullscreen', 'allowtransparency', 'class', 'id', 'viewBox', 'fill', 'stroke', 'stroke-width', 'd', 'stroke-linecap', 'stroke-linejoin', 'x1', 'y1', 'x2', 'y2', 'offset', 'stop-color', 'stop-opacity', 'width', 'height', 'onclick', 'type', 'value', 'checked', 'href', 'target', 'rel', 'aria-label', 'aria-expanded', 'aria-hidden', 'data-slash', 'data-tts-name', 'data-tts-emotion', 'data-tts-text', 'data-rphub-html-frame', 'data-rphub-inline-style', 'data-rphub-inline-script', 'data-ry-opt-hydrated', 'data-ry-opt-picked', 'role', 'tabindex', 'title'],
             FORBID_ATTR: ['onmouseover', 'onload'],
             FORCE_BODY: true
         };

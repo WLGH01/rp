@@ -824,7 +824,23 @@ const app = createApp({
             // ===== TTS 语音 =====
             // 全部字段的默认值集中在 tts-services.js 的 DEFAULTS 里（与三种服务各自的
             // 请求参数同名对应），这里展开进来，避免两边各写一份默认值而漂移。
-            ...(window.RPHubTts?.DEFAULTS || {})
+            ...(window.RPHubTts?.DEFAULTS || {}),
+
+            // ===== 酒馆助手 (JS-Slash-Runner / TavernHelper) 兼容层 =====
+            tavernHelper: window.RPHubTavernHelper
+                ? window.RPHubTavernHelper.normalizeTavernHelperConfig({})
+                : {
+                    enabled: true,
+                    allowGlobalScripts: true,
+                    allowPresetScripts: true,
+                    allowCharacterScripts: true,
+                    injectMessageIframeApi: true,
+                    showChatPresetCard: true,
+                    scripts: [],
+                    variables: {},
+                    chatVariables: {},
+                    extensionSettings: {}
+                }
         });
         const v5UnsupportedImageStyles = new Set(['anime']);
         // 「生图版本」（NAI 的 V4.5/V5）只有 NovelAI 认识，SD 与 ComfyUI 各有自己的模型选择。
@@ -2499,7 +2515,8 @@ let removedProviderConfigCleared = false;
                     source: 'preset',
                     ...(presetSetId ? { presetSetId } : {})
                 };
-                const key = `${String(normalized.name || '').trim()}::${String(normalized.regex || '').trim()}`;
+                const key = String(normalized.id || '').trim()
+                    || `${String(normalized.name || '').trim()}::${String(normalized.regex || '').trim()}`;
                 if (!key || seen.has(key)) return;
                 seen.add(key);
                 out.push(normalized);
@@ -2518,17 +2535,21 @@ let removedProviderConfigCleared = false;
                 set.regexScripts = livePresetScripts;
             }
         };
-        const applyPresetRegexScriptsToLive = (set) => {
+        const applyPresetRegexScriptsToLive = (set, { forceReplace = false } = {}) => {
             if (!set || typeof globalRegexScripts === 'undefined' || typeof regexScripts === 'undefined') return 0;
             const targetId = set.id;
-            const preservedGlobal = (globalRegexScripts.value || []).filter(item => !item?.presetSetId || item.presetSetId === targetId);
-            const hasOwnLive = preservedGlobal.some(item => item?.presetSetId === targetId);
+            const preservedGlobal = (globalRegexScripts.value || []).filter(item => (
+                forceReplace
+                    ? !item?.presetSetId
+                    : (!item?.presetSetId || item.presetSetId === targetId)
+            ));
+            const hasOwnLive = !forceReplace && preservedGlobal.some(item => item?.presetSetId === targetId);
             const toAttach = hasOwnLive ? [] : normalizePresetRegexList(set.regexScripts || [], targetId);
             const existingKeys = new Set(preservedGlobal.map(item => (
-                `${String(item?.name || '').trim()}::${String(item?.regex || '').trim()}`
+                String(item?.id || '').trim() || `${String(item?.name || '').trim()}::${String(item?.regex || '').trim()}`
             )));
             const fresh = toAttach.filter((item) => {
-                const key = `${String(item?.name || '').trim()}::${String(item?.regex || '').trim()}`;
+                const key = String(item?.id || '').trim() || `${String(item?.name || '').trim()}::${String(item?.regex || '').trim()}`;
                 if (existingKeys.has(key)) return false;
                 existingKeys.add(key);
                 return true;
@@ -2544,14 +2565,19 @@ let removedProviderConfigCleared = false;
             }
             return fresh.length || preservedGlobal.filter(item => item?.presetSetId === targetId).length;
         };
-        const applyPresetSetToLive = (set) => {
+        const applyPresetSetToLive = (set, { forceRegexSync = false, skipScriptSync = false } = {}) => {
             _applyingPresetSet = true;
             activePresetSetId.value = set.id;
             settings.activePresetSetId = set.id;
             presets.value = (set.prompts || []).map(preset => normalizePreset({ ...preset }));
             applyPresetSamplingParams(set);
-            applyPresetRegexScriptsToLive(set);
-            nextTick(() => { _applyingPresetSet = false; });
+            applyPresetRegexScriptsToLive(set, { forceReplace: forceRegexSync });
+            nextTick(() => {
+                _applyingPresetSet = false;
+                if (!skipScriptSync && typeof syncTavernHelperRuntime === 'function') {
+                    syncTavernHelperRuntime();
+                }
+            });
         };
         // presets.value → 当前预设集。内置预设也要回写：它的**内容**由代码重建，
         // 但每条条目的开关状态是用户的选择，不写回去下次启动就丢了。
@@ -2626,13 +2652,12 @@ let removedProviderConfigCleared = false;
             const enabledList = visible.filter(p => isPresetEnabled(p) && String(p.content || '').trim());
             const chars = enabledList.reduce((sum, p) => sum + String(p.content || '').length, 0);
             const approxTokens = enabledList.reduce((sum, p) => sum + estimateTextTokens(p.content), 0);
-            const groups = new Set(visible.map(p => String(p.group || '').trim()).filter(Boolean));
             return {
                 total: visible.length,
                 enabled: enabledList.length,
                 chars,
                 approxTokens,
-                groupCount: groups.size
+                groupCount: 0
             };
         });
         const matchesPresetFilter = (preset) => {
@@ -2672,21 +2697,8 @@ let removedProviderConfigCleared = false;
             const next = !areAllPresetGroupsCollapsed.value;
             names.forEach((name) => { collapsedPresetGroups[name] = next; });
         };
-        const shouldShowPresetGroupHeader = (index) => {
-            const current = presets.value[index];
-            if (!current || !current.group || !matchesPresetFilter(current)) return false;
-            for (let i = index - 1; i >= 0; i -= 1) {
-                const prev = presets.value[i];
-                if (!matchesPresetFilter(prev)) continue;
-                return prev.group !== current.group;
-            }
-            return true;
-        };
-        const shouldShowPresetCard = (preset) => {
-            if (!matchesPresetFilter(preset)) return false;
-            if (preset.group && isPresetGroupCollapsed(preset.group)) return false;
-            return true;
-        };
+        const shouldShowPresetGroupHeader = () => false;
+        const shouldShowPresetCard = (preset) => matchesPresetFilter(preset);
         const presetMatchedCount = computed(() => presets.value.filter(matchesPresetFilter).length);
 
         // 正则脚本分组：优先复用 ES Module (assets/js/modules/regex-groups.js)，保留离线回落。
@@ -2740,16 +2752,24 @@ let removedProviderConfigCleared = false;
         const toggleRegexGroupCollapse = (groupId) => {
             collapsedRegexGroups[groupId] = !collapsedRegexGroups[groupId];
         };
+        const getPresetExclusiveScopeKey = (preset) => {
+            const explicit = String(preset?.group || '').trim();
+            if (explicit) return explicit;
+            const raw = String(preset?.name || '').trim();
+            const sepIdx = raw.indexOf(' · ');
+            return sepIdx > 0 && sepIdx <= 24 ? raw.slice(0, sepIdx).trim() : '';
+        };
         const togglePresetItemEnabled = (preset, checked) => {
             if (!preset) return;
             const next = Boolean(checked);
             preset.enabled = next;
-            // 同分组内标有「（选一）」的互斥选项：开启某项时自动关闭同组其他「（选一）」项
-            if (next && preset.group && isPresetExclusiveOption(preset)) {
+            // 同类标有「（选一）」的互斥选项：开启某项时自动关闭同类其他「（选一）」项
+            const exclusiveKey = getPresetExclusiveScopeKey(preset);
+            if (next && exclusiveKey && isPresetExclusiveOption(preset)) {
                 let turnedOff = 0;
                 presets.value.forEach((other) => {
                     if (!other || other === preset) return;
-                    if (other.group === preset.group && isPresetExclusiveOption(other) && other.enabled !== false) {
+                    if (getPresetExclusiveScopeKey(other) === exclusiveKey && isPresetExclusiveOption(other) && other.enabled !== false) {
                         other.enabled = false;
                         turnedOff += 1;
                     }
@@ -8441,6 +8461,16 @@ let removedProviderConfigCleared = false;
                         }
                     }
 
+                    // 兼容酒馆 substituteRegex（1=原始替换宏，2=转义正则后替换宏）
+                    const subMode = Number(script.substituteRegex) || 0;
+                    if (subMode === 1 || subMode === 2) {
+                        const escapeRe = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                        const subVal = (v) => (subMode === 2 ? escapeRe(v) : String(v || ''));
+                        regexPattern = regexPattern
+                            .replace(/\{\{user\}\}/gi, subVal(user.name || 'User'))
+                            .replace(/\{\{char\}\}/gi, subVal(currentCharacter.value?.name || 'Character'));
+                    }
+
                     ({ pattern: regexPattern, flags } = cardUtils.normalizeRegexModifiers(regexPattern, flags));
                     const re = isImageGenScript
                         ? getImageTagRegex()
@@ -8499,8 +8529,13 @@ let removedProviderConfigCleared = false;
             getMemoryCitationLabel: no => memoryCitationLabels.value.get(no),
             getMemoryCitationVersion: () => memoryCitationVersion.value
         });
-        watch(() => [settings.disableImages, settings.styleFilterEnabled, regexScripts.value, user.name], () => {
+        const messageRenderVersion = ref(0);
+        const forceRefreshChatMessages = () => {
             clearMessageRenderCaches();
+            messageRenderVersion.value += 1;
+        };
+        watch(() => [settings.disableImages, settings.styleFilterEnabled, regexScripts.value, user.name], () => {
+            forceRefreshChatMessages();
         }, { deep: true });
 
         const messageUsesHtmlFrame = (msg, depth = 0) => {
@@ -8930,6 +8965,7 @@ let removedProviderConfigCleared = false;
             if (abortController.value) {
                 abortSafely(abortController.value, 'Generation cancelled by user');
             }
+            tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.GENERATION_STOPPED);
             if (activeToolQueueAbortController) {
                 abortSafely(activeToolQueueAbortController, 'Generation cancelled by user');
             }
@@ -9114,6 +9150,11 @@ let removedProviderConfigCleared = false;
                 });
             }
             await nextTick();
+            if (chatHistory.value.length > 0) {
+                const sentIdx = chatHistory.value.length - 1;
+                tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.MESSAGE_SENT, sentIdx);
+                tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.USER_MESSAGE_RENDERED, sentIdx);
+            }
 
             // Single player
             await generateResponse(startTime);
@@ -9861,6 +9902,7 @@ let removedProviderConfigCleared = false;
             }
 
             isGenerating.value = true;
+            tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.GENERATION_STARTED, 'normal', {}, false);
             // 工具续写时内容会回填到旧气泡里，这里先占住“已在接收”的状态，
             // 避免底部全局 typing 占位气泡冒出来。
             isReceiving.value = !!continuationTargetMessage;
@@ -9904,8 +9946,16 @@ let removedProviderConfigCleared = false;
             const rawEnabledPresets = presets.value
                 .map(normalizePreset)
                 .filter(p => isPresetEnabled(p) && p.content.trim());
+            const latestAssistantMessage = [...chatHistory.value].reverse().find(message => message?.role === 'assistant');
             const enabledPresets = CHAT_PRESETS.evaluateSillyTavernMacros(rawEnabledPresets, {
-                lastUserMessage: String(latestUserMessage?.content || '')
+                lastUserMessage: String(latestUserMessage?.content || ''),
+                lastCharMessage: String(latestAssistantMessage?.content || ''),
+                charName: String(currentCharacter.value?.name || ''),
+                userName: String(user.name || ''),
+                globalVariables: tavernHelperRuntime?.api?.getVariables?.({ type: 'global' }) || {},
+                presetVariables: tavernHelperRuntime?.api?.getVariables?.({ type: 'preset' }) || {},
+                characterVariables: tavernHelperRuntime?.api?.getVariables?.({ type: 'character' }) || {},
+                chatVariables: tavernHelperRuntime?.api?.getVariables?.({ type: 'chat' }) || {}
             });
             const writingStylePresets = enabledPresets.filter(p => p.name === BUILTIN_PRESETS.writingStyle.name);
             const cotPresets = enabledPresets.filter(p => p.name === 'COT');
@@ -10604,6 +10654,18 @@ let removedProviderConfigCleared = false;
                 if (!activeToolContinued) {
                     resetActiveToolResultContext();
                     activeToolHandoffPending.value = false;
+                    const lastIdx = chatHistory.value.length - 1;
+                    if (wasCancelled) {
+                        tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.GENERATION_STOPPED);
+                    } else if (!generationFailed) {
+                        if (lastIdx >= 0 && chatHistory.value[lastIdx]?.role === 'assistant') {
+                            tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.MESSAGE_RECEIVED, lastIdx);
+                            nextTick(() => {
+                                tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.CHARACTER_MESSAGE_RENDERED, lastIdx);
+                            });
+                        }
+                        tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.GENERATION_ENDED, lastIdx);
+                    }
                 }
                 const needsPostGenerationTurns = !wasCancelled && !generationFailed
                     && !toolResponse
@@ -13802,6 +13864,8 @@ let removedProviderConfigCleared = false;
 
             const saveLastActiveChar = () => setStoredValue('last_active_char', index).catch(() => {});
             _characterSwitchSavePromise = _characterSwitchSavePromise.then(saveLastActiveChar, saveLastActiveChar);
+            if (typeof syncTavernHelperRuntime === 'function') syncTavernHelperRuntime();
+            tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.CHAT_CHANGED, char?.uuid || String(index));
             return isLatestSwitch();
             } finally {
                 if (isLatestSwitch()) switchingCharacterIndex.value = -1;
@@ -13896,6 +13960,9 @@ let removedProviderConfigCleared = false;
                     id: generateUUID(),
                     scope: 'character'
                 })),
+                ...(imported.tavernHelper && window.RPHubChatPresets?.normalizeTavernHelperBundle
+                    ? { tavernHelper: window.RPHubChatPresets.normalizeTavernHelperBundle(imported.tavernHelper) }
+                    : {}),
                 recentGenerationTimes: [],
                 uuid: generateUUID(),
                 createdAt: Date.now()
@@ -14465,9 +14532,11 @@ let removedProviderConfigCleared = false;
             syncActivePresetSetFromLive();
             writeSamplingParamsToActivePresetSet();
             syncActivePresetRegexFromLive();
-            applyPresetSetToLive(target);
+            applyPresetSetToLive(target, { forceRegexSync: true });
             const switchedModel = applyBoundModelFromPresetSet(target);
             saveData();
+            tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.OAI_PRESET_CHANGED_AFTER, target.name);
+            tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.SETTINGS_UPDATED);
             showToast(switchedModel
                 ? `已切换至预设「${target.name}」并同步模型 ${switchedModel}`
                 : `已切换至预设「${target.name}」`, 'success');
@@ -14500,6 +14569,8 @@ let removedProviderConfigCleared = false;
                 importedAt: Date.now(),
                 prompts: presets.value.map(preset => normalizePreset({ ...preset })),
                 regexScripts: normalizePresetRegexList(currentSet?.regexScripts || [], newSetId),
+                ...(currentSet?.tavernHelper ? { tavernHelper: JSON.parse(JSON.stringify(currentSet.tavernHelper)) } : {}),
+                ...(currentSet?.stMeta ? { stMeta: JSON.parse(JSON.stringify(currentSet.stMeta)) } : {}),
                 params: {
                     temperature: settings.temperature,
                     reasoningEffort: settings.reasoningEffort || '',
@@ -14569,19 +14640,483 @@ let removedProviderConfigCleared = false;
             showToast(`已导出预设「${set.name}」`, 'success');
         };
 
-        // Expose triggerSlash for character cards (Defined early)
+        // ===== 酒馆助手 (JS-Slash-Runner / TavernHelper) 兼容层与聊天框预设设置卡 =====
+        const tavernHelperExpanded = ref(true);
+        const tavernHelperTab = ref('preset'); // 'preset' | 'global' | 'character' | 'variables' | 'logs'
+        const tavernHelperVarScope = ref('global'); // 'global' | 'preset' | 'character' | 'chat'
+        const tavernHelperVarJson = ref('{}');
+        const tavernHelperState = reactive({
+            runningCount: 0,
+            errorCount: 0,
+            statuses: {},
+            buttons: [],
+            logs: []
+        });
+        const showTavernHelperScriptModal = ref(false);
+        const editingTavernHelperScript = reactive({
+            scope: 'global',
+            isNew: true,
+            id: '',
+            name: '',
+            enabled: true,
+            info: '',
+            content: '',
+            buttonEnabled: false,
+            buttonNamesText: '',
+            dataJson: '{}'
+        });
+
+        // 聊天框处折叠的预设设置卡（默认折叠）
+        const showChatPresetCardPanel = ref(false);
+        const chatPresetCardTab = ref('regex'); // 'regex' | 'scripts' | 'prompts' | 'params'
+        const chatPresetRegexSearch = ref('');
+        const chatPresetPromptSearch = ref('');
+
+        let tavernHelperRuntime = null;
+
+        const ensureTavernHelperConfig = () => {
+            const mod = window.RPHubTavernHelper;
+            if (!settings.tavernHelper || typeof settings.tavernHelper !== 'object') {
+                settings.tavernHelper = mod ? mod.normalizeTavernHelperConfig({}) : {
+                    enabled: true, allowGlobalScripts: true, allowPresetScripts: true,
+                    allowCharacterScripts: true, injectMessageIframeApi: true, showChatPresetCard: true,
+                    scripts: [], variables: {}, chatVariables: {}, extensionSettings: {}
+                };
+            } else if (mod) {
+                const normalized = mod.normalizeTavernHelperConfig(settings.tavernHelper);
+                Object.keys(normalized).forEach(k => {
+                    if (settings.tavernHelper[k] === undefined) settings.tavernHelper[k] = normalized[k];
+                });
+            }
+            window.RPHubTavernHelperConfig = settings.tavernHelper;
+            return settings.tavernHelper;
+        };
+
+        const syncTavernHelperRuntime = () => {
+            ensureTavernHelperConfig();
+            if (!tavernHelperRuntime) return;
+            tavernHelperRuntime.syncRunningScripts();
+        };
+
+        const initTavernHelperRuntime = () => {
+            const mod = window.RPHubTavernHelper;
+            if (!mod) return;
+            ensureTavernHelperConfig();
+            if (!tavernHelperRuntime) {
+                tavernHelperRuntime = mod.createRuntime({
+                    getSettings: () => settings,
+                    getPresetSets: () => presetSets.value,
+                    getActivePresetSet: () => getActivePresetSet(),
+                    setActivePresetSetById: (id) => selectPresetSet(id),
+                    syncLiveFromActivePreset: (opts = {}) => {
+                        const set = getActivePresetSet();
+                        if (set) applyPresetSetToLive(set, { forceRegexSync: Boolean(opts.forceRegexSync), skipScriptSync: Boolean(opts.skipScriptSync) });
+                    },
+                    saveData: () => { if (_initComplete) debouncedSave(); },
+                    getGlobalRegexScripts: () => globalRegexScripts.value,
+                    setGlobalRegexScripts: (list) => {
+                        globalRegexScripts.value = Array.isArray(list) ? list : [];
+                        const charOnly = (regexScripts.value || []).filter(item => item && item.scope !== 'global');
+                        regexScripts.value = [...JSON.parse(JSON.stringify(globalRegexScripts.value)), ...charOnly];
+                    },
+                    getCharacterRegexScripts: () => (regexScripts.value || []).filter(item => item && item.scope !== 'global'),
+                    setCharacterRegexScripts: (list) => {
+                        const nextChar = Array.isArray(list) ? list : [];
+                        regexScripts.value = [...JSON.parse(JSON.stringify(globalRegexScripts.value || [])), ...nextChar];
+                        if (currentCharacter.value) currentCharacter.value.regexScripts = JSON.parse(JSON.stringify(nextChar));
+                    },
+                    processRegex: (text, opts) => processRegex(text, opts),
+                    refreshMessages: () => { forceRefreshChatMessages(); },
+                    getChatHistory: () => chatHistory.value,
+                    setChatHistory: (list) => { chatHistory.value = Array.isArray(list) ? list : []; },
+                    getCurrentCharacter: () => currentCharacter.value,
+                    getCharacters: () => characters.value,
+                    getCurrentCharacterIndex: () => currentCharacterIndex.value,
+                    getUser: () => user,
+                    getWorldInfo: () => worldInfo.value.filter(e => e && e.scope !== 'global'),
+                    setWorldInfo: (list) => {
+                        const nextChar = Array.isArray(list) ? list : [];
+                        worldInfo.value = [...JSON.parse(JSON.stringify(globalWorldInfo.value || [])), ...nextChar];
+                        if (currentCharacter.value) currentCharacter.value.worldInfo = JSON.parse(JSON.stringify(nextChar));
+                    },
+                    getGlobalWorldInfo: () => globalWorldInfo.value,
+                    setGlobalWorldInfo: (list) => {
+                        globalWorldInfo.value = Array.isArray(list) ? list : [];
+                        const charOnly = worldInfo.value.filter(e => e && e.scope !== 'global');
+                        worldInfo.value = [...JSON.parse(JSON.stringify(globalWorldInfo.value)), ...charOnly];
+                    },
+                    getAvailableModels: () => availableModels.value,
+                    requestLlmCompletion: async ({ messages, stream, signal, onDelta }) => {
+                        const target = resolveProviderRequestTarget(settings.model, settings.modelProviderId);
+                        return requestTrackedChatCompletion({
+                            providerId: target.providerId || settings.modelProviderId,
+                            model: settings.model,
+                            messages,
+                            stream: Boolean(stream),
+                            temperature: settings.temperature,
+                            signal,
+                            onDelta
+                        }, 'tavern-helper');
+                    },
+                    triggerNativeSlash: async (command) => {
+                        if (isConversationBusy.value) {
+                            showToast('正在生成中，请稍后...', 'warning');
+                            return;
+                        }
+                        pendingCardInteraction.value = command;
+                        await nextTick();
+                        inputBox.value?.focus();
+                    },
+                    setInputText: (val) => {
+                        userInput.value = String(val || '');
+                        nextTick(() => autoResizeInput());
+                    },
+                    sendUserMessage: async (val) => {
+                        userInput.value = String(val || '');
+                        await nextTick();
+                        await sendMessage();
+                    },
+                    triggerGeneration: async () => {
+                        if (!isConversationBusy.value) await sendMessage();
+                    },
+                    stopMainGeneration: () => {
+                        if (isConversationBusy.value) stopGeneration();
+                    },
+                    showToast: (msg, type) => showToast(msg, type),
+                    onStateChange: (snapshot) => {
+                        tavernHelperState.runningCount = snapshot.runningCount || 0;
+                        tavernHelperState.errorCount = snapshot.errorCount || 0;
+                        tavernHelperState.statuses = snapshot.statuses || {};
+                        tavernHelperState.buttons = Array.isArray(snapshot.buttons) ? snapshot.buttons : [];
+                        tavernHelperState.logs = Array.isArray(snapshot.logs) ? snapshot.logs : [];
+                    }
+                });
+                tavernHelperRuntime.mountToWindow(window);
+            }
+            tavernHelperRuntime.syncRunningScripts();
+            tavernHelperRuntime.emit(mod.TAVERN_EVENTS.APP_READY);
+            tavernHelperRuntime.emit(mod.TAVERN_EVENTS.OAI_PRESET_CHANGED_AFTER, getActivePresetSet()?.name || '');
+        };
+
+        const getTavernHelperScriptListForScope = (scope) => {
+            if (scope === 'preset') {
+                const set = getActivePresetSet();
+                if (!set) return [];
+                if (!set.tavernHelper || typeof set.tavernHelper !== 'object') set.tavernHelper = { scripts: [], variables: {} };
+                if (!Array.isArray(set.tavernHelper.scripts)) set.tavernHelper.scripts = [];
+                return set.tavernHelper.scripts;
+            }
+            if (scope === 'character') {
+                const char = currentCharacter.value;
+                if (!char) return [];
+                if (!char.tavernHelper || typeof char.tavernHelper !== 'object') char.tavernHelper = { scripts: [], variables: {} };
+                if (!Array.isArray(char.tavernHelper.scripts)) char.tavernHelper.scripts = [];
+                return char.tavernHelper.scripts;
+            }
+            const cfg = ensureTavernHelperConfig();
+            if (!Array.isArray(cfg.scripts)) cfg.scripts = [];
+            return cfg.scripts;
+        };
+
+        const getTavernHelperScriptKey = (scope, scriptId) => {
+            if (scope === 'preset') return `preset:${getActivePresetSet()?.id || 'none'}::${scriptId}`;
+            if (scope === 'character') return `char:${currentCharacter.value?.uuid || currentCharacter.value?.name || 'char'}::${scriptId}`;
+            return `global::${scriptId}`;
+        };
+
+        const getTavernHelperScriptStatus = (scope, scriptId) => {
+            const key = getTavernHelperScriptKey(scope, scriptId);
+            return tavernHelperState.statuses[key] || null;
+        };
+
+        const activePresetTavernScripts = computed(() => {
+            const set = getActivePresetSet();
+            const list = set?.tavernHelper?.scripts;
+            return Array.isArray(list) ? list : [];
+        });
+
+        const globalTavernScripts = computed(() => {
+            const list = settings.tavernHelper?.scripts;
+            return Array.isArray(list) ? list : [];
+        });
+
+        const characterTavernScripts = computed(() => {
+            const list = currentCharacter.value?.tavernHelper?.scripts;
+            return Array.isArray(list) ? list : [];
+        });
+
+        const activeTavernHelperScopeScripts = computed(() => {
+            if (tavernHelperTab.value === 'preset') return activePresetTavernScripts.value;
+            if (tavernHelperTab.value === 'character') return characterTavernScripts.value;
+            return globalTavernScripts.value;
+        });
+
+        const activePresetRegexScripts = computed(() => {
+            const set = getActivePresetSet();
+            if (!set) return [];
+            const live = (regexScripts.value || []).filter(s => s && s.presetSetId === set.id);
+            if (live.length) return live;
+            return Array.isArray(set.regexScripts) ? set.regexScripts : [];
+        });
+
+        const filteredChatPresetRegexScripts = computed(() => {
+            const q = chatPresetRegexSearch.value.trim().toLowerCase();
+            if (!q) return activePresetRegexScripts.value;
+            return activePresetRegexScripts.value.filter(s => (
+                String(s.name || s.scriptName || '').toLowerCase().includes(q)
+                || String(s.regex || s.findRegex || '').toLowerCase().includes(q)
+            ));
+        });
+
+        const enabledActivePresetRegexCount = computed(() => activePresetRegexScripts.value.filter(s => s && s.enabled !== false).length);
+
+        const filteredChatPresetPrompts = computed(() => {
+            const q = chatPresetPromptSearch.value.trim().toLowerCase();
+            const list = (presets.value || []).filter(p => p && !isHiddenPersonPreset(p));
+            if (!q) return list;
+            return list.filter(p => (
+                String(p.name || '').toLowerCase().includes(q)
+                || String(p.group || '').toLowerCase().includes(q)
+            ));
+        });
+
+        const toggleActivePresetRegex = (script, checked) => {
+            if (!script) return;
+            const next = checked === undefined ? !(script.enabled !== false) : Boolean(checked);
+            script.enabled = next;
+            const set = getActivePresetSet();
+            const matchKey = (item) => String(item?.id || '').trim() || `${String(item?.name || '').trim()}::${String(item?.regex || '').trim()}`;
+            const targetKey = matchKey(script);
+            (globalRegexScripts.value || []).forEach(item => {
+                if (item && (!set || item.presetSetId === set.id) && matchKey(item) === targetKey) item.enabled = next;
+            });
+            (regexScripts.value || []).forEach(item => {
+                if (item && (!set || item.presetSetId === set.id) && matchKey(item) === targetKey) item.enabled = next;
+            });
+            if (set && Array.isArray(set.regexScripts)) {
+                set.regexScripts.forEach(item => {
+                    if (item && matchKey(item) === targetKey) item.enabled = next;
+                });
+            }
+            forceRefreshChatMessages();
+            if (_initComplete) debouncedSave();
+        };
+
+        const toggleTavernHelperScript = (scope, script, checked) => {
+            if (!script) return;
+            script.enabled = checked === undefined ? !(script.enabled !== false) : Boolean(checked);
+            syncTavernHelperRuntime();
+            if (_initComplete) debouncedSave();
+        };
+
+        const reloadTavernHelperScript = (scope, script) => {
+            if (!script || !tavernHelperRuntime) return;
+            const key = getTavernHelperScriptKey(scope, script.id);
+            tavernHelperRuntime.reloadScriptByKey(key);
+            showToast(`已重载脚本「${script.name}」`, 'info');
+        };
+
+        const reloadAllTavernHelperScripts = () => {
+            if (!tavernHelperRuntime) {
+                initTavernHelperRuntime();
+            } else {
+                tavernHelperRuntime.reloadAllScripts();
+            }
+            showToast('已重载全部酒馆助手脚本', 'success');
+        };
+
+        const triggerTavernHelperButton = (buttonName) => {
+            if (!tavernHelperRuntime) initTavernHelperRuntime();
+            tavernHelperRuntime?.triggerScriptButton?.(buttonName);
+        };
+
+        const openCreateTavernHelperScript = (scope = tavernHelperTab.value) => {
+            const targetScope = ['preset', 'global', 'character'].includes(scope) ? scope : 'global';
+            if (targetScope === 'character' && !currentCharacter.value) {
+                showToast('请先选择一个角色卡', 'warning');
+                return;
+            }
+            Object.assign(editingTavernHelperScript, {
+                scope: targetScope,
+                isNew: true,
+                id: `th-script-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`,
+                name: '新建酒馆脚本',
+                enabled: true,
+                info: '',
+                content: '// 在此编写 JS-Slash-Runner (TavernHelper) 脚本\n// 可直接使用 TavernHelper / SillyTavern / eventOn / getPreset / getVariables / toastr 等接口\n',
+                buttonEnabled: false,
+                buttonNamesText: '',
+                dataJson: '{}'
+            });
+            showTavernHelperScriptModal.value = true;
+        };
+
+        const openEditTavernHelperScript = (scope, script) => {
+            if (!script) return;
+            Object.assign(editingTavernHelperScript, {
+                scope,
+                isNew: false,
+                id: script.id,
+                name: script.name || '',
+                enabled: script.enabled !== false,
+                info: script.info || '',
+                content: script.content || '',
+                buttonEnabled: Boolean(script.button?.enabled),
+                buttonNamesText: (script.button?.buttons || []).map(b => b.name).join('\n'),
+                dataJson: JSON.stringify(script.data || {}, null, 2)
+            });
+            showTavernHelperScriptModal.value = true;
+        };
+
+        const saveEditingTavernHelperScript = () => {
+            const name = String(editingTavernHelperScript.name || '').trim() || '未命名脚本';
+            let parsedData = {};
+            try {
+                const raw = String(editingTavernHelperScript.dataJson || '{}').trim();
+                parsedData = raw ? JSON.parse(raw) : {};
+                if (!parsedData || typeof parsedData !== 'object' || Array.isArray(parsedData)) {
+                    throw new Error('data 必须是 JSON 对象');
+                }
+            } catch (err) {
+                showToast(`自定义数据 JSON 解析失败: ${err.message}`, 'error');
+                return;
+            }
+            const btnNames = String(editingTavernHelperScript.buttonNamesText || '')
+                .split(/\r?\n/)
+                .map(s => s.trim())
+                .filter(Boolean);
+            const node = {
+                type: 'script',
+                id: editingTavernHelperScript.id || `th-script-${Date.now()}`,
+                name,
+                enabled: Boolean(editingTavernHelperScript.enabled),
+                info: String(editingTavernHelperScript.info || ''),
+                content: String(editingTavernHelperScript.content || ''),
+                button: {
+                    enabled: Boolean(editingTavernHelperScript.buttonEnabled) && btnNames.length > 0,
+                    buttons: btnNames.map(bn => ({ name: bn, visible: true }))
+                },
+                data: parsedData
+            };
+            const list = getTavernHelperScriptListForScope(editingTavernHelperScript.scope);
+            const idx = list.findIndex(item => item && item.id === node.id);
+            if (idx >= 0) list.splice(idx, 1, node);
+            else list.push(node);
+            showTavernHelperScriptModal.value = false;
+            syncTavernHelperRuntime();
+            saveData();
+            showToast(`已保存脚本「${name}」`, 'success');
+        };
+
+        const deleteTavernHelperScript = (scope, script) => {
+            if (!script) return;
+            confirmAction(`确定要删除脚本「${script.name}」吗？`, () => {
+                const list = getTavernHelperScriptListForScope(scope);
+                const idx = list.findIndex(item => item && item.id === script.id);
+                if (idx >= 0) list.splice(idx, 1);
+                syncTavernHelperRuntime();
+                saveData();
+                showToast(`已删除脚本「${script.name}」`, 'success');
+            });
+        };
+
+        const importTavernHelperScripts = (event, scope = tavernHelperTab.value) => readJsonFileInput(event, data => {
+            const mod = window.RPHubTavernHelper;
+            if (!mod) return;
+            const targetScope = ['preset', 'global', 'character'].includes(scope) ? scope : 'global';
+            if (targetScope === 'character' && !currentCharacter.value) {
+                showToast('请先选择一个角色卡', 'warning');
+                return;
+            }
+            const fileName = event?.target?.files?.[0]?.name || '';
+            let imported;
+            try {
+                imported = mod.parseImportedTavernScriptFile(data, fileName);
+            } catch (err) {
+                showToast(`导入失败: ${err.message}`, 'error');
+                return;
+            }
+            const list = getTavernHelperScriptListForScope(targetScope);
+            imported.forEach(item => {
+                const idx = list.findIndex(existing => existing && existing.id === item.id);
+                if (idx >= 0) list.splice(idx, 1, item);
+                else list.push(item);
+            });
+            syncTavernHelperRuntime();
+            saveData();
+            showToast(`成功导入 ${imported.length} 个酒馆助手脚本`, 'success');
+        }, error => showToast(`导入失败: ${error.message}`, 'error'));
+
+        const exportTavernHelperScripts = (scope = tavernHelperTab.value) => {
+            const targetScope = ['preset', 'global', 'character'].includes(scope) ? scope : 'global';
+            const list = getTavernHelperScriptListForScope(targetScope);
+            if (!list.length) {
+                showToast('当前分组没有可导出的脚本', 'warning');
+                return;
+            }
+            downloadJsonFile({ type: 'tavern_helper_scripts', scope: targetScope, scripts: list }, `tavern-helper-${targetScope}-scripts.json`);
+            showToast(`已导出 ${list.length} 个脚本`, 'success');
+        };
+
+        const loadTavernHelperVarJson = (scope = tavernHelperVarScope.value) => {
+            tavernHelperVarScope.value = scope;
+            const vars = tavernHelperRuntime?.api?.getVariables?.({ type: scope }) || {};
+            tavernHelperVarJson.value = JSON.stringify(vars, null, 2);
+        };
+
+        const saveTavernHelperVarJson = () => {
+            try {
+                const parsed = JSON.parse(tavernHelperVarJson.value || '{}');
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                    throw new Error('变量根结构必须是 JSON 对象');
+                }
+                tavernHelperRuntime?.api?.replaceVariables?.(parsed, { type: tavernHelperVarScope.value });
+                saveData();
+                showToast('变量已更新并保存', 'success');
+            } catch (err) {
+                showToast(`变量 JSON 格式错误: ${err.message}`, 'error');
+            }
+        };
+
+        const clearTavernHelperLogs = () => {
+            tavernHelperRuntime?.clearLogs?.();
+        };
+
+        watch(
+            () => [
+                settings.tavernHelper?.enabled,
+                settings.tavernHelper?.allowGlobalScripts,
+                settings.tavernHelper?.allowPresetScripts,
+                settings.tavernHelper?.allowCharacterScripts
+            ],
+            () => {
+                if (!_initComplete) return;
+                syncTavernHelperRuntime();
+            }
+        );
+
+        watch(tavernHelperTab, (tab) => {
+            if (tab === 'variables') loadTavernHelperVarJson(tavernHelperVarScope.value);
+        });
+
+        // Expose triggerSlash for character cards & TavernHelper (Defined early)
         window.triggerSlash = async (text) => {
             const command = String(text || '').trim();
-            if (!command) return;
+            if (!command) return '';
+
+            if (command.startsWith('/') && tavernHelperRuntime) {
+                return tavernHelperRuntime.triggerSlash(command);
+            }
 
             if (isConversationBusy.value) {
                 showToast('正在生成中，请稍后...', 'warning');
-                return;
+                return '';
             }
 
             pendingCardInteraction.value = command;
             await nextTick();
             inputBox.value?.focus();
+            return command;
         };
 
         // 供美化卡的 iframe 回调：iframe 内的语音框点击会转到这里朗读。
@@ -14959,6 +15494,10 @@ let removedProviderConfigCleared = false;
 
             // --- 全局点击外部区域收起面板 ---
             document.addEventListener('click', handleGlobalDocumentClick);
+
+            // --- 启动酒馆助手 (JS-Slash-Runner) 兼容层 ---
+            if (activeSet) applyPresetRegexScriptsToLive(activeSet);
+            initTavernHelperRuntime();
         };
 
         const handleGlobalDocumentClick = (e) => {
@@ -15396,7 +15935,19 @@ let removedProviderConfigCleared = false;
             REGEX_GROUPS, regexGroupFilter, collapsedRegexGroups, getRegexScriptGroupId, getRegexGroupMeta,
             groupedRegexSections, regexGroupCounts, toggleRegexGroupCollapse,
             isPresetExclusiveOption, estimateTextTokens, getPresetPreviewText, togglePresetItemEnabled, updatePresetSamplingField,
-            renderMarkdown, messageUsesWideLayout, parseCot: parseCotMemo, closeCharacterEditor: () => showCharacterEditor.value = false,
+            renderMarkdown, messageUsesWideLayout, messageRenderVersion, forceRefreshChatMessages,
+            // 酒馆助手 (JS-Slash-Runner / TavernHelper) 与聊天框预设设置卡
+            tavernHelperExpanded, tavernHelperTab, tavernHelperVarScope, tavernHelperVarJson,
+            tavernHelperState, showTavernHelperScriptModal, editingTavernHelperScript,
+            activePresetTavernScripts, globalTavernScripts, characterTavernScripts, activeTavernHelperScopeScripts,
+            getTavernHelperScriptStatus, toggleTavernHelperScript, reloadTavernHelperScript, reloadAllTavernHelperScripts,
+            triggerTavernHelperButton, openCreateTavernHelperScript, openEditTavernHelperScript,
+            saveEditingTavernHelperScript, deleteTavernHelperScript, importTavernHelperScripts, exportTavernHelperScripts,
+            loadTavernHelperVarJson, saveTavernHelperVarJson, clearTavernHelperLogs,
+            showChatPresetCardPanel, chatPresetCardTab, chatPresetRegexSearch, chatPresetPromptSearch,
+            activePresetRegexScripts, filteredChatPresetRegexScripts, enabledActivePresetRegexCount,
+            filteredChatPresetPrompts, toggleActivePresetRegex,
+            parseCot: parseCotMemo, closeCharacterEditor: () => showCharacterEditor.value = false,
             openExportModal: (type) => {
                 exportType.value = type;
                 selectedExportIndices.value.clear();
@@ -15487,20 +16038,24 @@ let removedProviderConfigCleared = false;
                     boundModels: Array.isArray(parsed.boundModels) ? parsed.boundModels : [],
                     boundModel: parsed.boundModel || '',
                     boundModelProviderId: parsed.boundModelProviderId || '',
-                    regexScripts: presetRegexScripts
+                    regexScripts: presetRegexScripts,
+                    ...(parsed.tavernHelper ? { tavernHelper: parsed.tavernHelper } : {}),
+                    ...(parsed.stMeta ? { stMeta: parsed.stMeta } : {})
                 }, presetSets.value.length);
                 syncActivePresetSetFromLive();
                 writeSamplingParamsToActivePresetSet();
                 syncActivePresetRegexFromLive();
                 if (!addPresetSet(set)) return;
-                applyPresetSetToLive(set);
+                applyPresetSetToLive(set, { forceRegexSync: true });
                 const regexCount = presetRegexScripts.length;
+                const scriptCount = set.tavernHelper?.scripts?.length || 0;
                 saveData();
                 const stats = parsed.stats || {};
                 const parts = [`${parsed.prompts.length} 条提示词（${stats.enabled || 0} 条启用）`];
                 if (regexCount) parts.push(`${regexCount} 个正则`);
+                if (scriptCount) parts.push(`${scriptCount} 个酒馆助手脚本`);
                 if (stats.skippedMarkers) parts.push(`跳过 ${stats.skippedMarkers} 个占位标记`);
-                showToast(`已导入预设「${set.name}」并切换生效：${parts.join('、')}`, 'success', 5000);
+                showToast(`已导入预设「${set.name}」并切换生效：${parts.join('、')}`, 'success', 5500);
             }, error => showToast(`导入失败: ${error.message}`, 'error')),
 
             // Regex Methods

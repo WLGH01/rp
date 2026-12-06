@@ -1290,8 +1290,47 @@
         const scriptShim = `
             <script>
                 window.triggerSlash = function(text) {
-                    if (window.parent && window.parent.triggerSlash) window.parent.triggerSlash(text);
+                    if (window.parent && window.parent.triggerSlash) return window.parent.triggerSlash(text);
                 };
+
+                // TavernHelper (JS-Slash-Runner) iframe 桥接：让角色卡/正则渲染出的 HTML iframe 直接使用酒馆助手 API
+                (function() {
+                    try {
+                        var p = window.parent;
+                        if (!p || p === window || !p.TavernHelper) return;
+                        if (p.RPHubTavernHelperConfig && p.RPHubTavernHelperConfig.injectMessageIframeApi === false) return;
+                        window.TavernHelper = p.TavernHelper;
+                        if (p.SillyTavern) window.SillyTavern = p.SillyTavern;
+                        if (p.toastr) window.toastr = p.toastr;
+                        if (p.tavern_events) window.tavern_events = p.tavern_events;
+                        if (p.iframe_events) window.iframe_events = p.iframe_events;
+                        var fns = [
+                            'eventOn', 'eventOnce', 'eventMakeFirst', 'eventMakeLast', 'eventOnButton',
+                            'eventEmit', 'eventEmitAndWait', 'eventRemoveListener', 'eventClearEvent',
+                            'eventClearListener', 'getButtonEvent',
+                            'getPreset', 'setPreset', 'replacePreset', 'updatePresetWith',
+                            'getPresetNames', 'getLoadedPresetName', 'loadPreset', 'isPresetNormalPrompt',
+                            'getTavernRegexes', 'replaceTavernRegexes', 'updateTavernRegexesWith',
+                            'formatAsTavernRegexedString', 'isCharacterTavernRegexesEnabled', 'parseRegexFromString',
+                            'getScriptTrees', 'replaceScriptTrees', 'updateScriptTreesWith',
+                            'getVariables', 'replaceVariables', 'insertOrAssignVariables', 'updateVariablesWith', 'deleteVariable', 'getAllVariables',
+                            'getChatMessages', 'setChatMessages', 'createChatMessages', 'deleteChatMessages',
+                            'getLastMessageId', 'refreshOneMessage', 'retrieveDisplayedMessage', 'formatAsDisplayedMessage',
+                            'getCharData', 'getCharAvatarPath',
+                            'getWorldbook', 'getWorldbookNames', 'getCharWorldbookNames', 'getGlobalWorldbookNames',
+                            'replaceWorldbook', 'updateWorldbookWith',
+                            'getLorebookEntries', 'setLorebookEntries', 'createLorebookEntries', 'deleteLorebookEntries', 'getCurrentCharPrimaryLorebook',
+                            'substitudeMacros', 'substituteMacros',
+                            'generate', 'generateRaw', 'getModelList', 'stopGenerationById', 'stopAllGeneration'
+                        ];
+                        for (var i = 0; i < fns.length; i++) {
+                            var k = fns[i];
+                            if (typeof p.TavernHelper[k] === 'function' && window[k] === undefined) {
+                                window[k] = p.TavernHelper[k];
+                            }
+                        }
+                    } catch (_) {}
+                })();
 
                 // 语音框桥接：美化卡会把正文放进 iframe，点击发生在 iframe 内部，
                 // 父页面的事件委托收不到，因此这里把点击转交给父页面的朗读入口。

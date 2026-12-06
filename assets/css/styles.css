@@ -1707,6 +1707,33 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
 
 .island-usage { margin: 0.125rem 0.5rem 0; padding: 0.25rem 0 0.5rem; }
 
+/* 聊天框处折叠的预设设置卡与脚本按钮条 */
+.chat-preset-card-bar {
+    min-height: 1.75rem;
+}
+.chat-preset-card-drawer {
+    background: var(--glass-bg-strong, rgba(255, 255, 255, 0.96));
+    border-color: var(--glass-edge, rgba(226, 232, 240, 0.9));
+    box-shadow: var(--shadow-3, 0 18px 42px -18px rgba(15, 23, 42, 0.35));
+}
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+[data-app-theme="dark"] .chat-preset-card-drawer {
+    background: rgba(24, 24, 30, 0.96);
+    border-color: rgba(255, 255, 255, 0.12);
+}
+[data-app-theme="dark"] .chat-preset-card-bar {
+    border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+[data-app-theme="dark"] .chat-preset-script-btn {
+    background: rgba(245, 158, 11, 0.16);
+    border-color: rgba(245, 158, 11, 0.35);
+    color: #fcd34d;
+}
+[data-app-theme="dark"] .chat-preset-script-btn:hover {
+    background: rgba(245, 158, 11, 0.26);
+}
+
 .island-input {
     display: block;
     width: 100%;

@@ -257,7 +257,7 @@
                 </div>
 
                 <!-- Chat Messages -->
-                <div ref="chatContainer" @click="showChatModelSelector = false"
+                <div id="chat" ref="chatContainer" @click="showChatModelSelector = false; showChatPresetCardPanel = false"
                     @scroll="handleChatScroll"
                     class="flex-1 overflow-y-auto overflow-x-hidden px-2 pt-14 md:pt-16 pb-52 md:pb-60 relative z-0 space-y-12 md:space-y-14"
                     :class="!settings.useCharacterBackground || !currentCharacter || !currentCharacter?.avatar ? 'chat-ambient' : ''">
@@ -286,11 +286,12 @@
                     </div>
                     <template v-for="({ msg, index }, displayIndex) in displayedChatMessages" :key="msg.id || index">
                     <div ref="messageElements"
-                        v-memo="[msg.id || index, msg.content, msg.reasoning, msg.isEditing_Message, msg.editMessageContent, msg.showRaw, msg.skipReveal, msg.shouldAnimate, msg.responseError, msg.uiTemplateBlocks, msg.toolCalls ? msg.toolCalls.map(tc => `${tc?.id || ''}:${tc?.status || ''}:${tc?.query || ''}:${(tc?.resultText || '').length}:${tc?.error || ''}`).join('|') : '', index === chatHistory.length - 1 ? isGenerating : false, index === chatHistory.length - 1 ? isRemoteGenerating : false, index === chatHistory.length - 1 ? isThinking : false, index === chatHistory.length - 1 ? activeToolQueueRunning : false, index === chatHistory.length - 1 ? activeToolHandoffPending : false, index === chatHistory.length - 1 ? currentWaitTime : 0, index === lastSelfMessageIndex && isConversationBusy, activeToolContinuationMessageId === msg.id, uiTemplateUpdateStatus.targetMessageId === msg.id ? uiTemplateUpdateStatus.state : '', settings.immersiveMode, settings.fontSize, settings.ttsEnabled, isMessageNarrating(index), isMessageNarrating(index) ? ttsState.playing : false, isStyleFilterDetailsOpen(msg, index), isThinkingSummaryOpen(msg)]"
+                        v-memo="[msg.id || index, msg.content, msg.reasoning, msg.isEditing_Message, msg.editMessageContent, msg.showRaw, msg.skipReveal, msg.shouldAnimate, msg.responseError, msg.uiTemplateBlocks, msg.toolCalls ? msg.toolCalls.map(tc => `${tc?.id || ''}:${tc?.status || ''}:${tc?.query || ''}:${(tc?.resultText || '').length}:${tc?.error || ''}`).join('|') : '', index === chatHistory.length - 1 ? isGenerating : false, index === chatHistory.length - 1 ? isRemoteGenerating : false, index === chatHistory.length - 1 ? isThinking : false, index === chatHistory.length - 1 ? activeToolQueueRunning : false, index === chatHistory.length - 1 ? activeToolHandoffPending : false, index === chatHistory.length - 1 ? currentWaitTime : 0, index === lastSelfMessageIndex && isConversationBusy, activeToolContinuationMessageId === msg.id, uiTemplateUpdateStatus.targetMessageId === msg.id ? uiTemplateUpdateStatus.state : '', settings.immersiveMode, settings.fontSize, settings.ttsEnabled, isMessageNarrating(index), isMessageNarrating(index) ? ttsState.playing : false, isStyleFilterDetailsOpen(msg, index), isThinkingSummaryOpen(msg), messageRenderVersion]"
                         :data-role="msg.role"
                         :data-chat-index="index"
+                        :mesid="index"
                         v-show="!(msg.role === 'assistant' && index === chatHistory.length - 1 && isThinking && !(msg.reasoning || parseCot(msg.content).cot || parseCot(msg.content).main || (msg.toolCalls && msg.toolCalls.length)))"
-                        :class="['flex w-full scroll-reveal-container', settings.immersiveMode ? 'immersive-message-row' : 'standard-message-row', msg.isSelf ? 'justify-end' : 'justify-start', msg.skipReveal ? 'reveal-active' : (settings.immersiveMode ? 'scroll-reveal-center' : (msg.isSelf ? 'scroll-reveal-right' : 'scroll-reveal-left'))]"
+                        :class="['mes flex w-full scroll-reveal-container', settings.immersiveMode ? 'immersive-message-row' : 'standard-message-row', msg.isSelf ? 'justify-end' : 'justify-start', msg.skipReveal ? 'reveal-active' : (settings.immersiveMode ? 'scroll-reveal-center' : (msg.isSelf ? 'scroll-reveal-right' : 'scroll-reveal-left'))]"
                         :style="{ transitionDelay: (displayIndex % 5) * 50 + 'ms' }">
                         <div
                             :class="['flex centered-message-shell max-w-[99%]', settings.immersiveMode ? 'immersive-message-shell' : 'standard-message-shell', messageUsesWideLayout(msg) || msg.isEditing_Message ? 'w-full' : '', msg.isSelf ? 'flex-row-reverse' : 'flex-row']">
@@ -558,7 +559,7 @@
                                                     </div>
                                                 </template>
                                                 <template v-else>
-                                                    <div class="markdown-body"
+                                                    <div class="markdown-body mes_text"
                                                         :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
                                                         v-html="renderMarkdown(processMainContent(parseCot(msg.content).main, false).text, msg.role, false, true, chatHistory.length - 1 - index)">
                                                     </div>
@@ -875,7 +876,263 @@
                                 </div>
                             </div>
                         </transition>
-                        <textarea v-model="userInput" @input="autoResizeInput" @focus="handleChatInputFocus"
+                        <!-- 聊天框处折叠的预设设置卡（展开后可切换预设、开关预设正则/预设脚本/条目与采样参数，收起态保留快捷脚本按钮） -->
+                        <transition enter-active-class="transition duration-250 ease-spring"
+                            enter-from-class="opacity-0 translate-y-2 scale-95"
+                            enter-to-class="opacity-100 translate-y-0 scale-100"
+                            leave-active-class="transition duration-150 ease-in"
+                            leave-from-class="opacity-100 translate-y-0 scale-100"
+                            leave-to-class="opacity-0 translate-y-2 scale-95">
+                            <div v-if="settings.tavernHelper?.showChatPresetCard !== false && showChatPresetCardPanel"
+                                @click.stop @keydown.esc.stop="showChatPresetCardPanel = false"
+                                role="dialog" aria-label="预设快捷设置卡"
+                                class="chat-preset-card-drawer absolute bottom-[calc(100%+0.6rem)] left-0 right-0 z-40 pointer-events-auto rounded-2xl border border-gray-200/90 bg-white/95 backdrop-blur-xl shadow-2xl overflow-hidden flex flex-col max-h-[min(68dvh,29rem)]">
+                                <!-- Drawer Header -->
+                                <div class="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-gray-100 bg-gray-50/70">
+                                    <div class="min-w-0 flex-1 flex items-center gap-2">
+                                        <span class="inline-flex h-6 w-6 flex-none items-center justify-center rounded-lg bg-amber-100 text-amber-700">
+                                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                    d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"></path>
+                                            </svg>
+                                        </span>
+                                        <div class="min-w-0 flex-1">
+                                            <custom-select :model-value="activePresetSetId" @update:model-value="selectPresetSet"
+                                                :options="presetSetOptions" button-class="text-xs font-bold !py-1 !px-2"></custom-select>
+                                        </div>
+                                    </div>
+                                    <div class="flex items-center gap-1 flex-none">
+                                        <button type="button" @click="showChatPresetCardPanel = false; currentView = 'presets'"
+                                            class="px-2 py-1 rounded-lg text-[11px] font-semibold text-gray-500 hover:text-primary-600 hover:bg-primary-50 transition-colors"
+                                            title="前往预设管理页">预设</button>
+                                        <button type="button" @click="showChatPresetCardPanel = false; currentView = 'tools'"
+                                            class="px-2 py-1 rounded-lg text-[11px] font-semibold text-gray-500 hover:text-primary-600 hover:bg-primary-50 transition-colors"
+                                            title="前往酒馆助手（工具页）">助手</button>
+                                        <button type="button" @click="showChatPresetCardPanel = false"
+                                            class="w-7 h-7 flex items-center justify-center rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
+                                            title="收起预设设置卡">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+                                            </svg>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <!-- Script Action Buttons Strip -->
+                                <div v-if="tavernHelperState.buttons.length"
+                                    class="flex flex-wrap items-center gap-1.5 px-3 py-2 border-b border-gray-100 bg-amber-50/40">
+                                    <span class="text-[10px] font-bold text-amber-700/80 uppercase tracking-wide mr-0.5">脚本面板</span>
+                                    <button v-for="btn in tavernHelperState.buttons" :key="btn.scriptKey + '::' + btn.name"
+                                        type="button" @click="triggerTavernHelperButton(btn.name)"
+                                        class="chat-preset-script-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-white border border-amber-200/90 text-amber-800 hover:bg-amber-50 hover:border-amber-300 shadow-sm transition-all active:scale-95">
+                                        <span>{{ btn.name }}</span>
+                                    </button>
+                                </div>
+
+                                <!-- Drawer Tabs -->
+                                <div class="grid grid-cols-4 gap-1 px-3 py-2 border-b border-gray-100 bg-white text-[11px] font-bold">
+                                    <button type="button" @click="chatPresetCardTab = 'regex'"
+                                        :class="['py-1.5 rounded-lg transition-colors truncate px-1', chatPresetCardTab === 'regex' ? 'bg-primary-50 text-primary-700' : 'text-gray-500 hover:bg-gray-50']">
+                                        正则 ({{ enabledActivePresetRegexCount }}/{{ activePresetRegexScripts.length }})
+                                    </button>
+                                    <button type="button" @click="chatPresetCardTab = 'scripts'"
+                                        :class="['py-1.5 rounded-lg transition-colors truncate px-1', chatPresetCardTab === 'scripts' ? 'bg-primary-50 text-primary-700' : 'text-gray-500 hover:bg-gray-50']">
+                                        脚本 ({{ activePresetTavernScripts.filter(s => s.enabled !== false).length }}/{{ activePresetTavernScripts.length }})
+                                    </button>
+                                    <button type="button" @click="chatPresetCardTab = 'prompts'"
+                                        :class="['py-1.5 rounded-lg transition-colors truncate px-1', chatPresetCardTab === 'prompts' ? 'bg-primary-50 text-primary-700' : 'text-gray-500 hover:bg-gray-50']">
+                                        条目 ({{ presetSummaryStats.enabled }})
+                                    </button>
+                                    <button type="button" @click="chatPresetCardTab = 'params'"
+                                        :class="['py-1.5 rounded-lg transition-colors truncate px-1', chatPresetCardTab === 'params' ? 'bg-primary-50 text-primary-700' : 'text-gray-500 hover:bg-gray-50']">
+                                        采样参数
+                                    </button>
+                                </div>
+
+                                <!-- Drawer Body -->
+                                <div class="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-2.5 space-y-2">
+                                    <!-- Tab 1: Preset Regexes -->
+                                    <template v-if="chatPresetCardTab === 'regex'">
+                                        <input v-if="activePresetRegexScripts.length > 6" v-model="chatPresetRegexSearch" type="text"
+                                            placeholder="搜索当前预设正则..."
+                                            class="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs focus:bg-white focus:outline-none focus:border-primary-400">
+                                        <div v-if="!activePresetRegexScripts.length"
+                                            class="py-6 text-center text-xs text-gray-400">
+                                            当前预设未绑定预设正则；导入带正则的酒馆预设后将在此显示
+                                        </div>
+                                        <div v-else class="space-y-1">
+                                            <div v-for="(rx, rIdx) in filteredChatPresetRegexScripts" :key="rx.id || rx.name || rIdx"
+                                                class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border border-gray-100 bg-gray-50/70 hover:bg-gray-100/70 transition-colors">
+                                                <div class="min-w-0 flex-1">
+                                                    <div class="flex items-center gap-1.5 min-w-0">
+                                                        <span class="text-xs font-semibold text-gray-700 truncate" :title="rx.name">{{ rx.name || '未命名正则' }}</span>
+                                                        <span v-if="rx.markdownOnly" class="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 text-[10px] font-semibold flex-none">显示</span>
+                                                        <span v-if="rx.promptOnly" class="px-1.5 py-0.5 rounded bg-violet-50 text-violet-700 text-[10px] font-semibold flex-none">上下文</span>
+                                                        <span v-if="rx.minDepth != null || rx.maxDepth != null"
+                                                            class="px-1.5 py-0.5 rounded bg-gray-200/70 text-gray-600 text-[10px] font-mono flex-none">
+                                                            D:{{ rx.minDepth ?? 0 }}-{{ rx.maxDepth ?? '∞' }}
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                                <label class="relative inline-flex items-center cursor-pointer flex-none">
+                                                    <input type="checkbox" :checked="rx.enabled !== false"
+                                                        @change="toggleActivePresetRegex(rx, $event.target.checked)"
+                                                        class="settings-toggle-input sr-only">
+                                                    <span class="settings-toggle settings-toggle--compact settings-toggle--solid"></span>
+                                                </label>
+                                            </div>
+                                        </div>
+                                    </template>
+
+                                    <!-- Tab 2: Preset TavernHelper Scripts -->
+                                    <template v-else-if="chatPresetCardTab === 'scripts'">
+                                        <div v-if="!activePresetTavernScripts.length"
+                                            class="py-6 text-center text-xs text-gray-400">
+                                            当前预设不含酒馆助手脚本；可在「工具 → 酒馆助手」管理全局与角色脚本
+                                        </div>
+                                        <div v-else class="space-y-1.5">
+                                            <div v-for="sc in activePresetTavernScripts" :key="sc.id"
+                                                class="flex items-start justify-between gap-2 px-2.5 py-2 rounded-xl border border-gray-100 bg-gray-50/70">
+                                                <div class="min-w-0 flex-1">
+                                                    <div class="flex items-center gap-1.5 flex-wrap">
+                                                        <span class="w-2 h-2 rounded-full flex-none"
+                                                            :class="getTavernHelperScriptStatus('preset', sc.id)?.status === 'running' ? 'bg-emerald-500' : (getTavernHelperScriptStatus('preset', sc.id)?.status === 'error' ? 'bg-red-500' : 'bg-gray-300')"></span>
+                                                        <span class="text-xs font-bold text-gray-800 truncate">{{ sc.name }}</span>
+                                                    </div>
+                                                    <p v-if="sc.info" class="mt-0.5 text-[11px] text-gray-500 line-clamp-2 leading-relaxed">{{ sc.info }}</p>
+                                                    <div v-if="sc.enabled !== false && sc.button?.enabled && sc.button?.buttons?.length" class="mt-1.5 flex flex-wrap gap-1">
+                                                        <button v-for="b in sc.button.buttons.filter(x => x.visible !== false)" :key="b.name"
+                                                            type="button" @click="triggerTavernHelperButton(b.name)"
+                                                            class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition-colors">
+                                                            {{ b.name }}
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                                <div class="flex items-center gap-1.5 flex-none pt-0.5">
+                                                    <button v-if="sc.enabled !== false" type="button" @click="reloadTavernHelperScript('preset', sc)"
+                                                        class="p-1 rounded-lg text-gray-400 hover:text-primary-600 hover:bg-white transition-colors" title="重载脚本">
+                                                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                                                        </svg>
+                                                    </button>
+                                                    <label class="relative inline-flex items-center cursor-pointer">
+                                                        <input type="checkbox" :checked="sc.enabled !== false"
+                                                            @change="toggleTavernHelperScript('preset', sc, $event.target.checked)"
+                                                            class="settings-toggle-input sr-only">
+                                                        <span class="settings-toggle settings-toggle--compact settings-toggle--solid"></span>
+                                                    </label>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </template>
+
+                                    <!-- Tab 3: Preset Prompts Quick Toggle -->
+                                    <template v-else-if="chatPresetCardTab === 'prompts'">
+                                        <input v-model="chatPresetPromptSearch" type="text"
+                                            placeholder="搜索预设条目名或分组..."
+                                            class="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs focus:bg-white focus:outline-none focus:border-primary-400">
+                                        <div class="space-y-1">
+                                            <div v-for="(item, pIdx) in filteredChatPresetPrompts.slice(0, 80)" :key="item.identifier || item.name + pIdx"
+                                                class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border border-gray-100 bg-gray-50/70">
+                                                <div class="min-w-0 flex-1">
+                                                    <div class="flex items-center gap-1.5 min-w-0">
+                                                        <span class="text-xs font-medium text-gray-700 truncate" :title="item.name">{{ item.name }}</span>
+                                                        <span v-if="isPresetExclusiveOption(item)" class="px-1 py-0.5 rounded bg-amber-50 text-amber-700 text-[9px] font-bold flex-none">互斥</span>
+                                                    </div>
+                                                </div>
+                                                <label class="relative inline-flex items-center cursor-pointer flex-none">
+                                                    <input type="checkbox" :checked="item.enabled !== false"
+                                                        @change="togglePresetItemEnabled(item, $event.target.checked)"
+                                                        class="settings-toggle-input sr-only">
+                                                    <span class="settings-toggle settings-toggle--compact settings-toggle--solid"></span>
+                                                </label>
+                                            </div>
+                                            <div v-if="filteredChatPresetPrompts.length > 80" class="text-center text-[11px] text-gray-400 py-1">
+                                                仅显示前 80 条，请输入关键词筛选或前往「预设」页管理全部 {{ filteredChatPresetPrompts.length }} 条
+                                            </div>
+                                        </div>
+                                    </template>
+
+                                    <!-- Tab 4: Preset Sampling Parameters -->
+                                    <template v-else-if="chatPresetCardTab === 'params'">
+                                        <div class="grid grid-cols-2 gap-2 text-xs">
+                                            <div class="rounded-xl bg-gray-50 p-2.5 border border-gray-100">
+                                                <div class="flex justify-between mb-1">
+                                                    <span class="font-bold text-gray-500">温度</span>
+                                                    <span class="font-mono font-semibold text-gray-700">{{ Number(settings.temperature ?? 1).toFixed(2) }}</span>
+                                                </div>
+                                                <input v-model.number="settings.temperature" type="range" min="0" max="2" step="0.01"
+                                                    class="compact-range block w-full appearance-none cursor-pointer accent-primary-500">
+                                            </div>
+                                            <div class="rounded-xl bg-gray-50 p-2.5 border border-gray-100">
+                                                <label class="block font-bold text-gray-500 mb-1">Top P</label>
+                                                <input :value="settings.topP ?? ''" @change="updatePresetSamplingField('topP', $event.target.value)"
+                                                    type="number" min="0" max="1" step="0.01" placeholder="未设置"
+                                                    class="w-full rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-mono">
+                                            </div>
+                                            <div class="rounded-xl bg-gray-50 p-2.5 border border-gray-100">
+                                                <label class="block font-bold text-gray-500 mb-1">频率惩罚</label>
+                                                <input :value="settings.frequencyPenalty ?? ''" @change="updatePresetSamplingField('frequencyPenalty', $event.target.value)"
+                                                    type="number" min="-2" max="2" step="0.1" placeholder="未设置"
+                                                    class="w-full rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-mono">
+                                            </div>
+                                            <div class="rounded-xl bg-gray-50 p-2.5 border border-gray-100">
+                                                <label class="block font-bold text-gray-500 mb-1">存在惩罚</label>
+                                                <input :value="settings.presencePenalty ?? ''" @change="updatePresetSamplingField('presencePenalty', $event.target.value)"
+                                                    type="number" min="-2" max="2" step="0.1" placeholder="未设置"
+                                                    class="w-full rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-mono">
+                                            </div>
+                                            <div class="rounded-xl bg-gray-50 p-2.5 border border-gray-100 col-span-2">
+                                                <label class="block font-bold text-gray-500 mb-1">最大输出 Token（留空不限制）</label>
+                                                <input :value="settings.maxTokens ?? ''" @change="updatePresetSamplingField('maxTokens', $event.target.value)"
+                                                    type="number" min="1" max="31999" step="64" placeholder="未设置（不限制）"
+                                                    class="w-full rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-mono">
+                                            </div>
+                                        </div>
+                                    </template>
+                                </div>
+                            </div>
+                        </transition>
+
+                        <!-- Collapsible Preset Settings Bar (sits cleanly at top edge of input island) -->
+                        <div v-if="settings.tavernHelper?.showChatPresetCard !== false"
+                            class="chat-preset-card-bar flex items-center justify-between gap-1.5 px-2 pt-1 pb-1.5 mb-0.5 border-b border-gray-200/60">
+                            <button type="button" @click.stop="showChatPresetCardPanel = !showChatPresetCardPanel; showChatModelSelector = false"
+                                :aria-expanded="showChatPresetCardPanel"
+                                class="flex items-center gap-1.5 min-w-0 flex-1 text-left rounded-lg px-1.5 py-0.5 hover:bg-gray-100/80 transition-colors">
+                                <span class="inline-flex items-center justify-center w-4 h-4 rounded bg-amber-100/90 text-amber-700 flex-none">
+                                    <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                            d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"></path>
+                                    </svg>
+                                </span>
+                                <span class="text-[11px] font-bold text-gray-700 truncate max-w-[10.5rem] sm:max-w-[14rem]" :title="activePresetSetName">
+                                    {{ activePresetSetName }}
+                                </span>
+                                <span v-if="activePresetRegexScripts.length"
+                                    class="hidden sm:inline-flex px-1.5 py-0.2 rounded-full bg-amber-50 border border-amber-200/70 text-[10px] font-semibold text-amber-700 flex-none">
+                                    正则 {{ enabledActivePresetRegexCount }}/{{ activePresetRegexScripts.length }}
+                                </span>
+                                <span v-if="activePresetTavernScripts.length"
+                                    class="hidden sm:inline-flex px-1.5 py-0.2 rounded-full bg-emerald-50 border border-emerald-200/70 text-[10px] font-semibold text-emerald-700 flex-none">
+                                    脚本 {{ activePresetTavernScripts.filter(s => s.enabled !== false).length }}
+                                </span>
+                                <svg class="w-3.5 h-3.5 text-gray-400 flex-none transition-transform duration-200"
+                                    :class="{ 'rotate-180': showChatPresetCardPanel }" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7"></path>
+                                </svg>
+                            </button>
+                            <div v-if="tavernHelperState.buttons.length" class="flex items-center gap-1 flex-none max-w-[48%] overflow-x-auto no-scrollbar">
+                                <button v-for="btn in tavernHelperState.buttons" :key="'bar-' + btn.scriptKey + '::' + btn.name"
+                                    type="button" @click.stop="triggerTavernHelperButton(btn.name)"
+                                    class="chat-preset-script-btn whitespace-nowrap px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50/90 border border-amber-200/80 text-amber-800 hover:bg-amber-100 transition-colors active:scale-95"
+                                    :title="`运行酒馆助手按钮：${btn.name}`">
+                                    {{ btn.name }}
+                                </button>
+                            </div>
+                        </div>
+
+                        <textarea id="send_textarea" v-model="userInput" @input="autoResizeInput" @focus="handleChatInputFocus"
                             @blur="handleChatInputBlur" @keydown.enter.exact.prevent="sendMessage"
                             :placeholder="'输入消息...'"
                             class="island-input chat-input-scrollbar"
@@ -4002,7 +4259,7 @@
 
                         <div v-show="shouldShowPresetCard(preset)"
                             class="sortable-list-item preset-card group"
-                            :class="{ 'is-off': !isPresetEnabled(preset), 'preset-card--grouped': Boolean(preset.group) }">
+                            :class="{ 'is-off': !isPresetEnabled(preset) }">
                             <div class="sortable-item-main">
                                 <div v-show="!presetHasActiveFilter" class="sortable-list-handle" title="拖动排序">
                                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -4133,8 +4390,14 @@
                                         <div class="sortable-item-heading">
                                             <h3 class="truncate">{{ script.name }}</h3>
                                             <span class="meta-badge meta-badge--desktop"
-                                                :class="script.scope === 'global' ? 'meta-badge--global' : 'meta-badge--bound'">
-                                                {{ script.scope === 'global' ? '全局' : '绑定' }}
+                                                :class="script.presetSetId || script.source === 'preset' ? 'bg-amber-50 text-amber-700 border-amber-200' : (script.scope === 'global' ? 'meta-badge--global' : 'meta-badge--bound')">
+                                                {{ script.presetSetId || script.source === 'preset' ? '预设' : (script.scope === 'global' ? '全局' : '绑定') }}
+                                            </span>
+                                            <span v-if="script.markdownOnly" class="hidden sm:inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200/70">显示</span>
+                                            <span v-if="script.promptOnly" class="hidden sm:inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold bg-violet-50 text-violet-700 border border-violet-200/70">上下文</span>
+                                            <span v-if="script.minDepth != null || script.maxDepth != null"
+                                                class="hidden sm:inline-flex px-1.5 py-0.5 rounded text-[10px] font-mono bg-gray-100 text-gray-600 border border-gray-200/70">
+                                                D:{{ script.minDepth ?? 0 }}-{{ script.maxDepth ?? '∞' }}
                                             </span>
                                         </div>
                                     </div>
@@ -4177,6 +4440,266 @@
                         </svg>
                     </template>
                 </settings-page-header>
+
+                <!-- 酒馆助手（JS-Slash-Runner / TavernHelper 兼容模块） -->
+                <div class="bg-white/80 backdrop-blur-sm p-1 rounded-2xl border border-gray-200 shadow-sm mb-4 overflow-hidden">
+                    <div class="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl"
+                        :class="tavernHelperExpanded ? 'bg-amber-50/70 text-amber-900' : 'text-gray-700 hover:bg-gray-50'">
+                        <button type="button" @click="tavernHelperExpanded = !tavernHelperExpanded"
+                            class="flex items-center min-w-0 flex-1 text-left gap-2.5">
+                            <div :class="['p-1.5 rounded-lg transition-colors flex-none', tavernHelperExpanded ? 'bg-amber-100 text-amber-700' : 'bg-gray-100 text-gray-500']">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                        d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"></path>
+                                </svg>
+                            </div>
+                            <div class="min-w-0 flex-1">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="text-sm font-bold truncate">酒馆助手（JS-Slash-Runner 兼容）</span>
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border"
+                                        :class="settings.tavernHelper?.enabled !== false ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-gray-100 text-gray-500 border-gray-200'">
+                                        {{ settings.tavernHelper?.enabled !== false ? `运行中 ${tavernHelperState.runningCount}` : '已关闭' }}
+                                    </span>
+                                    <span v-if="tavernHelperState.errorCount > 0"
+                                        class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-50 text-red-700 border border-red-200">
+                                        异常 {{ tavernHelperState.errorCount }}
+                                    </span>
+                                </div>
+                                <p class="text-[11px] text-gray-500 truncate mt-0.5">
+                                    兼容 TavernHelper 脚本沙盒、预设/正则/世界书/变量/消息/事件 API 与脚本按钮
+                                </p>
+                            </div>
+                        </button>
+                        <div class="flex items-center gap-2 flex-none">
+                            <label class="relative inline-flex items-center cursor-pointer" @click.stop title="启用或关闭酒馆助手兼容层">
+                                <input type="checkbox" v-model="settings.tavernHelper.enabled" class="settings-toggle-input sr-only">
+                                <div class="settings-toggle"></div>
+                            </label>
+                            <button type="button" @click="tavernHelperExpanded = !tavernHelperExpanded"
+                                class="p-1 text-gray-400 hover:text-gray-700 transition-colors">
+                                <svg :class="{'transform rotate-180': tavernHelperExpanded}"
+                                    class="settings-collapse-chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="settings-collapse" :class="{ 'is-open': tavernHelperExpanded }"
+                        :aria-hidden="!tavernHelperExpanded" :inert="!tavernHelperExpanded">
+                        <div class="settings-collapse__inner">
+                            <div class="settings-collapse__content px-3.5 pb-4 pt-3 border-t border-gray-100 space-y-3">
+                                <!-- Feature switches -->
+                                <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 text-xs">
+                                    <label class="flex items-center justify-between gap-2 rounded-xl border border-gray-200/80 bg-gray-50/70 px-2.5 py-2 cursor-pointer">
+                                        <span class="font-semibold text-gray-600 truncate">预设脚本</span>
+                                        <span class="relative inline-flex items-center flex-none">
+                                            <input type="checkbox" v-model="settings.tavernHelper.allowPresetScripts" class="settings-toggle-input sr-only">
+                                            <span class="settings-toggle settings-toggle--compact settings-toggle--solid"></span>
+                                        </span>
+                                    </label>
+                                    <label class="flex items-center justify-between gap-2 rounded-xl border border-gray-200/80 bg-gray-50/70 px-2.5 py-2 cursor-pointer">
+                                        <span class="font-semibold text-gray-600 truncate">全局脚本</span>
+                                        <span class="relative inline-flex items-center flex-none">
+                                            <input type="checkbox" v-model="settings.tavernHelper.allowGlobalScripts" class="settings-toggle-input sr-only">
+                                            <span class="settings-toggle settings-toggle--compact settings-toggle--solid"></span>
+                                        </span>
+                                    </label>
+                                    <label class="flex items-center justify-between gap-2 rounded-xl border border-gray-200/80 bg-gray-50/70 px-2.5 py-2 cursor-pointer">
+                                        <span class="font-semibold text-gray-600 truncate">角色脚本</span>
+                                        <span class="relative inline-flex items-center flex-none">
+                                            <input type="checkbox" v-model="settings.tavernHelper.allowCharacterScripts" class="settings-toggle-input sr-only">
+                                            <span class="settings-toggle settings-toggle--compact settings-toggle--solid"></span>
+                                        </span>
+                                    </label>
+                                    <label class="flex items-center justify-between gap-2 rounded-xl border border-gray-200/80 bg-gray-50/70 px-2.5 py-2 cursor-pointer">
+                                        <span class="font-semibold text-gray-600 truncate">HTML 卡片 API</span>
+                                        <span class="relative inline-flex items-center flex-none">
+                                            <input type="checkbox" v-model="settings.tavernHelper.injectMessageIframeApi" class="settings-toggle-input sr-only">
+                                            <span class="settings-toggle settings-toggle--compact settings-toggle--solid"></span>
+                                        </span>
+                                    </label>
+                                    <label class="flex items-center justify-between gap-2 rounded-xl border border-gray-200/80 bg-gray-50/70 px-2.5 py-2 cursor-pointer">
+                                        <span class="font-semibold text-gray-600 truncate">聊天框预设卡</span>
+                                        <span class="relative inline-flex items-center flex-none">
+                                            <input type="checkbox" v-model="settings.tavernHelper.showChatPresetCard" class="settings-toggle-input sr-only">
+                                            <span class="settings-toggle settings-toggle--compact settings-toggle--solid"></span>
+                                        </span>
+                                    </label>
+                                </div>
+
+                                <!-- Registered Script Buttons -->
+                                <div v-if="tavernHelperState.buttons.length"
+                                    class="flex flex-wrap items-center gap-1.5 rounded-xl bg-amber-50/60 border border-amber-200/70 px-3 py-2">
+                                    <span class="text-[11px] font-bold text-amber-800 mr-1">已注册脚本按钮:</span>
+                                    <button v-for="btn in tavernHelperState.buttons" :key="'tools-' + btn.scriptKey + '::' + btn.name"
+                                        type="button" @click="triggerTavernHelperButton(btn.name)"
+                                        class="px-2.5 py-1 rounded-full text-xs font-semibold bg-white border border-amber-200 text-amber-800 hover:bg-amber-100 shadow-sm transition-colors">
+                                        {{ btn.name }}
+                                    </button>
+                                </div>
+
+                                <!-- Tabs + Global Actions -->
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <div class="flex flex-wrap items-center gap-1">
+                                        <button type="button" @click="tavernHelperTab = 'preset'"
+                                            class="px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors"
+                                            :class="tavernHelperTab === 'preset' ? 'bg-primary-600 text-white border-primary-600' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'">
+                                            当前预设脚本 ({{ activePresetTavernScripts.length }})
+                                        </button>
+                                        <button type="button" @click="tavernHelperTab = 'global'"
+                                            class="px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors"
+                                            :class="tavernHelperTab === 'global' ? 'bg-primary-600 text-white border-primary-600' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'">
+                                            全局脚本 ({{ globalTavernScripts.length }})
+                                        </button>
+                                        <button type="button" @click="tavernHelperTab = 'character'"
+                                            class="px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors"
+                                            :class="tavernHelperTab === 'character' ? 'bg-primary-600 text-white border-primary-600' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'">
+                                            角色脚本 ({{ characterTavernScripts.length }})
+                                        </button>
+                                        <button type="button" @click="tavernHelperTab = 'variables'"
+                                            class="px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors"
+                                            :class="tavernHelperTab === 'variables' ? 'bg-primary-600 text-white border-primary-600' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'">
+                                            变量管理
+                                        </button>
+                                        <button type="button" @click="tavernHelperTab = 'logs'"
+                                            class="px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors"
+                                            :class="tavernHelperTab === 'logs' ? 'bg-primary-600 text-white border-primary-600' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'">
+                                            日志 ({{ tavernHelperState.logs.length }})
+                                        </button>
+                                    </div>
+                                    <div class="flex items-center gap-1.5">
+                                        <button type="button" @click="reloadAllTavernHelperScripts"
+                                            class="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-white border border-gray-200 text-gray-600 hover:bg-gray-50 transition-colors">
+                                            重载全部
+                                        </button>
+                                        <template v-if="['preset', 'global', 'character'].includes(tavernHelperTab)">
+                                            <label class="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-white border border-gray-200 text-gray-600 hover:bg-gray-50 cursor-pointer transition-colors">
+                                                导入 JSON
+                                                <input type="file" accept=".json" @change="importTavernHelperScripts($event, tavernHelperTab)" class="hidden">
+                                            </label>
+                                            <button type="button" @click="exportTavernHelperScripts(tavernHelperTab)"
+                                                class="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-white border border-gray-200 text-gray-600 hover:bg-gray-50 transition-colors">
+                                                导出
+                                            </button>
+                                            <button type="button" @click="openCreateTavernHelperScript(tavernHelperTab)"
+                                                class="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-primary-600 text-white hover:bg-primary-700 transition-colors">
+                                                + 新建脚本
+                                            </button>
+                                        </template>
+                                    </div>
+                                </div>
+
+                                <!-- Script List (Preset / Global / Character) -->
+                                <div v-if="['preset', 'global', 'character'].includes(tavernHelperTab)" class="space-y-2">
+                                    <div v-if="tavernHelperTab === 'preset'" class="text-[11px] text-gray-500 px-1">
+                                        当前生效预设：<strong class="text-gray-700">{{ activePresetSetName }}</strong>（导入含 <code class="px-1 rounded bg-gray-100">extensions.tavern_helper</code> 的酒馆预设会自动载入对应脚本与正则）
+                                    </div>
+                                    <div v-if="!activeTavernHelperScopeScripts.length"
+                                        class="rounded-xl border border-dashed border-gray-200 py-8 text-center text-xs text-gray-400">
+                                        暂无脚本。可导入酒馆预设（如 Eclipse）或点击右上角「导入 JSON / 新建脚本」添加。
+                                    </div>
+                                    <div v-else class="space-y-2 max-h-[26rem] overflow-y-auto custom-scrollbar pr-0.5">
+                                        <div v-for="script in activeTavernHelperScopeScripts" :key="script.id"
+                                            class="rounded-xl border border-gray-200/80 bg-white p-3 transition-colors"
+                                            :class="{ 'opacity-65': script.enabled === false }">
+                                            <div class="flex items-start justify-between gap-3">
+                                                <div class="min-w-0 flex-1">
+                                                    <div class="flex items-center gap-2 flex-wrap">
+                                                        <span class="w-2 h-2 rounded-full flex-none"
+                                                            :class="getTavernHelperScriptStatus(tavernHelperTab, script.id)?.status === 'running' ? 'bg-emerald-500' : (getTavernHelperScriptStatus(tavernHelperTab, script.id)?.status === 'error' ? 'bg-red-500' : 'bg-gray-300')"></span>
+                                                        <h4 class="text-sm font-bold text-gray-800 truncate">{{ script.name }}</h4>
+                                                        <span class="text-[10px] font-mono text-gray-400">{{ (script.content?.length || 0).toLocaleString() }} chars</span>
+                                                        <span v-if="getTavernHelperScriptStatus(tavernHelperTab, script.id)?.status === 'error'"
+                                                            class="px-1.5 py-0.5 rounded bg-red-50 text-red-700 text-[10px] font-semibold">
+                                                            {{ getTavernHelperScriptStatus(tavernHelperTab, script.id)?.error }}
+                                                        </span>
+                                                    </div>
+                                                    <p v-if="script.info" class="mt-1 text-xs text-gray-500 leading-relaxed line-clamp-2">{{ script.info }}</p>
+                                                    <div v-if="script.enabled !== false && script.button?.enabled && script.button?.buttons?.length"
+                                                        class="mt-2 flex flex-wrap gap-1.5">
+                                                        <button v-for="btn in script.button.buttons.filter(b => b.visible !== false)" :key="btn.name"
+                                                            type="button" @click="triggerTavernHelperButton(btn.name)"
+                                                            class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition-colors">
+                                                            {{ btn.name }}
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                                <div class="flex items-center gap-1.5 flex-none">
+                                                    <label class="relative inline-flex items-center cursor-pointer">
+                                                        <input type="checkbox" :checked="script.enabled !== false"
+                                                            @change="toggleTavernHelperScript(tavernHelperTab, script, $event.target.checked)"
+                                                            class="settings-toggle-input sr-only">
+                                                        <span class="settings-toggle settings-toggle--compact"></span>
+                                                    </label>
+                                                    <button v-if="script.enabled !== false" type="button" @click="reloadTavernHelperScript(tavernHelperTab, script)"
+                                                        class="p-1.5 rounded-lg text-gray-400 hover:text-primary-600 hover:bg-primary-50 transition-colors" title="重载脚本">
+                                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                                                        </svg>
+                                                    </button>
+                                                    <button type="button" @click="openEditTavernHelperScript(tavernHelperTab, script)"
+                                                        class="p-1.5 rounded-lg text-gray-400 hover:text-primary-600 hover:bg-primary-50 transition-colors" title="编辑脚本">
+                                                        <svg class="w-4 h-4" fill="none" stroke="currentColor"><use href="#icon-edit"></use></svg>
+                                                    </button>
+                                                    <button type="button" @click="deleteTavernHelperScript(tavernHelperTab, script)"
+                                                        class="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors" title="删除脚本">
+                                                        <svg class="w-4 h-4" fill="none" stroke="currentColor"><use href="#icon-delete"></use></svg>
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <!-- Variables Manager Tab -->
+                                <div v-else-if="tavernHelperTab === 'variables'" class="space-y-2.5">
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <div class="flex items-center gap-1.5">
+                                            <button v-for="sc in [{ id: 'global', label: '全局变量' }, { id: 'preset', label: '预设变量' }, { id: 'character', label: '角色变量' }, { id: 'chat', label: '聊天变量' }]"
+                                                :key="sc.id" type="button" @click="loadTavernHelperVarJson(sc.id)"
+                                                class="px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors"
+                                                :class="tavernHelperVarScope === sc.id ? 'bg-indigo-50 text-indigo-700 border-indigo-200' : 'bg-white text-gray-500 border-gray-200 hover:bg-gray-50'">
+                                                {{ sc.label }}
+                                            </button>
+                                        </div>
+                                        <div class="flex items-center gap-1.5">
+                                            <button type="button" @click="loadTavernHelperVarJson(tavernHelperVarScope)"
+                                                class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-white border border-gray-200 text-gray-600 hover:bg-gray-50">刷新</button>
+                                            <button type="button" @click="saveTavernHelperVarJson"
+                                                class="px-3 py-1 rounded-lg text-xs font-semibold bg-primary-600 text-white hover:bg-primary-700">保存变量</button>
+                                        </div>
+                                    </div>
+                                    <textarea v-model="tavernHelperVarJson" rows="10"
+                                        class="w-full rounded-xl border border-gray-200 bg-gray-50 p-3 font-mono text-xs text-gray-800 focus:bg-white focus:outline-none focus:border-primary-400 custom-scrollbar"></textarea>
+                                </div>
+
+                                <!-- Logs & API Overview Tab -->
+                                <div v-else-if="tavernHelperTab === 'logs'" class="space-y-2.5">
+                                    <div class="flex items-center justify-between">
+                                        <span class="text-xs text-gray-500">已兼容 API：Preset / TavernRegex / ScriptTrees / Variables / ChatMessages / Worldbook / Events / Slash / Generate / SillyTavern.getContext / toastr</span>
+                                        <button type="button" @click="clearTavernHelperLogs"
+                                            class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-white border border-gray-200 text-gray-600 hover:bg-gray-50 flex-none">清空日志</button>
+                                    </div>
+                                    <div v-if="!tavernHelperState.logs.length"
+                                        class="rounded-xl border border-dashed border-gray-200 py-6 text-center text-xs text-gray-400">
+                                        暂无运行日志
+                                    </div>
+                                    <div v-else class="max-h-64 overflow-y-auto custom-scrollbar space-y-1 font-mono text-[11px] rounded-xl bg-gray-900 text-gray-200 p-2.5">
+                                        <div v-for="entry in tavernHelperState.logs" :key="entry.id" class="flex items-start gap-2 leading-relaxed">
+                                            <span class="text-gray-500 flex-none">{{ entry.time }}</span>
+                                            <span class="font-bold flex-none"
+                                                :class="entry.level === 'error' ? 'text-red-400' : (entry.level === 'warn' ? 'text-amber-300' : 'text-emerald-400')">
+                                                [{{ entry.source }}]
+                                            </span>
+                                            <span class="break-all">{{ entry.message }}</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
 
                 <div
                     class="bg-white/70 backdrop-blur-sm p-1 rounded-2xl border border-gray-200 shadow-sm mb-4 overflow-hidden">
@@ -4955,6 +5478,73 @@
             </div>
         </div>
 
+        <!-- TavernHelper Script Editor Modal -->
+        <div v-if="showTavernHelperScriptModal"
+            class="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 backdrop-blur-sm p-3 md:p-6"
+            @click.self="showTavernHelperScriptModal = false">
+            <div class="w-full max-w-3xl max-h-[90dvh] rounded-2xl bg-white border border-gray-200 shadow-2xl flex flex-col overflow-hidden">
+                <div class="flex items-center justify-between px-5 py-3.5 border-b border-gray-100">
+                    <div>
+                        <h3 class="text-base font-bold text-gray-800">{{ editingTavernHelperScript.isNew ? '新建酒馆助手脚本' : '编辑酒馆助手脚本' }}</h3>
+                        <p class="text-xs text-gray-400">作用域：{{ editingTavernHelperScript.scope === 'preset' ? '当前预设' : (editingTavernHelperScript.scope === 'character' ? '当前角色' : '全局') }}</p>
+                    </div>
+                    <button type="button" @click="showTavernHelperScriptModal = false"
+                        class="w-8 h-8 flex items-center justify-center rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-100">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+                        </svg>
+                    </button>
+                </div>
+                <div class="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-5 space-y-3.5 text-sm">
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div class="sm:col-span-2">
+                            <label class="block text-xs font-bold text-gray-500 mb-1">脚本名称</label>
+                            <input v-model="editingTavernHelperScript.name" type="text"
+                                class="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-sm focus:bg-white focus:outline-none focus:border-primary-400">
+                        </div>
+                        <div class="flex items-end pb-1">
+                            <label class="flex items-center gap-2 cursor-pointer text-xs font-bold text-gray-600">
+                                <input type="checkbox" v-model="editingTavernHelperScript.enabled" class="settings-toggle-input sr-only">
+                                <span class="settings-toggle settings-toggle--compact"></span>
+                                <span>启用该脚本</span>
+                            </label>
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-gray-500 mb-1">说明备注</label>
+                        <input v-model="editingTavernHelperScript.info" type="text" placeholder="可选：脚本功能简介"
+                            class="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs focus:bg-white focus:outline-none focus:border-primary-400">
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <div class="flex items-center justify-between mb-1">
+                                <label class="text-xs font-bold text-gray-500">脚本按钮（每行一个按钮名）</label>
+                                <label class="inline-flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer">
+                                    <input type="checkbox" v-model="editingTavernHelperScript.buttonEnabled">
+                                    <span>显示按钮</span>
+                                </label>
+                            </div>
+                            <textarea v-model="editingTavernHelperScript.buttonNamesText" rows="3" placeholder="例如：☀️🌙 日月控制台"
+                                class="w-full rounded-xl border border-gray-200 bg-gray-50 p-2.5 text-xs font-mono focus:bg-white focus:outline-none focus:border-primary-400"></textarea>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold text-gray-500 mb-1">自定义数据 data (JSON)</label>
+                            <textarea v-model="editingTavernHelperScript.dataJson" rows="3"
+                                class="w-full rounded-xl border border-gray-200 bg-gray-50 p-2.5 text-xs font-mono focus:bg-white focus:outline-none focus:border-primary-400"></textarea>
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-gray-500 mb-1">JavaScript 代码</label>
+                        <textarea v-model="editingTavernHelperScript.content" rows="14"
+                            class="w-full rounded-xl border border-gray-200 bg-gray-900 text-gray-100 p-3 text-xs font-mono leading-relaxed focus:outline-none focus:border-primary-400 custom-scrollbar"></textarea>
+                    </div>
+                </div>
+                <div class="flex items-center justify-end gap-2 px-5 py-3 border-t border-gray-100 bg-gray-50/60">
+                    <button type="button" @click="showTavernHelperScriptModal = false" class="modal-secondary-button">取消</button>
+                    <button type="button" @click="saveEditingTavernHelperScript" class="modal-primary-button">保存并应用</button>
+                </div>
+            </div>
+        </div>
     </div>
 
     <script type="module" src="assets/js/modules/index.js"></script>
@@ -4964,6 +5554,7 @@
     <script defer src="assets/js/acp-provider.js"></script>
     <script defer src="assets/js/server-client.js"></script>
     <script defer src="assets/js/data-services.js"></script>
+    <script defer src="assets/js/tavern-helper.js"></script>
     <script defer src="assets/js/runtime-services.js"></script>
     <script defer src="assets/js/tts-services.js"></script>
     <script defer src="assets/js/ui-components.js"></script>

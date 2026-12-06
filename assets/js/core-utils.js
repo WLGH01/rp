@@ -873,6 +873,12 @@ window.RPHubUtils = {
         return !!value;
     };
 
+    const normalizeOptionalDepth = (value) => {
+        if (value === null || value === undefined || value === '') return null;
+        const num = Number(value);
+        return Number.isFinite(num) ? num : null;
+    };
+
     const normalizeRegexScript = (script = {}, options = {}) => {
         const normalized = { ...script };
         const fallbackScope = options.fallbackScope || 'character';
@@ -881,15 +887,24 @@ window.RPHubUtils = {
         else if (normalized.enabled === undefined) normalized.enabled = true;
         if (!normalized.name && normalized.scriptName) normalized.name = normalized.scriptName;
         if (!normalized.regex && normalized.findRegex) normalized.regex = normalized.findRegex;
-        if (!normalized.replacement && normalized.replaceString) normalized.replacement = normalized.replaceString;
+        if (!normalized.replacement && normalized.replaceString !== undefined) normalized.replacement = normalized.replaceString;
         if (!normalized.flags && normalized.regexFlags) normalized.flags = normalized.regexFlags;
         if (!normalized.flags) normalized.flags = 'g';
         if (!Array.isArray(normalized.placement)) normalized.placement = [1, 2];
         if (normalized.markdownOnly === undefined) normalized.markdownOnly = false;
         if (normalized.promptOnly === undefined) normalized.promptOnly = false;
         if (normalized.runOnEdit === undefined) normalized.runOnEdit = false;
-        if (normalized.minDepth === undefined) normalized.minDepth = null;
-        if (normalized.maxDepth === undefined) normalized.maxDepth = null;
+        normalized.minDepth = normalizeOptionalDepth(normalized.minDepth);
+        normalized.maxDepth = normalizeOptionalDepth(normalized.maxDepth);
+        if (Array.isArray(normalized.trimStrings)) {
+            normalized.trimStrings = normalized.trimStrings.map(s => String(s ?? ''));
+        } else if (Array.isArray(normalized.trim_strings)) {
+            normalized.trimStrings = normalized.trim_strings.map(s => String(s ?? ''));
+        }
+        if (normalized.substituteRegex !== undefined) {
+            const subNum = Number(normalized.substituteRegex);
+            normalized.substituteRegex = Number.isFinite(subNum) ? subNum : 0;
+        }
         normalized.scope = normalized.scope === 'global'
             || fallbackScope === 'global'
             || systemNames.includes(normalized.name || normalized.scriptName)
@@ -901,8 +916,8 @@ window.RPHubUtils = {
 
     const normalizeImportedRegexScript = (script = {}, options = {}) => {
         const normalized = { ...script };
-        if (!normalized.name) normalized.name = normalized.scriptName || 'Regex Script';
-        if (!normalized.regex) normalized.regex = normalized.findRegex || '';
+        if (!normalized.name) normalized.name = normalized.scriptName || normalized.script_name || 'Regex Script';
+        if (!normalized.regex) normalized.regex = normalized.findRegex || normalized.find_regex || '';
         if (normalized.regex.startsWith('/') && normalized.regex.lastIndexOf('/') > 0) {
             const lastSlash = normalized.regex.lastIndexOf('/');
             const possibleFlags = normalized.regex.slice(lastSlash + 1);
@@ -911,14 +926,15 @@ window.RPHubUtils = {
                 normalized.regex = normalized.regex.slice(1, lastSlash);
             }
         }
-        if (!normalized.replacement && normalized.replaceString) normalized.replacement = normalized.replaceString;
+        if (normalized.replacement === undefined && normalized.replaceString !== undefined) normalized.replacement = normalized.replaceString;
+        if (normalized.replacement === undefined && normalized.replace_string !== undefined) normalized.replacement = normalized.replace_string;
         if (!normalized.flags) normalized.flags = normalized.regexFlags || 'g';
         if (!normalized.placement) normalized.placement = script.placement || [1, 2];
         if (normalized.markdownOnly === undefined) normalized.markdownOnly = script.markdownOnly || false;
         if (normalized.promptOnly === undefined) normalized.promptOnly = script.promptOnly || false;
         if (normalized.runOnEdit === undefined) normalized.runOnEdit = script.runOnEdit || false;
-        if (normalized.minDepth === undefined) normalized.minDepth = script.minDepth || null;
-        if (normalized.maxDepth === undefined) normalized.maxDepth = script.maxDepth || null;
+        normalized.minDepth = normalizeOptionalDepth(normalized.minDepth !== undefined ? normalized.minDepth : script.minDepth);
+        normalized.maxDepth = normalizeOptionalDepth(normalized.maxDepth !== undefined ? normalized.maxDepth : script.maxDepth);
         return normalizeRegexScript(normalized, options);
     };
 
@@ -1042,6 +1058,12 @@ window.RPHubUtils = {
             || source.extensions?.rp_hub_ui_templates
             || [];
 
+        const tavernHelperRaw = character.extensions?.tavern_helper
+            || source.extensions?.tavern_helper
+            || character.tavernHelper
+            || source.tavernHelper
+            || null;
+
         let worldInfoEntries = [];
         if (Array.isArray(characterBook?.entries)) worldInfoEntries = characterBook.entries;
         else if (characterBook?.entries && typeof characterBook.entries === 'object') {
@@ -1056,6 +1078,7 @@ window.RPHubUtils = {
             creator_notes: character.creator_notes || character.creatorcomment || character.creator_comment || '',
             regexScripts: Array.isArray(regexScripts) ? regexScripts : [],
             uiTemplates: Array.isArray(uiTemplates) ? uiTemplates : [],
+            tavernHelper: tavernHelperRaw && typeof tavernHelperRaw === 'object' ? tavernHelperRaw : null,
             worldInfoEntries
         };
     };
@@ -1391,13 +1414,89 @@ window.RPHubUtils = {
     const normalizePresetEntry = (entry = {}) => {
         const source = entry && typeof entry === 'object' ? entry : {};
         const group = String(source.group || '').trim().slice(0, 60);
-        return {
+        const identifier = String(source.identifier ?? source.id ?? '').trim();
+        const out = {
             name: String(source.name || '').trim() || '未命名条目',
             content: String(source.content || ''),
             enabled: source.enabled !== false,
             role: PRESET_ENTRY_ROLES.includes(source.role) ? source.role : 'system',
             ...(group ? { group } : {})
         };
+        if (identifier) out.identifier = identifier;
+        if (source.injection_position !== undefined) out.injection_position = Number(source.injection_position) || 0;
+        if (source.injection_depth !== undefined) out.injection_depth = Number(source.injection_depth) || 0;
+        if (source.injection_order !== undefined) out.injection_order = Number(source.injection_order) || 100;
+        if (source.system_prompt !== undefined) out.system_prompt = Boolean(source.system_prompt);
+        if (source.forbid_overrides !== undefined) out.forbid_overrides = Boolean(source.forbid_overrides);
+        if (Array.isArray(source.injection_trigger)) out.injection_trigger = source.injection_trigger.slice();
+        return out;
+    };
+
+    const normalizeTavernHelperScriptNode = (node = {}, index = 0) => {
+        const src = node && typeof node === 'object' ? node : {};
+        const type = src.type === 'folder' ? 'folder' : 'script';
+        const id = String(src.id || '').trim() || `th-${type}-${index + 1}-${Math.random().toString(16).slice(2, 8)}`;
+        const name = String(src.name || '').trim() || (type === 'folder' ? `分组 ${index + 1}` : `脚本 ${index + 1}`);
+        if (type === 'folder') {
+            return {
+                type: 'folder',
+                id,
+                name,
+                icon: String(src.icon || ''),
+                color: String(src.color || ''),
+                scripts: Array.isArray(src.scripts)
+                    ? src.scripts.map((child, idx) => normalizeTavernHelperScriptNode(child, idx))
+                    : []
+            };
+        }
+        const rawBtn = src.button && typeof src.button === 'object' ? src.button : {};
+        const buttons = Array.isArray(rawBtn.buttons)
+            ? rawBtn.buttons
+                .filter(b => b && typeof b === 'object' && String(b.name || '').trim())
+                .map(b => ({ name: String(b.name).trim(), visible: b.visible !== false }))
+            : [];
+        return {
+            type: 'script',
+            id,
+            name,
+            enabled: src.enabled !== false,
+            info: String(src.info || ''),
+            content: String(src.content || ''),
+            button: {
+                enabled: rawBtn.enabled === true || buttons.length > 0 && rawBtn.enabled !== false,
+                buttons
+            },
+            data: src.data && typeof src.data === 'object' && !Array.isArray(src.data)
+                ? JSON.parse(JSON.stringify(src.data))
+                : {}
+        };
+    };
+
+    const normalizeTavernHelperBundle = (raw) => {
+        const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+        const scripts = Array.isArray(src.scripts)
+            ? src.scripts.filter(item => item && typeof item === 'object').map((item, idx) => normalizeTavernHelperScriptNode(item, idx))
+            : [];
+        const variables = src.variables && typeof src.variables === 'object' && !Array.isArray(src.variables)
+            ? JSON.parse(JSON.stringify(src.variables))
+            : {};
+        return { scripts, variables };
+    };
+
+    const clonePlainObject = (value) => {
+        if (!value || typeof value !== 'object') return null;
+        try { return JSON.parse(JSON.stringify(value)); } catch (_) { return null; }
+    };
+
+    const normalizeStMeta = (raw) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        const out = {};
+        if (Array.isArray(raw.prompt_order)) out.prompt_order = clonePlainObject(raw.prompt_order) || [];
+        if (Array.isArray(raw.extraPrompts)) out.extraPrompts = clonePlainObject(raw.extraPrompts) || [];
+        if (raw.extensions && typeof raw.extensions === 'object' && !Array.isArray(raw.extensions)) {
+            out.extensions = clonePlainObject(raw.extensions) || {};
+        }
+        return Object.keys(out).length ? out : null;
     };
 
     // 当酒馆预设没有使用空分隔条（如 Eclipse 系列用 "📜 规则 · 通用输出设定" 这种 "前缀 · 标题" 格式）时，
@@ -1420,8 +1519,34 @@ window.RPHubUtils = {
             return list;
         }
         const vars = Object.create(null);
+        const scopedVars = {
+            global: Object.create(null),
+            preset: Object.create(null),
+            character: Object.create(null),
+            chat: Object.create(null),
+            message: Object.create(null)
+        };
+        const seedMap = (target, obj) => {
+            if (!obj || typeof obj !== 'object') return;
+            for (const [k, v] of Object.entries(obj)) {
+                if (v !== undefined && v !== null) target[k] = typeof v === 'object' ? JSON.stringify(v) : String(v);
+            }
+        };
+        seedMap(scopedVars.global, context.globalVariables);
+        seedMap(scopedVars.preset, context.presetVariables);
+        seedMap(scopedVars.character, context.characterVariables);
+        seedMap(scopedVars.chat, context.chatVariables);
+        seedMap(scopedVars.message, context.messageVariables);
+        seedMap(vars, context.globalVariables);
+        seedMap(vars, context.presetVariables);
+        seedMap(vars, context.characterVariables);
+        seedMap(vars, context.chatVariables);
+        seedMap(vars, context.initialVars);
         const lastUserMessage = String(context.lastUserMessage || '');
+        const lastCharMessage = String(context.lastCharMessage || '');
         const lastGenType = String(context.lastGenerationType || 'normal');
+        const charName = String(context.charName || '');
+        const userName = String(context.userName || '');
 
         const resolveText = (input) => {
             let text = String(input || '');
@@ -1440,7 +1565,10 @@ window.RPHubUtils = {
 
                     if (lower === 'trim') { changed = true; return '\u0000TRIM\u0000'; }
                     if (lower === 'lastusermessage') { changed = true; return lastUserMessage; }
+                    if (lower === 'lastcharmessage') { changed = true; return lastCharMessage; }
                     if (lower === 'lastgenerationtype') { changed = true; return lastGenType; }
+                    if (lower === 'char' && charName) { changed = true; return charName; }
+                    if (lower === 'user' && userName) { changed = true; return userName; }
 
                     const setMatch = raw.match(/^(?:setvar|setglobalvar)::([^:]+)::([\s\S]*)$/i);
                     if (setMatch) {
@@ -1460,6 +1588,13 @@ window.RPHubUtils = {
                         }
                         changed = true;
                         return '';
+                    }
+                    const getScopedMatch = raw.match(/^get_(global|preset|character|chat|message)_variable::([^:]+)$/i);
+                    if (getScopedMatch) {
+                        const scopeName = getScopedMatch[1].toLowerCase();
+                        const key = getScopedMatch[2].trim();
+                        changed = true;
+                        return String(scopedVars[scopeName]?.[key] ?? vars[key] ?? '');
                     }
                     const getMatch = raw.match(/^(?:getvar|getglobalvar)::([^:]+)$/i);
                     if (getMatch) {
@@ -1656,7 +1791,9 @@ window.RPHubUtils = {
             boundModelProviderId: boundModels[0]?.providerId || '',
             regexScripts: Array.isArray(source.regexScripts)
                 ? source.regexScripts.filter(s => s && typeof s === 'object').map(s => ({ ...s }))
-                : []
+                : [],
+            tavernHelper: normalizeTavernHelperBundle(source.tavernHelper || source.extensions?.tavern_helper),
+            ...(normalizeStMeta(source.stMeta) ? { stMeta: normalizeStMeta(source.stMeta) } : {})
         };
     };
 
@@ -1771,25 +1908,39 @@ window.RPHubUtils = {
         });
 
         const prompts = [];
+        const extraPrompts = [];
         let skippedMarkers = 0;
         let skippedEmpty = 0;
         let currentGroup = '';
         ordered.forEach(({ prompt, orderEnabled }) => {
-            if (prompt.marker) { skippedMarkers += 1; return; }
+            const effectiveEnabled = orderEnabled === undefined ? prompt.enabled !== false : orderEnabled !== false;
+            if (prompt.marker) {
+                skippedMarkers += 1;
+                extraPrompts.push({ ...clonePlainObject(prompt), enabled: effectiveEnabled });
+                return;
+            }
             const content = String(prompt.content || '');
             if (!content.trim()) {
                 const dividerTitle = extractSillyTavernDividerTitle(prompt.name);
                 if (dividerTitle) currentGroup = dividerTitle;
                 skippedEmpty += 1;
+                extraPrompts.push({ ...clonePlainObject(prompt), enabled: effectiveEnabled });
                 return;
             }
             const entryName = String(prompt.name || '').trim() || '未命名条目';
             const resolvedGroup = currentGroup;
             prompts.push(normalizePresetEntry({
+                identifier: prompt.identifier,
                 name: entryName,
                 content,
-                enabled: orderEnabled === undefined ? prompt.enabled !== false : orderEnabled !== false,
+                enabled: effectiveEnabled,
                 role: prompt.role,
+                injection_position: prompt.injection_position,
+                injection_depth: prompt.injection_depth,
+                injection_order: prompt.injection_order,
+                system_prompt: prompt.system_prompt,
+                forbid_overrides: prompt.forbid_overrides,
+                injection_trigger: prompt.injection_trigger,
                 ...(resolvedGroup ? { group: resolvedGroup } : {})
             }));
         });
@@ -1809,18 +1960,45 @@ window.RPHubUtils = {
             seenRegexKeys.add(key);
             return true;
         });
+
+        const tavernHelper = normalizeTavernHelperBundle(source.extensions?.tavern_helper || source.tavernHelper);
+        const preservedExtensions = {};
+        if (source.extensions && typeof source.extensions === 'object') {
+            for (const [extKey, extVal] of Object.entries(source.extensions)) {
+                if (extKey === 'regex_scripts' || extKey === 'tavern_helper') continue;
+                if (extKey === 'SPreset' && extVal && typeof extVal === 'object') {
+                    const spCopy = clonePlainObject(extVal) || {};
+                    if (spCopy.RegexBinding && typeof spCopy.RegexBinding === 'object') {
+                        delete spCopy.RegexBinding.regexes;
+                    }
+                    preservedExtensions.SPreset = spCopy;
+                } else {
+                    const cloned = clonePlainObject(extVal);
+                    if (cloned !== null) preservedExtensions[extKey] = cloned;
+                }
+            }
+        }
+        const stMeta = normalizeStMeta({
+            prompt_order: Array.isArray(source.prompt_order) ? source.prompt_order : [],
+            extraPrompts,
+            extensions: preservedExtensions
+        });
+
         return {
             name: presetNameFromFileName(options.fileName) || '酒馆预设',
             prompts,
             params: normalizePresetParams(mapSillyTavernParams(source)),
             regexScripts,
+            tavernHelper,
+            ...(stMeta ? { stMeta } : {}),
             stats: {
                 total: promptList.length,
                 imported: prompts.length,
                 enabled: prompts.filter(prompt => prompt.enabled).length,
                 skippedMarkers,
                 skippedEmpty,
-                regexScripts: regexScripts.length
+                regexScripts: regexScripts.length,
+                tavernHelperScripts: tavernHelper.scripts.length
             }
         };
     };
@@ -1861,13 +2039,16 @@ window.RPHubUtils = {
                 boundModel: normalized.boundModel,
                 boundModelProviderId: normalized.boundModelProviderId,
                 regexScripts: Array.isArray(data.regexScripts) ? data.regexScripts.filter(s => s && typeof s === 'object') : [],
+                tavernHelper: normalized.tavernHelper,
+                ...(normalized.stMeta ? { stMeta: normalized.stMeta } : {}),
                 stats: {
                     total: normalized.prompts.length,
                     imported: normalized.prompts.length,
                     enabled: normalized.prompts.filter(p => p.enabled).length,
                     skippedMarkers: 0,
                     skippedEmpty: 0,
-                    regexScripts: Array.isArray(data.regexScripts) ? data.regexScripts.length : 0
+                    regexScripts: Array.isArray(data.regexScripts) ? data.regexScripts.length : 0,
+                    tavernHelperScripts: normalized.tavernHelper?.scripts?.length || 0
                 }
             };
         }
@@ -1891,6 +2072,8 @@ window.RPHubUtils = {
     // 导出用：本站预设集的自有格式（导入时按 type 识别，不会和酒馆预设混淆）。
     const toPresetSetExportEntry = (set = {}) => {
         const normalized = normalizePresetSet(set, 0);
+        const hasTh = (normalized.tavernHelper?.scripts?.length || 0) > 0
+            || Object.keys(normalized.tavernHelper?.variables || {}).length > 0;
         return {
             type: 'rp-hub-preset-set',
             version: 1,
@@ -1900,6 +2083,8 @@ window.RPHubUtils = {
             ...(normalized.boundModel ? { boundModel: normalized.boundModel } : {}),
             ...(normalized.boundModelProviderId ? { boundModelProviderId: normalized.boundModelProviderId } : {}),
             ...(normalized.regexScripts.length ? { regexScripts: normalized.regexScripts.map(script => ({ ...script })) } : {}),
+            ...(hasTh ? { tavernHelper: normalized.tavernHelper } : {}),
+            ...(normalized.stMeta ? { stMeta: normalized.stMeta } : {}),
             prompts: normalized.prompts.map(entry => ({ ...entry }))
         };
     };
@@ -1922,6 +2107,8 @@ window.RPHubUtils = {
         normalizePresetParams,
         normalizePresetSet,
         normalizePresetSets,
+        normalizeTavernHelperBundle,
+        normalizeTavernHelperScriptNode,
         parsePresetImport,
         parseSillyTavernPreset,
         presetNameFromFileName,
