@@ -905,6 +905,156 @@
         return `${decimals > 0 ? formatted.replace(/\.?0+$/, '') : formatted}W`;
     };
 
+    const ACP_ROLLOVER_SUMMARY_MARKER = '[RP-Hub 前情提要与已归档剧情摘要]';
+
+    const DEFAULT_ACP_ROLLOVER_PROMPT = [
+        '你是一个严谨的剧情档案整理员。请将「已有前情总结」（如有）与「新增对话正文」合并整理为一份高密度、忠于原文的前情摘要，用于无缝开启下一阶段对话。',
+        '要求：',
+        '1. 严格保留已发生的关键事件顺序、人物关系/立场/情绪变化、核心承诺/冲突、关键物品/数值/地点与时间线，以及尚未回收的伏笔。',
+        '2. 不得编造原文未出现的情节，不得输出思考过程（<thinking>/<cot>）或正文续写。',
+        '3. 请直接按以下结构输出简洁清晰的摘要正文：',
+        '【主线进展】',
+        '【人物关系与状态】',
+        '【关键设定与物品变化】',
+        '【未完伏笔与悬念】',
+        '【当前场景与衔接要点】'
+    ].join('\n');
+
+    const createEmptyAcpRolloverState = () => ({
+        summary: '',
+        archivedUntilMessageId: '',
+        archivedFloors: 0,
+        updatedAt: 0
+    });
+
+    const normalizeAcpRolloverState = (raw) => {
+        if (!raw || typeof raw !== 'object') return createEmptyAcpRolloverState();
+        return {
+            summary: String(raw.summary || '').trim(),
+            archivedUntilMessageId: String(raw.archivedUntilMessageId || '').trim(),
+            archivedFloors: Math.max(0, Math.floor(Number(raw.archivedFloors) || 0)),
+            updatedAt: Math.max(0, Number(raw.updatedAt) || 0)
+        };
+    };
+
+    const stripAcpRolloverThinking = (rawText = '') => {
+        let text = String(rawText ?? '');
+        try {
+            if (window.RPHubUtils?.parseCot) {
+                text = window.RPHubUtils.parseCot(text).main || text;
+            }
+        } catch { }
+        text = text
+            .replace(/<(?:cot|thinking|think|thought|antthinking|analysis)>[\s\S]*?<\/(?:cot|thinking|think|thought|antthinking|analysis)>/gi, '')
+            .trim();
+        const contentMatch = /^[\s\S]*?<content>([\s\S]*?)<\/content>[\s\S]*$/i.exec(text);
+        if (contentMatch && contentMatch[1].trim()) {
+            text = contentMatch[1].trim();
+        }
+        return text.trim();
+    };
+
+    const resolveAcpRolloverActiveHistory = (history = [], rollover = null) => {
+        const list = Array.isArray(history) ? history : [];
+        const norm = normalizeAcpRolloverState(rollover);
+        const anchorId = norm.archivedUntilMessageId;
+        const anchorIndex = anchorId ? list.findIndex(msg => msg && String(msg.id || '') === anchorId) : -1;
+        if (anchorIndex >= 0) {
+            return {
+                activeMessages: list.slice(anchorIndex + 1),
+                archivedCount: anchorIndex + 1,
+                cutoffIndex: anchorIndex,
+                hasSummary: Boolean(norm.summary),
+                isActive: true
+            };
+        }
+        return {
+            activeMessages: list,
+            archivedCount: 0,
+            cutoffIndex: -1,
+            hasSummary: Boolean(norm.summary),
+            isActive: Boolean(norm.summary)
+        };
+    };
+
+    const collectRpHubRolloverPlan = (history = [], {
+        existingRollover = null,
+        keepFloors = 4,
+        triggerInterval = 30,
+        excludeLastUserMessage = true,
+        includeManual = false
+    } = {}) => {
+        const list = Array.isArray(history) ? history : [];
+        const { cutoffIndex } = resolveAcpRolloverActiveHistory(list, existingRollover);
+        const startIdx = cutoffIndex + 1;
+        const visibleIndices = [];
+        for (let i = startIdx; i < list.length; i += 1) {
+            const msg = list[i];
+            if (!msg || !['user', 'assistant'].includes(msg.role) || msg.hidden === true) continue;
+            visibleIndices.push(i);
+        }
+
+        const candidatePool = visibleIndices.slice();
+        if (excludeLastUserMessage && candidatePool.length > 0) {
+            const lastIdx = candidatePool[candidatePool.length - 1];
+            if (list[lastIdx]?.role === 'user') {
+                candidatePool.pop();
+            }
+        }
+
+        const priorVisibleCount = candidatePool.length;
+        const safeKeep = Math.max(0, Math.min(20, Math.floor(Number(keepFloors) || 0)));
+        const safeTrigger = Math.max(0, Math.floor(Number(triggerInterval) || 0));
+        const keepCount = Math.min(safeKeep, priorVisibleCount);
+        const summarizeIndices = keepCount > 0 ? candidatePool.slice(0, -keepCount) : candidatePool.slice();
+        const retainedIndices = keepCount > 0 ? candidatePool.slice(-keepCount) : [];
+        const hasUserTurn = summarizeIndices.some(idx => list[idx]?.role === 'user');
+        const shouldRollover = summarizeIndices.length > 0 && (includeManual
+            ? true
+            : (safeTrigger > 0 && priorVisibleCount >= safeTrigger && hasUserTurn));
+        const lastArchivedIndex = summarizeIndices.length > 0 ? summarizeIndices[summarizeIndices.length - 1] : -1;
+
+        return {
+            shouldRollover: Boolean(shouldRollover),
+            priorVisibleCount,
+            visibleCount: visibleIndices.length,
+            summarizeIndices,
+            retainedIndices,
+            nextArchivedUntilMessageId: lastArchivedIndex >= 0 ? String(list[lastArchivedIndex]?.id || '') : ''
+        };
+    };
+
+    const buildRpHubRolloverSummaryMessages = ({
+        existingSummary = '',
+        messagesToSummarize = [],
+        charName = '角色',
+        userName = '用户',
+        promptTemplate = ''
+    } = {}) => {
+        const cleanExisting = String(existingSummary || '').trim();
+        const cleanPrompt = String(promptTemplate || '').trim() || DEFAULT_ACP_ROLLOVER_PROMPT;
+        const lines = [];
+
+        for (const msg of (Array.isArray(messagesToSummarize) ? messagesToSummarize : [])) {
+            if (!msg) continue;
+            const speaker = msg.name
+                ? String(msg.name).trim()
+                : (msg.role === 'user' ? String(userName || '用户').trim() : String(charName || '角色').trim());
+            const cleaned = stripAcpRolloverThinking(msg.content || '');
+            if (!cleaned) continue;
+            lines.push(`[${speaker}]\n${cleaned}`);
+        }
+
+        const sections = [];
+        if (cleanExisting) sections.push(`[已有前情总结]\n${cleanExisting}`);
+        sections.push(`[新增待归档对话正文]\n${lines.join('\n\n') || '（无正文）'}`);
+
+        return [
+            { role: 'system', content: cleanPrompt },
+            { role: 'user', content: sections.join('\n\n---\n\n') }
+        ];
+    };
+
     const createMainStoryBranch = (character) => ({
         id: STORY_BRANCH_MAIN_ID,
         name: '主线',
@@ -914,7 +1064,8 @@
         forkFloor: 0,
         floorCount: 0,
         messageCount: 0,
-        wordCount: 0
+        wordCount: 0,
+        acpRollover: createEmptyAcpRolloverState()
     });
 
     const normalizeStoryBranches = (character, saved) => {
@@ -937,7 +1088,8 @@
                 forkFloor: Math.max(0, Number(branch?.forkFloor) || 0),
                 floorCount: Math.max(0, Number(branch?.floorCount) || 0),
                 messageCount: Math.max(0, Number(branch?.messageCount) || 0),
-                wordCount: Math.max(0, Number(branch?.wordCount) || 0)
+                wordCount: Math.max(0, Number(branch?.wordCount) || 0),
+                acpRollover: normalizeAcpRolloverState(branch?.acpRollover)
             };
         }).filter(Boolean);
 
@@ -1052,14 +1204,22 @@
     };
 
     window.RPHubStoryBranches = {
+        ACP_ROLLOVER_SUMMARY_MARKER,
+        DEFAULT_ACP_ROLLOVER_PROMPT,
         STORY_BRANCH_CHAT_EXPORT_TYPE,
         STORY_BRANCH_CHAT_EXPORT_VERSION,
         STORY_BRANCH_MAIN_ID,
+        buildRpHubRolloverSummaryMessages,
+        collectRpHubRolloverPlan,
+        createEmptyAcpRolloverState,
         createStoryRouteMap,
         getConversationBodyLength,
         getStoryBranchOwnerId,
         getStoryBranchScopeId,
-        normalizeStoryBranches
+        normalizeAcpRolloverState,
+        normalizeStoryBranches,
+        resolveAcpRolloverActiveHistory,
+        stripAcpRolloverThinking
     };
 })();
 

@@ -200,6 +200,113 @@ check('开启 CoT 剥离与每轮动态尾部块（<next_response>/记忆召回/
     assert.equal(plan3Edited.mode, 'fresh');
 });
 
+check('planAcpTurn 支持 deduplicateTrailingNotes 开关切换去重与全量重发', () => {
+    const lead = { role: 'system', content: '前置系统人设' };
+    const staticTail = { role: 'system', content: '静态后置规则：保持输出结构' };
+    const staticDepth = { role: 'system', content: '静态深度注入世界书' };
+
+    const p1 = planAcpTurn({
+        messages: [
+            lead,
+            { role: 'user', content: '开场' },
+            { role: 'assistant', content: '欢迎来到工坊' },
+            staticDepth,
+            { role: 'user', content: '第一句' },
+            staticTail,
+            { role: 'system', content: 'D100=12' }
+        ]
+    });
+    const c1 = computeNextConfirmedPrefix({ dialogueEntries: p1.dialogueEntries, assistantText: '第一句答复' });
+    const sess1 = {
+        sessionId: 'sess-dedup-rp',
+        systemHash: p1.systemHash,
+        ...c1,
+        sentSystemNoteHashes: p1.sentSystemNoteHashes
+    };
+
+    const t2Msgs = [
+        lead,
+        { role: 'user', content: '开场' },
+        { role: 'assistant', content: '欢迎来到工坊' },
+        { role: 'user', content: '第一句' },
+        { role: 'assistant', content: '第一句答复' },
+        staticDepth,
+        { role: 'user', content: '第二句' },
+        staticTail,
+        { role: 'system', content: 'D100=58' }
+    ];
+
+    const p2Off = planAcpTurn({ messages: t2Msgs, previousSession: sess1, deduplicateTrailingNotes: false });
+    assert.equal(p2Off.mode, 'reuse');
+    assert.ok(p2Off.promptBlocks[0].text.includes('静态后置规则：保持输出结构'));
+    assert.ok(p2Off.promptBlocks[0].text.includes('静态深度注入世界书'));
+
+    const p2On = planAcpTurn({ messages: t2Msgs, previousSession: sess1, deduplicateTrailingNotes: true });
+    assert.equal(p2On.mode, 'reuse');
+    assert.ok(!p2On.promptBlocks[0].text.includes('静态后置规则：保持输出结构'));
+    assert.ok(!p2On.promptBlocks[0].text.includes('静态深度注入世界书'));
+    assert.ok(p2On.promptBlocks[0].text.includes('D100=58'));
+});
+
+await checkAsync('RPHubStoryBranches 长会话分代总结纯函数与分支持久化正确性', async () => {
+    const builtinCode = await fs.readFile(path.join(ROOT, 'assets/js/built-in-content.js'), 'utf8');
+    const coreCode = await fs.readFile(path.join(ROOT, 'assets/js/core-utils.js'), 'utf8');
+    const dataCode = await fs.readFile(path.join(ROOT, 'assets/js/data-services.js'), 'utf8');
+    const sandbox = { window: {}, console, localStorage: { getItem: () => null, setItem: () => {} }, Math, Date, JSON, Set, Map, Array, Object, Number, String, Boolean };
+    sandbox.window = sandbox;
+    vm.runInNewContext(builtinCode, sandbox);
+    vm.runInNewContext(coreCode, sandbox);
+    vm.runInNewContext(dataCode, sandbox);
+
+    const {
+        normalizeStoryBranches,
+        collectRpHubRolloverPlan,
+        resolveAcpRolloverActiveHistory,
+        buildRpHubRolloverSummaryMessages,
+        stripAcpRolloverThinking
+    } = sandbox.window.RPHubStoryBranches;
+
+    const branches = normalizeStoryBranches({ uuid: 'c1', createdAt: 1000 }, {
+        branches: [{ id: 'main', name: '主线', acpRollover: { summary: '前情A', archivedUntilMessageId: 'm2', archivedFloors: 2, updatedAt: 99 } }]
+    });
+    assert.equal(branches[0].acpRollover.summary, '前情A');
+    assert.equal(branches[0].acpRollover.archivedUntilMessageId, 'm2');
+
+    const chat = [
+        { id: 'm1', role: 'assistant', content: '开场白' },
+        { id: 'm2', role: 'user', content: 'u1' },
+        { id: 'm3', role: 'assistant', content: '<thinking>内部思考</thinking><content>a1正文</content>' },
+        { id: 'm4', role: 'user', content: 'u2' },
+        { id: 'm5', role: 'assistant', content: 'a2' },
+        { id: 'm6', role: 'user', content: '刚发送的u3' }
+    ];
+
+    const autoNotReady = collectRpHubRolloverPlan(chat, { keepFloors: 2, triggerInterval: 6, excludeLastUserMessage: true });
+    assert.equal(autoNotReady.shouldRollover, false);
+    assert.equal(autoNotReady.priorVisibleCount, 5);
+
+    const autoReady = collectRpHubRolloverPlan(chat, { keepFloors: 2, triggerInterval: 5, excludeLastUserMessage: true });
+    assert.equal(autoReady.shouldRollover, true);
+    assert.deepEqual([...autoReady.summarizeIndices], [0, 1, 2]);
+    assert.deepEqual([...autoReady.retainedIndices], [3, 4]);
+    assert.equal(autoReady.nextArchivedUntilMessageId, 'm3');
+
+    const active = resolveAcpRolloverActiveHistory(chat, { summary: '前情汇总', archivedUntilMessageId: 'm3', archivedFloors: 3 });
+    assert.equal(active.archivedCount, 3);
+    assert.deepEqual([...active.activeMessages.map(m => m.id)], ['m4', 'm5', 'm6']);
+
+    const summaryMsgs = buildRpHubRolloverSummaryMessages({
+        existingSummary: '早期设定：离开小镇',
+        messagesToSummarize: autoReady.summarizeIndices.map(i => chat[i]),
+        charName: '星澜',
+        userName: '旅人'
+    });
+    assert.ok(summaryMsgs[1].content.includes('早期设定：离开小镇'));
+    assert.ok(summaryMsgs[1].content.includes('a1正文'));
+    assert.ok(!summaryMsgs[1].content.includes('内部思考'));
+    assert.equal(stripAcpRolloverThinking('<cot>分析</cot><content>整理后前情</content>'), '整理后前情');
+});
+
 check('buildAcpPromptBlocks 在末尾为 assistant 时附带续写提示', () => {
     const parsed = splitRphubMessages([
         { role: 'user', content: '开场' },

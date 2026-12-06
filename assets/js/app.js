@@ -83,14 +83,22 @@ const {
     resolveWorldInfoEntries
 } = window.RPHubContextUtils;
 const {
+    ACP_ROLLOVER_SUMMARY_MARKER,
+    DEFAULT_ACP_ROLLOVER_PROMPT,
     STORY_BRANCH_CHAT_EXPORT_TYPE,
     STORY_BRANCH_CHAT_EXPORT_VERSION,
     STORY_BRANCH_MAIN_ID,
+    buildRpHubRolloverSummaryMessages,
+    collectRpHubRolloverPlan,
+    createEmptyAcpRolloverState,
     createStoryRouteMap,
     getConversationBodyLength,
     getStoryBranchOwnerId,
     getStoryBranchScopeId: buildStoryBranchScopeId,
-    normalizeStoryBranches
+    normalizeAcpRolloverState,
+    normalizeStoryBranches,
+    resolveAcpRolloverActiveHistory,
+    stripAcpRolloverThinking
 } = window.RPHubStoryBranches;
 const {
     buildCotPresetContent,
@@ -630,6 +638,13 @@ const app = createApp({
             acpRemoteToken: '',
             // 合规护栏：默认仅允许用户主动发起的主对话走 ACP，禁止后台辅助任务（记忆压缩/Tag/UI 模板/TTS 助手）自动高频调用 ACP。
             acpAllowAuxTasks: false,
+            // 默认关闭 b93f241 尾注/深度注入去重开关（可在 ACP 设置中随时开启）
+            acpDeduplicateTrailingNotes: false,
+            // 长会话同窗分代总结与无缝新 ACP 会话（保持聊天框历史完整展示，对 AI 仅发前情总结+最近原文）
+            acpAutoRolloverEnabled: false,
+            acpRolloverFloorInterval: 30,
+            acpRolloverKeepFloors: 4,
+            acpRolloverSummaryPrompt: '',
             // 自定义 API 地址列表：{ id, name, url }。id 稳定（老存档的 custom / custom2 原样保留，
             // 密钥表 apiProviderKeys 也按 id 存），name 可随意改，可增可删。
             customApiProviders: DEFAULT_CUSTOM_API_PROVIDERS.map(provider => ({ ...provider })),
@@ -1755,6 +1770,202 @@ let removedProviderConfigCleared = false;
                 if (!silent) showToast('已重置当前对话的 Antigravity ACP 会话，下一条消息将重新同步完整上下文', 'success');
             } catch (error) {
                 if (!silent) showToast(error?.message || '重置 ACP 会话失败', 'error');
+            }
+        };
+        const acpRolloverBusy = ref(false);
+        const showAcpRolloverModal = ref(false);
+        const acpRolloverModalMode = ref('manual');
+        const acpRolloverDraft = ref('');
+        const acpRolloverPendingPlan = ref(null);
+        const currentAcpRolloverState = computed(() => normalizeAcpRolloverState(currentStoryBranch.value?.acpRollover));
+        const currentAcpRolloverStats = computed(() => {
+            const rollover = currentAcpRolloverState.value;
+            const resolved = resolveAcpRolloverActiveHistory(chatHistory.value, rollover);
+            const unarchivedVisibleFloors = resolved.activeMessages.filter(
+                msg => msg && ['user', 'assistant'].includes(msg.role) && msg.hidden !== true
+            ).length;
+            return {
+                unarchivedVisibleFloors,
+                archivedFloors: rollover.archivedFloors,
+                summaryLength: rollover.summary.length,
+                hasSummary: Boolean(rollover.summary),
+                isActive: resolved.isActive
+            };
+        });
+        const resolveAcpRolloverSummaryTarget = () => {
+            const classicModel = String(memorySettings.classicModel || '').trim();
+            if (classicModel) {
+                const classicTarget = resolveProviderRequestTarget(classicModel, memorySettings.classicModelProviderId);
+                if (classicTarget.kind !== 'acp' && isProviderTargetReady(classicTarget)) {
+                    return { model: classicModel, providerId: memorySettings.classicModelProviderId, target: classicTarget };
+                }
+            }
+            const mainModel = String(settings.model || '').trim();
+            const mainTarget = resolveProviderRequestTarget(mainModel, settings.modelProviderId);
+            if (!isProviderTargetReady(mainTarget)) {
+                throw new Error('请先配置可用的模型接口（或完成 Google Antigravity ACP 登录）');
+            }
+            if (!mainModel) throw new Error('请先选择用于总结的模型');
+            return { model: mainModel, providerId: settings.modelProviderId, target: mainTarget };
+        };
+        const requestAcpRolloverSummaryText = async (plan) => {
+            const { model, providerId, target } = resolveAcpRolloverSummaryTarget();
+            const messagesToSummarize = plan.summarizeIndices.map(idx => chatHistory.value[idx]).filter(Boolean);
+            const requestMessages = buildRpHubRolloverSummaryMessages({
+                existingSummary: currentAcpRolloverState.value.summary,
+                messagesToSummarize,
+                charName: String(currentCharacter.value?.name || '角色').trim(),
+                userName: String(user.name || '用户').trim(),
+                promptTemplate: settings.acpRolloverSummaryPrompt
+            });
+            const result = await requestTrackedChatCompletion({
+                providerId,
+                model,
+                temperature: 0.2,
+                stream: false,
+                messages: requestMessages,
+                allowUserInitiatedAcpRollover: true,
+                ...(target.kind === 'acp' ? { reasoningEffort: 'minimal', resetSession: true } : {})
+            }, 'acp_rollover');
+            const cleaned = stripAcpRolloverThinking(result?.content || '');
+            if (!cleaned) throw new Error('模型未返回有效的前情总结内容');
+            return cleaned;
+        };
+        const commitAcpRolloverState = async ({ summary = '', archivedUntilMessageId = '', addedFloors = 0, resetSession = true } = {}) => {
+            const branch = currentStoryBranch.value;
+            if (!branch) return;
+            const prev = normalizeAcpRolloverState(branch.acpRollover);
+            const cleanSummary = String(summary || '').trim();
+            branch.acpRollover = cleanSummary
+                ? {
+                    summary: cleanSummary,
+                    archivedUntilMessageId: String(archivedUntilMessageId || prev.archivedUntilMessageId || '').trim(),
+                    archivedFloors: Math.max(0, prev.archivedFloors + Math.max(0, Number(addedFloors) || 0)),
+                    updatedAt: Date.now()
+                }
+                : createEmptyAcpRolloverState();
+            await saveStoryBranchesForCharacter(currentCharacter.value);
+            if (resetSession && (isCurrentChatModelAcp.value || acpState.authenticated)) {
+                await resetCurrentAcpSession(true);
+            }
+        };
+        const runManualAcpRollover = async () => {
+            if (acpRolloverBusy.value) return;
+            if (!currentCharacter.value || chatHistory.value.length === 0) {
+                showToast('当前没有可总结的对话内容', 'warning');
+                return;
+            }
+            acpRolloverBusy.value = true;
+            try {
+                await ensureConversationMessageIds();
+                const plan = collectRpHubRolloverPlan(chatHistory.value, {
+                    existingRollover: currentAcpRolloverState.value,
+                    keepFloors: settings.acpRolloverKeepFloors,
+                    triggerInterval: 0,
+                    excludeLastUserMessage: false,
+                    includeManual: true
+                });
+                if (!plan.shouldRollover) {
+                    showToast(`当前未归档楼层仅 ${plan.visibleCount} 条，尚无早于「保留最近 ${settings.acpRolloverKeepFloors} 条」的对话可归档`, 'warning');
+                    return;
+                }
+                showToast(`正在总结前 ${plan.summarizeIndices.length} 条对话（完成后可编辑确认）...`, 'info');
+                const draftSummary = await requestAcpRolloverSummaryText(plan);
+                acpRolloverPendingPlan.value = plan;
+                acpRolloverModalMode.value = 'manual';
+                acpRolloverDraft.value = draftSummary;
+                showAcpRolloverModal.value = true;
+            } catch (error) {
+                showToast(error?.message || '生成前情总结失败', 'error');
+            } finally {
+                acpRolloverBusy.value = false;
+            }
+        };
+        const openAcpRolloverSummaryEditor = () => {
+            if (!currentCharacter.value) {
+                showToast('请先选择一个角色', 'warning');
+                return;
+            }
+            acpRolloverPendingPlan.value = null;
+            acpRolloverModalMode.value = 'edit';
+            acpRolloverDraft.value = currentAcpRolloverState.value.summary;
+            showAcpRolloverModal.value = true;
+        };
+        const confirmAcpRolloverModal = async () => {
+            const clean = String(acpRolloverDraft.value || '').trim();
+            if (!clean) {
+                showToast('前情总结不能为空；如需清除请点击「清空前情总结」', 'warning');
+                return;
+            }
+            acpRolloverBusy.value = true;
+            try {
+                if (acpRolloverModalMode.value === 'manual' && acpRolloverPendingPlan.value) {
+                    const plan = acpRolloverPendingPlan.value;
+                    await commitAcpRolloverState({
+                        summary: clean,
+                        archivedUntilMessageId: plan.nextArchivedUntilMessageId,
+                        addedFloors: plan.summarizeIndices.length,
+                        resetSession: true
+                    });
+                    showToast(`已归档前 ${plan.summarizeIndices.length} 条对话并重置 ACP 会话（聊天窗口完整原文保留）`, 'success');
+                } else {
+                    await commitAcpRolloverState({
+                        summary: clean,
+                        archivedUntilMessageId: currentAcpRolloverState.value.archivedUntilMessageId,
+                        addedFloors: 0,
+                        resetSession: true
+                    });
+                    showToast('已更新前情总结并重置 ACP 会话', 'success');
+                }
+                showAcpRolloverModal.value = false;
+                acpRolloverPendingPlan.value = null;
+            } catch (error) {
+                showToast(error?.message || '保存前情总结失败', 'error');
+            } finally {
+                acpRolloverBusy.value = false;
+            }
+        };
+        const clearAcpRolloverSummary = async () => {
+            acpRolloverBusy.value = true;
+            try {
+                await commitAcpRolloverState({ summary: '', archivedUntilMessageId: '', addedFloors: 0, resetSession: true });
+                showAcpRolloverModal.value = false;
+                acpRolloverPendingPlan.value = null;
+                showToast('已清空当前分支的前情归档并重置 ACP 会话', 'info');
+            } catch (error) {
+                showToast(error?.message || '清空前情总结失败', 'error');
+            } finally {
+                acpRolloverBusy.value = false;
+            }
+        };
+        const maybeAutoAcpRolloverBeforeSend = async () => {
+            if (!settings.acpAutoRolloverEnabled || acpRolloverBusy.value || !currentCharacter.value) return;
+            if (!isCurrentChatModelAcp.value) return;
+            await ensureConversationMessageIds();
+            const plan = collectRpHubRolloverPlan(chatHistory.value, {
+                existingRollover: currentAcpRolloverState.value,
+                keepFloors: settings.acpRolloverKeepFloors,
+                triggerInterval: settings.acpRolloverFloorInterval,
+                excludeLastUserMessage: true,
+                includeManual: false
+            });
+            if (!plan.shouldRollover) return;
+
+            acpRolloverBusy.value = true;
+            showToast(`未归档对话已达 ${plan.priorVisibleCount} 条，正在静默总结前 ${plan.summarizeIndices.length} 条并开启新 ACP 会话...`, 'info');
+            try {
+                const summary = await requestAcpRolloverSummaryText(plan);
+                await commitAcpRolloverState({
+                    summary,
+                    archivedUntilMessageId: plan.nextArchivedUntilMessageId,
+                    addedFloors: plan.summarizeIndices.length,
+                    resetSession: true
+                });
+                showToast(`已自动总结前 ${plan.summarizeIndices.length} 条并无缝开启新 ACP 会话（保留最近 ${plan.retainedIndices.length} 条原文）`, 'success');
+            } catch (error) {
+                showToast(`自动总结开启新会话未完成，本次保留原上下文继续发送：${error?.message || '未知错误'}`, 'warning');
+            } finally {
+                acpRolloverBusy.value = false;
             }
         };
         const selectApiProvider = (provider) => {
@@ -3313,7 +3524,8 @@ let removedProviderConfigCleared = false;
             const reqStoryScopeId = String(buildStoryBranchScopeId(reqCharacterId, activeStoryBranchId.value) || '');
             if (target.kind === 'acp') {
                 const isMainChat = type === 'chat' || type === 'tool_continuation';
-                if (!isMainChat && !settings.acpAllowAuxTasks) {
+                const isAuthorizedRollover = type === 'acp_rollover' && options?.allowUserInitiatedAcpRollover === true;
+                if (!isMainChat && !isAuthorizedRollover && !settings.acpAllowAuxTasks) {
                     return Promise.reject(new Error('合规保护已拦截：辅助任务默认不走 Google Antigravity ACP（避免后台自动化多次调用触发风控）。请为该辅助任务单独指定 API Key 模型，或在「设置 → Google Antigravity ACP」中显式开启「允许辅助任务使用 ACP」。'));
                 }
                 // 辅助任务（记忆补录/二次压缩/生图 Tag 规范化等）可能并发发起，
@@ -3330,6 +3542,7 @@ let removedProviderConfigCleared = false;
                     conversationKey,
                     assistantName: isMainChat ? String(currentCharacter.value?.name || '') : '',
                     resetSession: Boolean(rest.resetSession) || !isMainChat,
+                    deduplicateTrailingNotes: isMainChat && Boolean(settings.acpDeduplicateTrailingNotes),
                     stream: rest.stream,
                     timeoutMs: rest.timeoutMs,
                     signal: rest.signal,
@@ -3824,6 +4037,11 @@ let removedProviderConfigCleared = false;
                     }
                 }
                 settings.fontSize = normalizeFontSize(settings.fontSize);
+                settings.acpDeduplicateTrailingNotes = Boolean(settings.acpDeduplicateTrailingNotes);
+                settings.acpAutoRolloverEnabled = Boolean(settings.acpAutoRolloverEnabled);
+                settings.acpRolloverFloorInterval = Math.max(4, Math.min(500, Math.round(Number(settings.acpRolloverFloorInterval) || 30)));
+                settings.acpRolloverKeepFloors = Math.max(0, Math.min(20, Math.round(Number(settings.acpRolloverKeepFloors) || 4)));
+                settings.acpRolloverSummaryPrompt = String(settings.acpRolloverSummaryPrompt || '').trim();
                 if (settings.reasoningEffort === 'xhigh') settings.reasoningEffort = 'max';
                 if (!imageModelOptions.some(option => option.value === settings.imageModel)) {
                     settings.imageModel = imageModelOptions[0].value;
@@ -9258,6 +9476,9 @@ let removedProviderConfigCleared = false;
                 tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.USER_MESSAGE_RENDERED, sentIdx);
             }
 
+            // 若开启「长会话自动静默总结换新 ACP 会话」且当前未归档消息达到阈值，先无感归档并重置 ACP 会话
+            await maybeAutoAcpRolloverBeforeSend();
+
             // Single player
             await generateResponse(startTime);
         };
@@ -9292,6 +9513,10 @@ let removedProviderConfigCleared = false;
                     chatHistory.value.push(...initialMessages);
                 }
                 classicMemories.value = [];
+                if (currentStoryBranch.value) {
+                    currentStoryBranch.value.acpRollover = createEmptyAcpRolloverState();
+                    saveStoryBranchesForCharacter(currentCharacter.value).catch(() => {});
+                }
                 resetUiTemplateRuntimeState();
                 if (acpState.authenticated || settings.modelProviderId === acpProvider.ACP_PROVIDER_ID) {
                     resetCurrentAcpSession(true);
@@ -10031,8 +10256,14 @@ let removedProviderConfigCleared = false;
 
             // --- Advanced World Info Processing ---
 
+            // 若当前分支启用了 ACP 分代归档，则仅带入未归档片段（前置系统会同步前情总结，聊天框仍保留全量阅读）
+            const activeBranchRollover = currentAcpRolloverState.value;
+            const { activeMessages: rolloverActiveMessages, archivedCount: rolloverArchivedCount } = resolveAcpRolloverActiveHistory(
+                chatHistory.value,
+                activeBranchRollover
+            );
             // 中途检索的 assistant 已由原生调用消息携带，不能再作为普通聊天重复注入。
-            const postprocessedChatHistory = getPostprocessedChatMessages(chatHistory.value.map(message => (
+            const postprocessedChatHistory = getPostprocessedChatMessages(rolloverActiveMessages.map(message => (
                 message === continuationTargetMessage ? null : message
             )), { includeSystem: false });
             const {
@@ -10122,6 +10353,10 @@ let removedProviderConfigCleared = false;
 
             // 6. User Info (Moved to end)
             systemPromptParts.push(userPrompt);
+
+            if (activeBranchRollover.summary) {
+                systemPromptParts.push(`${ACP_ROLLOVER_SUMMARY_MARKER}\n${activeBranchRollover.summary}\n\n（以上为本对话早期已归档剧情的连贯总结；紧随其后的对话记录为最近衔接原文，请在此基础上无缝续写。）`);
+            }
 
             // 7. 记忆引用：正文承接某条总结记忆时在句末标注编号，界面据此展示判断依据。
             // 聊天还没超过保留楼层时上下文里没有总结记忆，不发送引用要求。
@@ -10213,8 +10448,8 @@ let removedProviderConfigCleared = false;
                 }))
                 : '';
 
-            // 如果当前历史记录的第一条是“总结”消息，则认为开场白已被总结包含，不再强制补录开场白
-            if (!hasFirstMesInHistory && primaryGreeting) {
+            // 如果当前历史记录的第一条是“总结”消息，或已有分代归档前情总结，则认为开场白已被总结包含，不再强制补录开场白
+            if (!hasFirstMesInHistory && primaryGreeting && rolloverArchivedCount === 0) {
                 messages.push({
                     role: 'assistant',
                     name: currentCharacter.value.name,
@@ -13834,6 +14069,12 @@ let removedProviderConfigCleared = false;
                     }
                 });
 
+                const parentRollover = normalizeAcpRolloverState(parent?.acpRollover);
+                const keepParentRollover = Boolean(
+                    parentRollover.summary
+                    && (!parentRollover.archivedUntilMessageId
+                        || sourceChatHistory.some(msg => msg && String(msg.id || '') === parentRollover.archivedUntilMessageId))
+                );
                 storyBranches.value.push({
                     id: branchId,
                     name: branchName,
@@ -13843,7 +14084,8 @@ let removedProviderConfigCleared = false;
                     forkFloor: floorCount,
                     floorCount,
                     messageCount: sourceChatHistory.filter(message => ['user', 'assistant'].includes(message?.role)).length,
-                    wordCount
+                    wordCount,
+                    acpRollover: keepParentRollover ? parentRollover : createEmptyAcpRolloverState()
                 });
                 activeStoryBranchId.value = branchId;
                 await Promise.all([
@@ -16592,7 +16834,7 @@ let removedProviderConfigCleared = false;
             hiddenChatMessageCount, loadEarlierChatMessages,
             firstUserMessageIndex, lastSelfMessageIndex,
             isGenerating, isRemoteGenerating, remoteEstimatedTime, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, isRecognizingImages, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
-            user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, refreshAcpQuota, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
+            user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, refreshAcpQuota, acpRolloverBusy, showAcpRolloverModal, acpRolloverModalMode, acpRolloverDraft, acpRolloverPendingPlan, currentAcpRolloverState, currentAcpRolloverStats, DEFAULT_ACP_ROLLOVER_PROMPT, runManualAcpRollover, openAcpRolloverSummaryEditor, confirmAcpRolloverModal, clearAcpRolloverSummary, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             // 生图方式与 SD 专用
             isSdProvider, imageProviderOptions, sdCapabilities, refreshSdCapabilities, sdModelOptions, sdVaeOptions, sdSamplerOptions, sdSchedulerOptions,
             // Forge 专属：UI Preset（架构档位）+ Text Encoder 多选 + Shift/Distilled CFG

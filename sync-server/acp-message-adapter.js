@@ -327,16 +327,46 @@ export const buildAcpPromptBlocks = ({ entries, leadingSystem = [], trailingSyst
     return [{ type: 'text', text: combinedText }, ...blocks];
 };
 
+const collectSystemNoteHashes = ({ entries = [], trailingNotes = [] }) => {
+    const hashes = new Set();
+    for (const entry of entries) {
+        if (!Array.isArray(entry?.precedingSystemNotes)) continue;
+        for (const note of entry.precedingSystemNotes) {
+            const clean = trimNormalized(note);
+            if (clean) hashes.add(sha256(clean));
+        }
+    }
+    for (const note of trailingNotes) {
+        const clean = trimNormalized(note);
+        if (clean) hashes.add(sha256(clean));
+    }
+    return hashes;
+};
+
+const takeUnseenSystemNotes = (notes, seenHashes, deduplicate = false) => {
+    const out = [];
+    for (const note of (Array.isArray(notes) ? notes : [])) {
+        const clean = trimNormalized(note);
+        if (!clean) continue;
+        const digest = sha256(clean);
+        if (deduplicate && seenHashes.has(digest)) continue;
+        seenHashes.add(digest);
+        out.push(clean);
+    }
+    return out;
+};
+
 /**
  * 综合当前请求与已缓存会话状态，决策是「增量续聊」还是「新建会话」。
  */
-export const planAcpTurn = ({ messages, previousSession = null, resetSession = false }) => {
+export const planAcpTurn = ({ messages, previousSession = null, resetSession = false, deduplicateTrailingNotes = false }) => {
     const parsed = splitRphubMessages(messages);
     const { leadingSystem, dialogueEntries, trailingSystemNotes, systemPrompt, systemHash } = parsed;
     // Google Antigravity 上游会对 _meta.antigravity.systemPrompt.append 做严格风控（遇到 COT/长 RP 设定
     // 容易误返回 HTTP 429 RESOURCE_EXHAUSTED），因此 session/new 仅附带轻量纯引导，
     // 完整预设/世界书/COT 在新建会话的首轮 promptBlocks 中下发，效果一致且不触发假 429。
     const sessionSystemPrompt = buildAcpSessionFraming();
+    const dedupEnabled = Boolean(deduplicateTrailingNotes);
 
     const canReuse = Boolean(
         !resetSession
@@ -349,10 +379,15 @@ export const planAcpTurn = ({ messages, previousSession = null, resetSession = f
     );
 
     if (canReuse) {
-        const deltaEntries = dialogueEntries.slice(previousSession.confirmedPrefixCount);
+        const sentSystemNoteHashes = new Set(previousSession.sentSystemNoteHashes || []);
+        const deltaEntries = dialogueEntries.slice(previousSession.confirmedPrefixCount).map((entry) => ({
+            ...entry,
+            precedingSystemNotes: takeUnseenSystemNotes(entry.precedingSystemNotes, sentSystemNoteHashes, dedupEnabled)
+        }));
+        const incrementalTrailingNotes = takeUnseenSystemNotes(trailingSystemNotes, sentSystemNoteHashes, dedupEnabled);
         const promptBlocks = buildAcpPromptBlocks({
             entries: deltaEntries,
-            trailingSystemNotes,
+            trailingSystemNotes: incrementalTrailingNotes,
             incremental: true
         });
         return {
@@ -363,10 +398,15 @@ export const planAcpTurn = ({ messages, previousSession = null, resetSession = f
             systemHash,
             promptBlocks,
             dialogueEntries,
+            sentSystemNoteHashes,
             inputEntryCount: dialogueEntries.length
         };
     }
 
+    const sentSystemNoteHashes = collectSystemNoteHashes({
+        entries: dialogueEntries,
+        trailingNotes: trailingSystemNotes
+    });
     const promptBlocks = buildAcpPromptBlocks({
         entries: dialogueEntries,
         leadingSystem,
@@ -381,6 +421,7 @@ export const planAcpTurn = ({ messages, previousSession = null, resetSession = f
         systemHash,
         promptBlocks,
         dialogueEntries,
+        sentSystemNoteHashes,
         inputEntryCount: dialogueEntries.length
     };
 };

@@ -983,6 +983,24 @@
                                         <div v-if="acpState.quotaUpdatedAt" class="text-[10px] text-gray-400 text-right tabular-nums">
                                             更新于 {{ formatShortClockTime(acpState.quotaUpdatedAt) }}
                                         </div>
+                                        <div class="pt-1.5 border-t border-gray-200/70 flex items-center justify-between gap-2 flex-wrap">
+                                            <div class="text-[10.5px] text-gray-500 min-w-0">
+                                                <span v-if="currentAcpRolloverStats.hasSummary" class="text-teal-700 font-semibold">
+                                                    已归档 {{ currentAcpRolloverStats.archivedFloors }} 条 · 前情 {{ currentAcpRolloverStats.summaryLength }} 字
+                                                </span>
+                                                <span v-else>当前未归档 {{ currentAcpRolloverStats.unarchivedVisibleFloors }} 条对话</span>
+                                            </div>
+                                            <div class="flex items-center gap-1 flex-none">
+                                                <button type="button" @click="runManualAcpRollover()" :disabled="acpRolloverBusy || isConversationBusy"
+                                                    class="px-2 py-1 rounded-lg text-[10.5px] font-semibold bg-white border border-teal-200 text-teal-700 hover:bg-teal-50 transition-colors disabled:opacity-50">
+                                                    {{ acpRolloverBusy ? '总结中...' : '总结开新会话' }}
+                                                </button>
+                                                <button type="button" @click="openAcpRolloverSummaryEditor()" :disabled="acpRolloverBusy"
+                                                    class="px-2 py-1 rounded-lg text-[10.5px] font-semibold bg-white border border-gray-200/80 text-gray-600 hover:text-primary-600 transition-colors disabled:opacity-50">
+                                                    前情
+                                                </button>
+                                            </div>
+                                        </div>
                                     </div>
 
                                     <!-- DeepSeek Total Balance Section -->
@@ -1463,6 +1481,15 @@
                                 </button>
                             </div>
                             <div class="flex items-center gap-1.5">
+                                <button v-if="activeChatProviderInfo.category === 'acp'" type="button"
+                                    @click="runManualAcpRollover()" :disabled="acpRolloverBusy || isConversationBusy"
+                                    class="island-button" :class="{ 'is-active': currentAcpRolloverStats.hasSummary }"
+                                    :title="`总结旧楼并开新 ACP 会话（未归档 ${currentAcpRolloverStats.unarchivedVisibleFloors} 条${currentAcpRolloverStats.hasSummary ? ' · 已归档 ' + currentAcpRolloverStats.archivedFloors + ' 条' : ''}）`">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                            d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
+                                    </svg>
+                                </button>
                                 <button @click.stop="showChatModelSelector = !showChatModelSelector; showChatUsagePanel = false; showChatPresetCardPanel = false"
                                     class="island-button" :class="{ 'is-active': showChatModelSelector }"
                                     title="快捷面板" aria-label="快捷面板" aria-controls="chat-quick-panel" :aria-expanded="showChatModelSelector">
@@ -2305,6 +2332,63 @@
                                             <div class="text-[11px] text-gray-500">关闭时仅用户主动发起的主对话走 ACP；记忆总结、Tag 查询、UI 模板提取、TTS 助手等后台辅助任务会被拦截，建议为辅助任务单独绑定 API Key 模型以降低消费级 OAuth 风控风险。</div>
                                         </div>
                                     </label>
+
+                                    <label class="flex items-start gap-2.5 rounded-xl bg-white/80 border border-teal-100 px-3 py-2.5 cursor-pointer select-none">
+                                        <input v-model="settings.acpDeduplicateTrailingNotes" type="checkbox"
+                                            class="mt-0.5 h-4 w-4 rounded border-gray-300 text-teal-600 focus:ring-teal-500">
+                                        <div class="text-xs leading-relaxed">
+                                            <div class="font-semibold text-gray-700">启用增量尾注/深度注入去重（b93f241 缓存优化，默认关闭）</div>
+                                            <div class="text-[11px] text-gray-500">开启后复用 ACP 会话时，自动跳过同一会话已发过的静态深度注入或后置指令，仅发送变化内容；长对话建议配合下方「分代总结开新会话」防止规则失忆。</div>
+                                        </div>
+                                    </label>
+
+                                    <div class="rounded-xl bg-white/90 border border-teal-100 p-3 space-y-2.5">
+                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                            <div class="text-xs font-bold text-gray-700">长会话分代总结与无缝新 ACP 会话（保留同窗完整对话）</div>
+                                            <span class="text-[11px] font-medium text-teal-700">
+                                                <template v-if="currentAcpRolloverStats.hasSummary">已归档 {{ currentAcpRolloverStats.archivedFloors }} 条 · 总结 {{ currentAcpRolloverStats.summaryLength }} 字（当前未归档 {{ currentAcpRolloverStats.unarchivedVisibleFloors }} 条）</template>
+                                                <template v-else>当前未归档：{{ currentAcpRolloverStats.unarchivedVisibleFloors }} 条</template>
+                                            </span>
+                                        </div>
+                                        <div class="flex flex-wrap gap-2">
+                                            <button type="button" @click="runManualAcpRollover()"
+                                                :disabled="acpRolloverBusy || isConversationBusy"
+                                                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white transition-all disabled:opacity-50">
+                                                {{ acpRolloverBusy ? '正在生成前情总结...' : '手动总结并开新 ACP 会话' }}
+                                            </button>
+                                            <button type="button" @click="openAcpRolloverSummaryEditor()"
+                                                :disabled="acpRolloverBusy"
+                                                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 transition-all disabled:opacity-50">
+                                                查看/编辑前情总结
+                                            </button>
+                                        </div>
+                                        <label class="flex items-start gap-2.5 pt-1 cursor-pointer select-none">
+                                            <input v-model="settings.acpAutoRolloverEnabled" type="checkbox"
+                                                class="mt-0.5 h-4 w-4 rounded border-gray-300 text-teal-600 focus:ring-teal-500">
+                                            <div class="text-xs leading-relaxed">
+                                                <div class="font-semibold text-gray-700">达到设定对话条数自动静默总结并无缝开启新 ACP 会话</div>
+                                                <div class="text-[11px] text-gray-500">发新消息前若未归档条数达到阈值，将先静默归档旧楼并生成前情提要注入前置缓存、重置 ACP 会话，随后立刻续写（界面仍保留完整全文供上滑回看）。优先使用记忆设置里的非 ACP 副模型，未配置则自动使用当前主模型。</div>
+                                            </div>
+                                        </label>
+                                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                                            <div>
+                                                <label class="block text-[11px] font-bold text-gray-600 mb-1">触发阈值（未归档可见对话条数）</label>
+                                                <input v-model.number="settings.acpRolloverFloorInterval" type="number" min="4" max="500" step="1"
+                                                    class="w-full h-9 bg-gray-50/70 border border-gray-200 rounded-lg px-3 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none">
+                                            </div>
+                                            <div>
+                                                <label class="block text-[11px] font-bold text-gray-600 mb-1">新会话保留最近原文（对话条数）</label>
+                                                <input v-model.number="settings.acpRolloverKeepFloors" type="number" min="0" max="20" step="1"
+                                                    class="w-full h-9 bg-gray-50/70 border border-gray-200 rounded-lg px-3 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none">
+                                            </div>
+                                        </div>
+                                        <details class="text-[11px] text-gray-600">
+                                            <summary class="cursor-pointer font-semibold select-none">自定义前情总结提示词模板（留空使用默认结构化模板）</summary>
+                                            <textarea v-model="settings.acpRolloverSummaryPrompt" rows="4"
+                                                :placeholder="DEFAULT_ACP_ROLLOVER_PROMPT"
+                                                class="mt-2 w-full bg-gray-50/70 border border-gray-200 rounded-lg p-2.5 text-gray-700 text-xs leading-relaxed focus:bg-white focus:border-teal-500 focus:outline-none"></textarea>
+                                        </details>
+                                    </div>
 
                                     <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2 sm:items-center min-w-0">
                                         <select v-model="acpState.selectedAuthMethod"
@@ -5652,6 +5736,51 @@
             @save-name="saveStoryBranchName"></story-branch-modal>
 
         <retry-confirm-modal :state="globalConfirmModal"></retry-confirm-modal>
+
+        <!-- ACP 分代总结与前情编辑器弹窗 -->
+        <div v-if="showAcpRolloverModal"
+            class="fixed inset-0 z-[130] bg-slate-900/55 backdrop-blur-sm flex items-center justify-center p-4"
+            @click.self="showAcpRolloverModal = false">
+            <div class="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-gray-200/80 overflow-hidden flex flex-col max-h-[90vh]">
+                <div class="px-5 py-3.5 border-b border-gray-100 flex items-center justify-between gap-3">
+                    <div class="font-bold text-sm text-gray-800">
+                        {{ acpRolloverModalMode === 'manual' ? '手动总结并开启新 ACP 会话' : '查看 / 编辑当前分支前情总结' }}
+                    </div>
+                    <button type="button" @click="showAcpRolloverModal = false"
+                        class="text-xs font-medium text-gray-400 hover:text-gray-600 px-2 py-1 rounded-lg">
+                        关闭
+                    </button>
+                </div>
+                <div class="p-5 space-y-3 overflow-y-auto">
+                    <p class="text-xs text-gray-500 leading-relaxed">
+                        <template v-if="acpRolloverModalMode === 'manual' && acpRolloverPendingPlan">
+                            确认后将归档前 {{ acpRolloverPendingPlan.summarizeIndices.length }} 条对话（聊天窗口依然完整保留可上滑查看），新 ACP 会话将同步下方前情提要并保留最近 {{ acpRolloverPendingPlan.retainedIndices.length }} 条原文衔接。
+                        </template>
+                        <template v-else>
+                            当前已累计归档 {{ currentAcpRolloverState.archivedFloors }} 条旧对话。保存修改后会自动重置 ACP 会话，下一条消息立即采用新版前情总结。
+                        </template>
+                    </p>
+                    <textarea v-model="acpRolloverDraft" rows="12"
+                        placeholder="在此输入或微调同步给下一阶段 ACP 会话的前情提要..."
+                        class="w-full bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs text-gray-800 leading-relaxed focus:bg-white focus:border-teal-500 focus:outline-none"></textarea>
+                </div>
+                <div class="px-5 py-3 border-t border-gray-100 bg-gray-50/70 flex flex-wrap items-center justify-end gap-2">
+                    <button v-if="acpRolloverModalMode === 'edit' && currentAcpRolloverStats.hasSummary"
+                        type="button" @click="clearAcpRolloverSummary()" :disabled="acpRolloverBusy"
+                        class="px-3 py-2 rounded-xl text-xs font-semibold bg-white border border-red-200 text-red-600 hover:bg-red-50 transition-all disabled:opacity-50 mr-auto">
+                        清空前情归档
+                    </button>
+                    <button type="button" @click="showAcpRolloverModal = false"
+                        class="px-4 py-2 rounded-xl text-xs font-semibold bg-white border border-gray-200 text-gray-600 hover:bg-gray-100 transition-all">
+                        取消
+                    </button>
+                    <button type="button" @click="confirmAcpRolloverModal()" :disabled="acpRolloverBusy"
+                        class="px-4 py-2 rounded-xl text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-sm transition-all disabled:opacity-50">
+                        {{ acpRolloverBusy ? '保存中...' : (acpRolloverModalMode === 'manual' ? '确认归档并开新会话' : '保存并重置 ACP 会话') }}
+                    </button>
+                </div>
+            </div>
+        </div>
 
         <!-- 服务端全屏登录 / 首次初始化管理员 / 邀请码注册页面 -->
         <div v-if="serverAuth.showAuthGate"

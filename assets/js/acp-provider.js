@@ -347,6 +347,7 @@
                     reasoningEffort: String(options.reasoningEffort || ''),
                     assistantName: String(options.assistantName || ''),
                     resetSession: Boolean(options.resetSession),
+                    deduplicateTrailingNotes: Boolean(options.deduplicateTrailingNotes),
                     stream,
                     timeoutMs: idleTimeoutMs
                 }),
