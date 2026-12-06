@@ -20,6 +20,7 @@ import { authenticateRequest, sendJson } from './http-utils.js';
 import { createAuthAdminHandler } from './routes/auth-admin.js';
 import { createLlmProxyHandler } from './routes/llm-proxy.js';
 import { createDataRoutesHandler } from './routes/data-routes.js';
+import { createCardvaultSyncHandler } from './routes/cardvault-sync.js';
 import { ACP_PREFIX } from '../sync-server/acp-http-handler.js';
 
 export const createRphubServer = (overrides = {}) => {
@@ -37,6 +38,7 @@ export const createRphubServer = (overrides = {}) => {
     const authAdmin = createAuthAdminHandler({ config, usersRepo, eventBus, acpPool });
     const llmProxy = createLlmProxyHandler({ config, dataRepo });
     const dataRoutes = createDataRoutesHandler({ config, dataRepo, usersRepo, eventBus });
+    const cardvaultSync = createCardvaultSyncHandler({ config, dataRepo, usersRepo, eventBus });
 
     const handle = async (req, res) => {
         const url = new URL(req.url || '/', 'http://localhost');
@@ -61,6 +63,10 @@ export const createRphubServer = (overrides = {}) => {
         // 公开认证接口（bootstrap / register / login）
         const publicHandled = await authAdmin.handlePublicAuth(req, res, url);
         if (publicHandled !== false) return;
+
+        // CardVault 双向同步服务端接口（使用独立 X-API-Key 鉴权）
+        const syncHandled = await cardvaultSync(req, res, url);
+        if (syncHandled !== false) return;
 
         // 以下所有接口强制校验登录态
         const auth = authenticateRequest(req, config, usersRepo);

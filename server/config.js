@@ -33,6 +33,23 @@ const ensureSecretKey = (dataDir) => {
     return generated;
 };
 
+const ensureCardvaultSyncKey = (dataDir) => {
+    const envKey = String(process.env.CARDVAULT_SYNC_API_KEY || process.env.RPHUB_SYNC_API_KEY || '').trim();
+    if (envKey) return envKey;
+
+    fs.mkdirSync(dataDir, { recursive: true });
+    const keyFile = path.join(dataDir, '.cardvault_sync_key');
+    try {
+        const existing = fs.readFileSync(keyFile, 'utf8').trim();
+        if (existing.length >= 16) return existing;
+    } catch { }
+
+    const generated = `rph_sync_${crypto.randomBytes(24).toString('hex')}`;
+    fs.writeFileSync(keyFile, `${generated}\n`, { mode: 0o600 });
+    try { fs.chmodSync(keyFile, 0o600); } catch { }
+    return generated;
+};
+
 export const loadConfig = (overrides = {}) => {
     const dataDir = path.resolve(overrides.dataDir || process.env.DATA_DIR || '/data');
     const port = Number(overrides.port ?? process.env.PORT) || 3000;
@@ -45,6 +62,10 @@ export const loadConfig = (overrides = {}) => {
     const defaultStorageQuotaMb = Math.max(16, Number(overrides.defaultStorageQuotaMb ?? process.env.DEFAULT_STORAGE_QUOTA_MB) || 1024);
     const acpIdleTimeoutMs = Math.max(60_000, Number(overrides.acpIdleTimeoutMs ?? process.env.ACP_IDLE_TIMEOUT_MS) || 10 * 60 * 1000);
     const acpProbeCooldownMs = Math.max(5_000, Number(overrides.acpProbeCooldownMs ?? process.env.ACP_PROBE_COOLDOWN_MS) || 60 * 1000);
+    const cardvaultSyncApiKey = overrides.cardvaultSyncApiKey !== undefined
+        ? String(overrides.cardvaultSyncApiKey || '').trim()
+        : ensureCardvaultSyncKey(dataDir);
+    const cardvaultSyncUser = String(overrides.cardvaultSyncUser ?? process.env.CARDVAULT_SYNC_USER ?? '').trim();
 
     return Object.freeze({
         port,
@@ -61,6 +82,8 @@ export const loadConfig = (overrides = {}) => {
         defaultStorageQuotaMb,
         acpIdleTimeoutMs,
         acpProbeCooldownMs,
+        cardvaultSyncApiKey,
+        cardvaultSyncUser,
         cookieName: 'rphub_session',
         maxJsonBodyBytes: 64 * 1024 * 1024
     });
@@ -99,7 +122,7 @@ export const buildCorsHeaders = (req, config) => {
     return {
         'Access-Control-Allow-Origin': allowed,
         'Access-Control-Allow-Credentials': 'true',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-RPHub-Client-Id, If-Match',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key, X-RPHub-Client-Id, If-Match',
         'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
         Vary: 'Origin'
     };
