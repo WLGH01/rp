@@ -92,12 +92,6 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
 
     const buildNextResponseImageRule = ({ imageGenCount = 2, imageProvider = '', imageModel = '', acpImageMcp = false, acpTagLookupEnabled = false } = {}) => {
         const count = Math.min(8, Math.max(2, Number(imageGenCount) || 2));
-        if (acpImageMcp) {
-            const lookupHint = acpTagLookupEnabled
-                ? '；遇到不确定的画面概念必须按 <active_tools> 协议用 <tool_call> 调用生图 Tag 查询工具实时查词'
-                : '';
-            return `当前已开启自动生图（最高优先级格式要求）：严格遵守系统已注入的 [RP-Hub Automatic Image Generation Spec] 精简生图规范${lookupHint}，在本轮正文内部按剧情穿插 ${count} 张插图（每张单独成行严格写成 image###英文画面标签###，禁止放进代码块或聚在末尾）。`;
-        }
         const provider = String(imageProvider || '').trim();
         const model = String(imageModel || '').trim().toLowerCase();
         let detailRule = '每张合计不少于 60 个英文 tag（base ≥25、每个角色段 ≥30，严禁只写十几个词）；2 人及以上必须用 | 分栏「人数与场景 | 角色1 | 角色2」';
@@ -111,6 +105,12 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             detailRule = '每张合计不少于 70 个英文 tag（base ≥25、每个角色段 ≥30，严禁只写十几个词）；2 人及以上必须用 | 分栏「人数与场景 | 角色1 | 角色2」';
         } else if (model.startsWith('nai-diffusion-3') || model.startsWith('nai-diffusion-furry-3')) {
             detailRule = '每张合计不少于 60 个英文 tag（严禁只写十几个词）；整段平铺，不要使用 | 分栏';
+        }
+        if (acpImageMcp) {
+            const lookupHint = acpTagLookupEnabled
+                ? '；遇到不确定的画面概念必须按 <active_tools> 协议用 <tool_call> 调用生图 Tag 查询工具实时查词'
+                : '';
+            return `当前已开启自动生图（最高优先级格式要求）：严格遵守系统已注入的 [RP-Hub Automatic Image Generation Spec] 精简生图规范${lookupHint}，必须在本轮正文内部按剧情分散穿插 ${count} 张插图，每张单独成行严格写成 image###英文画面标签###（禁止放进代码块或聚在末尾）；${detailRule}。`;
         }
         return `当前已开启自动生图（最高优先级格式要求）：必须在本轮正文内部按自动生图规则插入 ${count} 张插图，每张单独成行严格写成 image###英文画面标签###（不要放进代码块，也不要被其他预设的输出格式模板省略）；${detailRule}。`;
     };
