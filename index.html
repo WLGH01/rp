@@ -286,7 +286,7 @@
                     </div>
                     <template v-for="({ msg, index }, displayIndex) in displayedChatMessages" :key="msg.id || index">
                     <div ref="messageElements"
-                        v-memo="[msg.id || index, msg.content, msg.reasoning, msg.isEditing_Message, msg.editMessageContent, msg.showRaw, msg.skipReveal, msg.shouldAnimate, msg.responseError, msg.uiTemplateBlocks, msg.toolCalls ? msg.toolCalls.map(tc => `${tc?.id || ''}:${tc?.status || ''}:${tc?.query || ''}:${(tc?.resultText || '').length}:${tc?.error || ''}`).join('|') : '', index === chatHistory.length - 1 ? isGenerating : false, index === chatHistory.length - 1 ? isRemoteGenerating : false, index === chatHistory.length - 1 ? isThinking : false, index === chatHistory.length - 1 ? activeToolQueueRunning : false, index === chatHistory.length - 1 ? activeToolHandoffPending : false, index === chatHistory.length - 1 ? currentWaitTime : 0, index === lastSelfMessageIndex && isConversationBusy, activeToolContinuationMessageId === msg.id, uiTemplateUpdateStatus.targetMessageId === msg.id ? uiTemplateUpdateStatus.state : '', settings.immersiveMode, settings.fontSize, settings.ttsEnabled, isMessageNarrating(index), isMessageNarrating(index) ? ttsState.playing : false, isStyleFilterDetailsOpen(msg, index), isThinkingSummaryOpen(msg), messageRenderVersion]"
+                        v-memo="[msg.id || index, msg.content, msg.swipe_id, index === 0 ? getGreetingSwipes(msg, index).length : 0, index === 0 ? firstUserMessageIndex : 0, msg.reasoning, msg.isEditing_Message, msg.editMessageContent, msg.showRaw, msg.skipReveal, msg.shouldAnimate, msg.responseError, msg.uiTemplateBlocks, msg.toolCalls ? msg.toolCalls.map(tc => `${tc?.id || ''}:${tc?.status || ''}:${tc?.query || ''}:${(tc?.resultText || '').length}:${tc?.error || ''}`).join('|') : '', index === chatHistory.length - 1 ? isGenerating : false, index === chatHistory.length - 1 ? isRemoteGenerating : false, index === chatHistory.length - 1 ? isThinking : false, index === chatHistory.length - 1 ? activeToolQueueRunning : false, index === chatHistory.length - 1 ? activeToolHandoffPending : false, index === chatHistory.length - 1 ? currentWaitTime : 0, index === lastSelfMessageIndex && isConversationBusy, activeToolContinuationMessageId === msg.id, uiTemplateUpdateStatus.targetMessageId === msg.id ? uiTemplateUpdateStatus.state : '', settings.immersiveMode, settings.fontSize, settings.ttsEnabled, isMessageNarrating(index), isMessageNarrating(index) ? ttsState.playing : false, isStyleFilterDetailsOpen(msg, index), isThinkingSummaryOpen(msg), messageRenderVersion]"
                         :data-role="msg.role"
                         :data-chat-index="index"
                         :mesid="index"
@@ -586,6 +586,29 @@
                                     <!-- Message Actions -->
                                     <div v-if="!msg.isEditing_Message && !isMessageThinkingOrRunning(msg, { includeAux: false }) && !(index === chatHistory.length - 1 && !msg.isSelf && (isGenerating || isRemoteGenerating)) && !(msg.isSelf && isConversationBusy && index >= lastSelfMessageIndex)"
                                         :class="['message-action-bar absolute bottom-0 -mb-9 md:-mb-10 flex items-center transition-opacity duration-200', msg.isSelf ? 'right-0' : 'left-0', isStyleFilterDetailsOpen(msg, index) ? 'opacity-100' : 'opacity-85 hover:opacity-100']">
+                                        <div v-if="canSwitchGreeting(msg, index)"
+                                            class="mr-1.5 inline-flex items-center gap-0.5 rounded-xl border border-gray-200/90 bg-white/90 px-1 py-0.5 text-xs text-gray-600 shadow-sm backdrop-blur-sm">
+                                            <button type="button" @click="stepGreeting(index, -1)"
+                                                class="message-action-button !w-6 !h-6" title="上一个开场白" aria-label="上一个开场白">
+                                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path>
+                                                </svg>
+                                            </button>
+                                            <select :value="getActiveGreetingIndex(msg, index)"
+                                                @change="switchGreeting(index, Number($event.target.value))"
+                                                class="bg-transparent px-1 py-0.5 text-[11px] font-semibold text-gray-700 focus:outline-none cursor-pointer"
+                                                title="选择开场白" aria-label="选择开场白">
+                                                <option v-for="(g, gIdx) in getGreetingSwipes(msg, index)" :key="'greeting-opt-' + gIdx" :value="gIdx">
+                                                    开场 {{ gIdx + 1 }}/{{ getGreetingSwipes(msg, index).length }}
+                                                </option>
+                                            </select>
+                                            <button type="button" @click="stepGreeting(index, 1)"
+                                                class="message-action-button !w-6 !h-6" title="下一个开场白" aria-label="下一个开场白">
+                                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
+                                                </svg>
+                                            </button>
+                                        </div>
                                         <button v-if="index === chatHistory.length - 1 && (msg.role === 'user' || (firstUserMessageIndex !== -1 && index > firstUserMessageIndex))"
                                             @click="regenerateMessage(index)"
                                             class="message-action-button"

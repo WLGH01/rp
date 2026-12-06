@@ -149,9 +149,9 @@
         };
 
         const cleanConfig = {
-            ADD_TAGS: ['details', 'summary', 'iframe', 'svg', 'path', 'g', 'circle', 'rect', 'defs', 'linearGradient', 'stop', 'style', 'div', 'span', 'script', 'button', 'input', 'a', 'ul', 'li', 'section', 'article', 'header', 'footer'],
+            ADD_TAGS: ['details', 'summary', 'iframe', 'svg', 'path', 'g', 'circle', 'rect', 'defs', 'linearGradient', 'stop', 'style', 'div', 'span', 'script', 'button', 'input', 'select', 'option', 'optgroup', 'label', 'textarea', 'form', 'fieldset', 'legend', 'center', 'figure', 'figcaption', 'a', 'ul', 'li', 'section', 'article', 'header', 'footer'],
             // data-tts-* 是语音框的点击数据，被 DOMPurify 剥掉的话点朗读就拿不到台词与音色。
-            ADD_ATTR: ['style', 'open', 'srcdoc', 'sandbox', 'frameborder', 'allow', 'allowfullscreen', 'allowtransparency', 'class', 'id', 'viewBox', 'fill', 'stroke', 'stroke-width', 'd', 'stroke-linecap', 'stroke-linejoin', 'x1', 'y1', 'x2', 'y2', 'offset', 'stop-color', 'stop-opacity', 'width', 'height', 'onclick', 'type', 'value', 'checked', 'href', 'target', 'rel', 'aria-label', 'aria-expanded', 'aria-hidden', 'data-slash', 'data-tts-name', 'data-tts-emotion', 'data-tts-text', 'data-rphub-html-frame', 'data-rphub-inline-style', 'data-rphub-inline-script', 'data-ry-opt-hydrated', 'data-ry-opt-picked', 'role', 'tabindex', 'title'],
+            ADD_ATTR: ['style', 'open', 'srcdoc', 'sandbox', 'frameborder', 'allow', 'allowfullscreen', 'allowtransparency', 'class', 'id', 'viewBox', 'fill', 'stroke', 'stroke-width', 'd', 'stroke-linecap', 'stroke-linejoin', 'x1', 'y1', 'x2', 'y2', 'offset', 'stop-color', 'stop-opacity', 'width', 'height', 'onclick', 'onchange', 'oninput', 'onsubmit', 'type', 'value', 'checked', 'selected', 'disabled', 'multiple', 'name', 'for', 'placeholder', 'rows', 'cols', 'href', 'target', 'rel', 'aria-label', 'aria-expanded', 'aria-hidden', 'data-slash', 'data-tts-name', 'data-tts-emotion', 'data-tts-text', 'data-rphub-html-frame', 'data-rphub-inline-style', 'data-rphub-inline-script', 'data-ry-opt-hydrated', 'data-ry-opt-picked', 'role', 'tabindex', 'title'],
             FORBID_ATTR: ['onmouseover', 'onload'],
             FORCE_BODY: true
         };
@@ -193,6 +193,15 @@
         const replaceScriptedPanels = (documentNode) => {
             let modified = false;
             const visited = new Set();
+            const isScriptOnlyContainer = (node) => {
+                if (!node || node.nodeType !== 1) return false;
+                if (node.tagName === 'SCRIPT') return true;
+                if (node.tagName !== 'P') return false;
+                const clone = node.cloneNode(true);
+                clone.querySelectorAll('script, style, br').forEach(el => el.remove());
+                return !clone.textContent.trim() && !clone.querySelector('img, button, input, select, textarea, a');
+            };
+            const PANEL_CONTAINER_TAGS = new Set(['DIV', 'SECTION', 'ARTICLE', 'ASIDE', 'HEADER', 'FOOTER', 'MAIN', 'FORM', 'TABLE', 'DETAILS', 'CENTER', 'FIGURE']);
             documentNode.querySelectorAll('script').forEach(script => {
                 if (!script.parentNode) return;
                 // 找到挂在 body 下的最外层容器（如 div/details/section/article），整块升级为可执行 iframe。
@@ -202,20 +211,41 @@
                 }
                 if (!target || target === documentNode.body || visited.has(target) || !target.parentNode) return;
                 visited.add(target);
-                // 如果紧邻其前面有同属该面板的独立 <style>，一并打包进 iframe 避免丢失样式。
-                let htmlPayload = target.outerHTML;
-                const prev = target.previousElementSibling;
-                if (prev && prev.tagName === 'STYLE' && !visited.has(prev)) {
-                    visited.add(prev);
-                    htmlPayload = prev.outerHTML + htmlPayload;
-                    prev.remove();
+                const bundled = [target];
+                // 如果 <script> 独立写在面板容器之外（常见写法：<style>...</style><div class="card">...</div><script>...</script>），
+                // 向前收集紧邻的样式与 UI 容器一并打包，避免脚本脱离界面运行在空 iframe 中。
+                let cursor = target.previousElementSibling;
+                if (isScriptOnlyContainer(target)) {
+                    let attachedVisualPanel = false;
+                    while (cursor && !visited.has(cursor)) {
+                        if (cursor.tagName === 'STYLE') {
+                            visited.add(cursor);
+                            bundled.unshift(cursor);
+                            cursor = cursor.previousElementSibling;
+                            continue;
+                        }
+                        if (!attachedVisualPanel && PANEL_CONTAINER_TAGS.has(cursor.tagName)) {
+                            visited.add(cursor);
+                            bundled.unshift(cursor);
+                            attachedVisualPanel = true;
+                            cursor = cursor.previousElementSibling;
+                            continue;
+                        }
+                        break;
+                    }
+                } else if (cursor && cursor.tagName === 'STYLE' && !visited.has(cursor)) {
+                    visited.add(cursor);
+                    bundled.unshift(cursor);
                 }
+                const htmlPayload = bundled.map(el => el.outerHTML).join('');
+                const anchor = bundled[0];
                 const container = documentNode.createElement('div');
                 container.className = 'html-card-container';
                 container.style.margin = '0';
                 container.style.paddingBottom = '0';
                 container.appendChild(createIframe(htmlPayload));
-                target.parentNode.replaceChild(container, target);
+                anchor.parentNode.replaceChild(container, anchor);
+                for (let k = 1; k < bundled.length; k += 1) bundled[k].remove();
                 modified = true;
             });
             return modified;
@@ -353,6 +383,19 @@
                 return storeRendered(buildFrameContainerHtml(extractedFrames[0]));
             }
 
+            // 兼容开场白/美化卡常用的独立 HTML+CSS+JS 片段（未包 <html> 外壳，如 <style>...</style><div>...</div><script>...</script>）：
+            // 直接整体进可执行 iframe，防止 marked 把带空行/缩进的 HTML 拆成 <pre><code> 或将 <script> 与界面拆散。
+            const standaloneHtmlFragmentCheck = withoutFullHtml
+                .replace(/^(?:\s|<!--[\s\S]*?-->)+/, '')
+                .replace(/(?:\s|<!--[\s\S]*?-->)+$/, '');
+            const isStandaloneHtmlFragment = !extractedFrames.length
+                && !withoutFullHtml.includes('```')
+                && /^<(style|script|div|section|article|aside|header|footer|main|nav|form|table|details|center|figure)\b/i.test(standaloneHtmlFragmentCheck)
+                && /<\/(style|script|div|section|article|aside|header|footer|main|nav|form|table|details|center|figure)>\s*$/i.test(standaloneHtmlFragmentCheck);
+            if (isStandaloneHtmlFragment && /<script\b/i.test(standaloneHtmlFragmentCheck)) {
+                return storeRendered(buildFrameContainerHtml(withoutFullHtml));
+            }
+
             // 2. 保护代码围栏外的内联 <style> 与 <script>，防止 marked.parse 破坏 CSS/JS（如空行变 <p>、* 变 <em>）。
             const inlineStyles = [];
             const inlineScripts = [];
@@ -373,11 +416,14 @@
 
             const protectedText = protectInlineAssets(withoutFullHtml);
             const trimmedProtected = protectedText.trim();
+            const bareProtectedCheck = trimmedProtected
+                .replace(/^(?:\s|<!--[\s\S]*?-->|<span data-rphub-inline-(?:style|script)="\d+"><\/span>)+/gi, '')
+                .replace(/(?:\s|<!--[\s\S]*?-->|<span data-rphub-inline-(?:style|script)="\d+"><\/span>)+$/gi, '');
             // 仅当整段消息本身是纯块级 HTML 片段（不含明显 Markdown 正文且不含提取出的 iframe 占位符）时跳过 marked。
             const isPureHtmlBlock = !extractedFrames.length
                 && !trimmedProtected.includes('```')
-                && /^\s*<(div|table|section|article|aside|header|footer|details)\b/i.test(trimmedProtected)
-                && /<\/(div|table|section|article|aside|header|footer|details)>\s*$/i.test(trimmedProtected);
+                && /^\s*<(div|table|section|article|aside|header|footer|details|form|main|center|figure)\b/i.test(bareProtectedCheck)
+                && /<\/(div|table|section|article|aside|header|footer|details|form|main|center|figure)>\s*$/i.test(bareProtectedCheck);
 
             let html = isPureHtmlBlock
                 ? DOMPurify.sanitize(protectedText, cleanConfig)

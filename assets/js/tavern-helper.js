@@ -1296,6 +1296,7 @@
                 personality: char.personality || '',
                 scenario: char.scenario || '',
                 first_mes: char.first_mes || '',
+                alternate_greetings: Array.isArray(char.alternate_greetings) ? char.alternate_greetings.slice() : [],
                 mes_example: char.mes_example || '',
                 creator_notes: char.creator_notes || '',
                 data: {
@@ -1304,6 +1305,7 @@
                     personality: char.personality || '',
                     scenario: char.scenario || '',
                     first_mes: char.first_mes || '',
+                    alternate_greetings: Array.isArray(char.alternate_greetings) ? char.alternate_greetings.slice() : [],
                     mes_example: char.mes_example || '',
                     creator_notes: char.creator_notes || '',
                     extensions: {

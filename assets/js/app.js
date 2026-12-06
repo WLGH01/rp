@@ -4525,13 +4525,21 @@ let removedProviderConfigCleared = false;
             });
         };
 
-        // 正文点击的统一入口：语音框优先，其余交给生图卡片处理。
+        // 正文点击的统一入口：语音框与 [data-slash] 卡片按钮优先，其余交给生图卡片处理。
         const handleMessageContentClick = (event, messageIndex) => {
             const line = event.target?.closest?.('.tts-voice-btn');
             if (line) {
                 event.preventDefault();
                 event.stopPropagation();
                 narrateVoiceLine(line);
+                return;
+            }
+            const slashTarget = event.target?.closest?.('[data-slash]');
+            if (slashTarget) {
+                event.preventDefault();
+                event.stopPropagation();
+                const command = slashTarget.getAttribute('data-slash');
+                if (command) window.triggerSlash(command);
                 return;
             }
             handleGeneratedImageReroll(event, messageIndex);
@@ -9279,12 +9287,9 @@ let removedProviderConfigCleared = false;
                     }
                 }
                 chatHistory.value = [];
-                if (currentCharacter.value && currentCharacter.value.first_mes) {
-                    chatHistory.value.push({
-                        role: 'assistant',
-                        name: currentCharacter.value.name,
-                        content: currentCharacter.value.first_mes
-                    });
+                const initialMessages = createInitialChatHistory(currentCharacter.value);
+                if (initialMessages.length) {
+                    chatHistory.value.push(...initialMessages);
                 }
                 classicMemories.value = [];
                 resetUiTemplateRuntimeState();
@@ -10177,17 +10182,29 @@ let removedProviderConfigCleared = false;
             // 确保开场白存在 (Double check for First Message)
             // 如果聊天记录为空，或者第一条不是开场白，且角色有开场白，则手动添加
             // 注意：通常 chatHistory 会包含开场白，这里是为了响应用户反馈的强制保险
-            const hasFirstMesInHistory = chatHistory.value.length > 0 &&
-                chatHistory.value[0].role === 'assistant' &&
-                chatHistory.value[0].content === currentCharacter.value.first_mes;
+            const characterGreetings = getCharacterGreetings(currentCharacter.value);
+            const firstMsgContent = chatHistory.value[0]?.role === 'assistant' ? String(chatHistory.value[0].content || '') : '';
+            const firstMsgParsedMain = firstMsgContent ? parseCot(firstMsgContent).main.trim() : '';
+            const hasFirstMesInHistory = chatHistory.value.length > 0
+                && chatHistory.value[0].role === 'assistant'
+                && (
+                    characterGreetings.includes(firstMsgContent)
+                    || characterGreetings.some(g => g.trim() === firstMsgParsedMain)
+                    || (Array.isArray(chatHistory.value[0].swipes) && chatHistory.value[0].swipes.length > 0)
+                );
 
             const useThinkingTag = usesThinkingCotTag(requestModel);
             const retainedThinkingTag = useThinkingTag ? 'thinking' : 'cot';
-            const openingText = String(currentCharacter.value.first_mes || '').trim();
-            const openingSourceMessage = openingText
-                ? chatHistory.value.find(source => source?.role === 'assistant'
-                    && parseCot(source.content || '').main.trim() === openingText)
-                : null;
+            const primaryGreeting = characterGreetings[0] || '';
+            const openingText = hasFirstMesInHistory
+                ? firstMsgParsedMain
+                : primaryGreeting.trim();
+            const openingSourceMessage = hasFirstMesInHistory
+                ? chatHistory.value[0]
+                : (openingText
+                    ? chatHistory.value.find(source => source?.role === 'assistant'
+                        && parseCot(source.content || '').main.trim() === openingText)
+                    : null);
             const openingThinking = cotPresets.length > 0
                 ? wrapAnalysis(retainedThinkingTag, BUILTIN_PROMPTS.buildOpeningAnalysisContent({
                     memoryEnabled: memorySettings.enabled,
@@ -10197,11 +10214,11 @@ let removedProviderConfigCleared = false;
                 : '';
 
             // 如果当前历史记录的第一条是“总结”消息，则认为开场白已被总结包含，不再强制补录开场白
-            if (!hasFirstMesInHistory && currentCharacter.value.first_mes) {
+            if (!hasFirstMesInHistory && primaryGreeting) {
                 messages.push({
                     role: 'assistant',
                     name: currentCharacter.value.name,
-                    content: `${openingThinking}${currentCharacter.value.first_mes}`
+                    content: `${openingThinking}${primaryGreeting}`
                 });
             }
 
@@ -12658,6 +12675,7 @@ let removedProviderConfigCleared = false;
                 name: 'New Character',
                 description: '',
                 first_mes: 'Hello!',
+                alternate_greetings: [],
                 avatar: defaultAvatar,
                 personality: '',
                 mes_example: '',
@@ -12687,6 +12705,7 @@ let removedProviderConfigCleared = false;
                 .filter(script => script.scope !== 'global');
             const normalizedCharacterData = {
                 ...editingCharacter.data,
+                alternate_greetings: cardUtils.normalizeAlternateGreetings(editingCharacter.data.alternate_greetings),
                 regexScripts: characterRegexScripts,
                 uiTemplates: (editingCharacter.data.uiTemplates || []).map(template => normalizeUiTemplate({ ...template, scope: 'character' }))
             };
@@ -13422,15 +13441,89 @@ let removedProviderConfigCleared = false;
                 return msg;
             });
 
+        const getCharacterGreetings = (char) => {
+            if (!char || typeof char !== 'object') return [];
+            const greetings = [];
+            const primary = typeof char.first_mes === 'string' ? char.first_mes : '';
+            if (primary.trim()) greetings.push(primary);
+            cardUtils.normalizeAlternateGreetings(char.alternate_greetings).forEach(text => {
+                greetings.push(text);
+            });
+            return greetings;
+        };
+
+        const getGreetingSwipes = (msg, index) => {
+            if (index !== 0 || !msg || msg.role !== 'assistant') return [];
+            const charGreetings = getCharacterGreetings(currentCharacter.value);
+            const msgSwipes = Array.isArray(msg.swipes)
+                ? msg.swipes.filter(item => typeof item === 'string' && item.trim().length > 0)
+                : [];
+            if (msgSwipes.length > 1) return msgSwipes;
+            if (charGreetings.length > 1) {
+                const currentText = String(msg.content || '');
+                if (currentText.trim() && !charGreetings.includes(currentText)) {
+                    return [currentText, ...charGreetings];
+                }
+                return charGreetings;
+            }
+            return msgSwipes;
+        };
+
+        const getActiveGreetingIndex = (msg, index) => {
+            const swipes = getGreetingSwipes(msg, index);
+            if (!swipes.length) return 0;
+            const sid = Number(msg?.swipe_id);
+            if (Number.isInteger(sid) && sid >= 0 && sid < swipes.length && swipes[sid] === msg?.content) {
+                return sid;
+            }
+            const matched = swipes.indexOf(msg?.content);
+            if (matched >= 0) return matched;
+            return Number.isInteger(sid) && sid >= 0 && sid < swipes.length ? sid : 0;
+        };
+
+        const canSwitchGreeting = (msg, index) => (
+            index === 0
+            && msg?.role === 'assistant'
+            && !msg.isEditing_Message
+            && firstUserMessageIndex.value === -1
+            && getGreetingSwipes(msg, index).length > 1
+        );
+
+        const switchGreeting = (index, targetIndex) => {
+            if (index !== 0 || isConversationBusy.value) return;
+            const msg = chatHistory.value[0];
+            if (!msg || msg.role !== 'assistant') return;
+            const swipes = getGreetingSwipes(msg, 0);
+            if (swipes.length <= 1) return;
+            const nextIdx = ((Number(targetIndex) || 0) % swipes.length + swipes.length) % swipes.length;
+            const nextContent = swipes[nextIdx];
+            msg.swipes = swipes.slice();
+            msg.swipe_id = nextIdx;
+            msg.content = nextContent;
+            markLiveImageTagsByText(nextContent);
+            debouncedSave();
+            tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.MESSAGE_SWIPED, 0);
+            tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.CHARACTER_FIRST_MESSAGE_SELECTED, nextIdx);
+        };
+
+        const stepGreeting = (index, delta = 1) => {
+            const msg = chatHistory.value[index];
+            if (!msg) return;
+            const current = getActiveGreetingIndex(msg, index);
+            switchGreeting(index, current + delta);
+        };
+
         // 没有存档的自建开场白：它是「这张卡第一次登场」，里面的图 tag 按新图处理（允许自动出图）。
         // 从存储里读出来的历史消息则一律不认，见 liveImageTagKeys。
         const createInitialChatHistory = (char) => {
-            if (!char?.first_mes) return [];
-            markLiveImageTagsByText(char.first_mes);
+            const greetings = getCharacterGreetings(char);
+            if (!greetings.length) return [];
+            markLiveImageTagsByText(greetings[0]);
             return [{
                 role: 'assistant',
                 name: char.name,
-                content: char.first_mes
+                content: greetings[0],
+                ...(greetings.length > 1 ? { swipes: greetings.slice(), swipe_id: 0 } : {})
             }];
         };
 
@@ -14113,6 +14206,7 @@ let removedProviderConfigCleared = false;
                 name: imported.name,
                 description: imported.description,
                 first_mes: imported.first_mes,
+                alternate_greetings: imported.alternate_greetings || [],
                 avatar: avatarUrl || defaultAvatar,
                 personality: imported.personality,
                 creator_notes: imported.creator_notes,
@@ -16402,6 +16496,7 @@ let removedProviderConfigCleared = false;
             fetchModels, selectModel, selectQuickModels, sendMessage, autoResizeInput, handleChatInputFocus, handleChatInputBlur, stopGeneration, clearChat, toggleChatFullscreen,
             handleConfirm, handleCancel, // Export handlers
             copyMessage, playMessageActionFeedback, canDeleteMessage, deleteMessage, regenerateMessage,
+            canSwitchGreeting, getGreetingSwipes, getActiveGreetingIndex, switchGreeting, stepGreeting,
             editMessage, saveEditMessage, cancelEditMessage,
             createNewCharacter, editCharacter, saveCharacter, deleteCharacter, selectCharacter, toggleCharacterFavorite, isCharacterFavorite,
             currentUiTemplates, activeUiTemplates, uiTemplateUpdateStatus, createUiTemplate, editUiTemplate, saveUiTemplate, deleteUiTemplate, importUiTemplates, updateUiTemplatesFromChat, renderEditingUiTemplatePreview, handleUiTemplateClick,

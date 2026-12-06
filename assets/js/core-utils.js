@@ -1076,6 +1076,13 @@ window.RPHubUtils = {
         return parts.map(key => key.trim()).filter(Boolean);
     };
 
+    const normalizeAlternateGreetings = (list) => {
+        if (!Array.isArray(list)) return [];
+        return list
+            .map(item => (item === undefined || item === null ? '' : String(item)))
+            .filter(text => text.trim().length > 0);
+    };
+
     const parseImportedCharacterCard = (rawData = {}) => {
         const source = rawData && typeof rawData === 'object' ? rawData : {};
         const character = source.data && typeof source.data === 'object' ? source.data : source;
@@ -1107,11 +1114,18 @@ window.RPHubUtils = {
             worldInfoEntries = Object.values(characterBook.entries);
         } else if (Array.isArray(characterBook)) worldInfoEntries = characterBook;
 
+        const alternateGreetings = normalizeAlternateGreetings(
+            character.alternate_greetings
+            || source.alternate_greetings
+            || []
+        );
+
         return {
             name: character.name || character.char_name || 'Unknown',
             description: character.description || character.char_persona || '',
             personality: character.personality || '',
             first_mes: character.first_mes || '',
+            alternate_greetings: alternateGreetings,
             creator_notes: character.creator_notes || character.creatorcomment || character.creator_comment || '',
             regexScripts: Array.isArray(regexScripts) ? regexScripts : [],
             uiTemplates: Array.isArray(uiTemplates) ? uiTemplates : [],
@@ -1206,11 +1220,14 @@ window.RPHubUtils = {
         );
         const exportedTavernHelper = hasCharTavernHelper ? cloneJsonValue(rawTh, null) : null;
 
+        const alternateGreetings = normalizeAlternateGreetings(character.alternate_greetings);
+
         const data = {
             name: character.name,
             description: character.description,
             personality: character.personality,
             first_mes: character.first_mes,
+            ...(alternateGreetings.length > 0 ? { alternate_greetings: alternateGreetings } : {}),
             creator_notes: character.creator_notes || 'Exported from RolePlay Hub',
             ...(includeUiTemplates ? { uiTemplates } : {}),
             extensions: {
@@ -1376,6 +1393,7 @@ window.RPHubUtils = {
         imageStylePresetLimit: IMAGE_STYLE_PRESET_LIMIT,
         imageUrlToPngBytes,
         injectPngTextChunk,
+        normalizeAlternateGreetings,
         normalizeImportedRegexScript,
         normalizeRegexScript,
         normalizeRegexModifiers,

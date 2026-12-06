@@ -1575,6 +1575,22 @@
         methods: {
             updateField(field, value) {
                 this.$emit('update-field', { field, value });
+            },
+            getAlternateGreetings() {
+                return Array.isArray(this.character?.alternate_greetings) ? this.character.alternate_greetings : [];
+            },
+            addAlternateGreeting() {
+                const next = [...this.getAlternateGreetings(), ''];
+                this.updateField('alternate_greetings', next);
+            },
+            updateAlternateGreeting(index, value) {
+                const next = [...this.getAlternateGreetings()];
+                next[index] = value;
+                this.updateField('alternate_greetings', next);
+            },
+            removeAlternateGreeting(index) {
+                const next = this.getAlternateGreetings().filter((_, idx) => idx !== index);
+                this.updateField('alternate_greetings', next);
             }
         },
         template: `
@@ -1634,10 +1650,36 @@
                             <textarea :value="character.personality" @input="updateField('personality', $event.target.value)"
                                 class="w-full bg-gray-50/60 border border-gray-300 rounded-xl px-4 py-3 text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none flex-1 resize-none shadow-inner transition-all leading-relaxed" placeholder="详细的角色性格、外貌、喜好等设定..."></textarea>
                         </div>
-                        <div v-if="tab === 'first_mes'" class="animate-fade-in h-full flex flex-col">
-                            <div class="flex justify-between items-center mb-2"><label class="block text-sm font-bold text-gray-600">开场白</label><span class="text-[10px] text-gray-400 font-mono bg-gray-100 px-1.5 py-0.5 rounded">{{ (character.first_mes || '').length }} 字</span></div>
-                            <textarea :value="character.first_mes" @input="updateField('first_mes', $event.target.value)"
-                                class="w-full bg-gray-50/60 border border-gray-300 rounded-xl px-4 py-3 text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none flex-1 resize-none shadow-inner transition-all leading-relaxed" placeholder="角色在对话开始时说的第一句话..."></textarea>
+                        <div v-if="tab === 'first_mes'" class="animate-fade-in h-full flex flex-col gap-4">
+                            <div class="flex-1 min-h-[180px] flex flex-col">
+                                <div class="flex justify-between items-center mb-2"><label class="block text-sm font-bold text-gray-600">主开场白</label><span class="text-[10px] text-gray-400 font-mono bg-gray-100 px-1.5 py-0.5 rounded">{{ (character.first_mes || '').length }} 字</span></div>
+                                <textarea :value="character.first_mes" @input="updateField('first_mes', $event.target.value)"
+                                    class="w-full bg-gray-50/60 border border-gray-300 rounded-xl px-4 py-3 text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none flex-1 resize-none shadow-inner transition-all leading-relaxed" placeholder="角色在对话开始时说的第一句话..."></textarea>
+                            </div>
+                            <div class="flex flex-col gap-2">
+                                <div class="flex justify-between items-center">
+                                    <label class="block text-sm font-bold text-gray-600">备选开场白 <span class="text-[11px] font-normal text-gray-400">({{ getAlternateGreetings().length }} 条)</span></label>
+                                    <button type="button" @click="addAlternateGreeting"
+                                        class="px-2.5 py-1 text-xs font-semibold text-primary-600 bg-primary-50 hover:bg-primary-100 border border-primary-200 rounded-lg transition-colors">
+                                        + 添加开场白
+                                    </button>
+                                </div>
+                                <div v-if="getAlternateGreetings().length" class="space-y-2.5 max-h-48 overflow-y-auto pr-1 custom-scrollbar">
+                                    <div v-for="(alt, altIdx) in getAlternateGreetings()" :key="'alt-greeting-' + altIdx"
+                                        class="rounded-xl border border-gray-200 bg-white/80 p-2.5 shadow-sm">
+                                        <div class="flex items-center justify-between mb-1.5">
+                                            <span class="text-xs font-semibold text-gray-500">备选 #{{ altIdx + 1 }}</span>
+                                            <button type="button" @click="removeAlternateGreeting(altIdx)"
+                                                class="text-[11px] text-red-500 hover:text-red-600 font-medium px-1.5 py-0.5 rounded hover:bg-red-50 transition-colors">
+                                                删除
+                                            </button>
+                                        </div>
+                                        <textarea :value="alt" @input="updateAlternateGreeting(altIdx, $event.target.value)" rows="3"
+                                            class="w-full bg-gray-50/60 border border-gray-200 rounded-lg px-3 py-2 text-xs text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none resize-y leading-relaxed"
+                                            placeholder="输入备选开场白内容..."></textarea>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
                     </div>
 

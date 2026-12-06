@@ -1285,13 +1285,34 @@
     const buildExecutableHtmlDocument = (rawHtml) => {
         const metaViewport = '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">';
         const resetStyle = '<style>html,body{margin:0!important;padding:0!important;width:100%!important;height:auto!important;min-height:auto!important;word-wrap:break-word!important;box-sizing:border-box!important;overflow:hidden!important;}::-webkit-scrollbar{display:none;}*,*::before,*::after{box-sizing:inherit!important;}img,video,canvas,svg{max-width:100%!important;height:auto!important;}table{display:block!important;overflow-x:auto!important;max-width:100%!important;}pre{white-space:pre-wrap!important;word-wrap:break-word!important;max-width:100%!important;}.container,.reality-panel,.app-container{max-width:100%!important;width:100%!important;margin:0!important;border-radius:0!important;box-shadow:none!important;border:none!important;height:auto!important;min-height:0!important;}body>div:first-child{margin:0!important;max-width:100%!important;height:auto!important;min-height:0!important;}#app{height:auto!important;min-height:auto!important;}.bottom-safe{display:none!important;height:0!important;min-height:0!important;margin:0!important;padding:0!important;}</style>';
-        // 执行型 HTML 的运行垫片改为本地文件，离线时 iframe 内也能拿到 jQuery。
-        const jqueryScript = '<script src="assets/vendor/jquery/jquery.min.js" defer><\/script>';
+        // 执行型 HTML 的运行垫片改为本地文件，离线时 iframe 内也能拿到 jQuery（不使用 defer，确保内联 <script> 立即可用 $ / jQuery）。
+        const jqueryScript = '<script src="assets/vendor/jquery/jquery.min.js"><\/script>';
         const scriptShim = `
             <script>
                 window.triggerSlash = function(text) {
                     if (window.parent && window.parent.triggerSlash) return window.parent.triggerSlash(text);
                 };
+                window.triggerSlashWithResult = function(text) {
+                    if (window.parent && window.parent.TavernHelper && typeof window.parent.TavernHelper.triggerSlashWithResult === 'function') {
+                        return window.parent.TavernHelper.triggerSlashWithResult(text);
+                    }
+                    var pipe = window.triggerSlash(text);
+                    return Promise.resolve({ pipe: pipe == null ? '' : String(pipe), isAborted: false });
+                };
+                if (typeof window.getMessageId !== 'function') {
+                    window.getMessageId = function() {
+                        try {
+                            var hostMes = window.frameElement && window.frameElement.closest && window.frameElement.closest('[data-chat-index], [mesid]');
+                            if (!hostMes) return -1;
+                            var raw = hostMes.getAttribute('data-chat-index');
+                            if (raw === null || raw === '') raw = hostMes.getAttribute('mesid');
+                            var parsed = Number(raw);
+                            return Number.isFinite(parsed) ? parsed : -1;
+                        } catch (_) {
+                            return -1;
+                        }
+                    };
+                }
 
                 // TavernHelper (JS-Slash-Runner) iframe 桥接：让角色卡/正则渲染出的 HTML iframe 直接使用酒馆助手 API
                 (function() {
@@ -1308,6 +1329,7 @@
                             'eventOn', 'eventOnce', 'eventMakeFirst', 'eventMakeLast', 'eventOnButton',
                             'eventEmit', 'eventEmitAndWait', 'eventRemoveListener', 'eventClearEvent',
                             'eventClearListener', 'getButtonEvent',
+                            'getIframeName', 'getScriptId', 'getScriptName',
                             'getPreset', 'setPreset', 'replacePreset', 'updatePresetWith',
                             'getPresetNames', 'getLoadedPresetName', 'loadPreset', 'isPresetNormalPrompt',
                             'getTavernRegexes', 'replaceTavernRegexes', 'updateTavernRegexesWith',
@@ -1365,18 +1387,28 @@
                             return;
                         }
                         var maxBottom = 0;
+                        var fixedMaxBottom = 0;
                         for (var i = 0; i < body.children.length; i++) {
                             var child = body.children[i];
                             if (child.tagName === 'SCRIPT' || child.tagName === 'STYLE' || child.tagName === 'LINK') continue;
                             var style = window.getComputedStyle(child);
-                            if (style.position === 'fixed') continue;
+                            if (style.display === 'none' || style.visibility === 'hidden') continue;
                             var rect = child.getBoundingClientRect();
+                            if (style.position === 'fixed') {
+                                var isFullViewportOverlay = style.top === '0px' && style.bottom === '0px' && rect.height >= (html.clientHeight - 2);
+                                if (!isFullViewportOverlay && rect.height > 0 && rect.bottom > 0) {
+                                    var fixedMax = Math.max(rect.bottom, child.scrollHeight || 0);
+                                    if (fixedMax > fixedMaxBottom) fixedMaxBottom = fixedMax;
+                                }
+                                continue;
+                            }
                             var itemMax = Math.max(rect.bottom, child.offsetTop + child.offsetHeight);
                             if (itemMax > maxBottom) maxBottom = itemMax;
                         }
+                        var effectiveBottom = Math.max(maxBottom, fixedMaxBottom);
                         var bodyStyle = window.getComputedStyle(body);
                         var marginBottom = parseFloat(bodyStyle.marginBottom) || 0;
-                        var newHeight = Math.max(maxBottom + marginBottom, body.scrollHeight) + 4;
+                        var newHeight = Math.max(effectiveBottom + marginBottom, body.scrollHeight) + 4;
                         if (Math.abs(newHeight - lastHeight) > 0) {
                             lastHeight = newHeight;
                             window.frameElement.style.height = newHeight + 'px';
@@ -1410,6 +1442,13 @@
                     document.querySelectorAll('img').forEach(function(img) {
                         img.addEventListener('load', updateHeight);
                     });
+                    document.addEventListener('load', function(event) {
+                        if (event && event.target && event.target.tagName === 'IMG') updateHeight();
+                    }, true);
+                    if (window.MutationObserver && document.body) {
+                        var mo = new MutationObserver(updateHeight);
+                        mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'hidden', 'open'] });
+                    }
                     // 卡片里的记忆引用 [M12]：借父页面同一套处理加角标，点击回到父页面打开判断依据。
                     var citations = window.parent && window.parent.RPHubMemoryCitations;
                     if (citations && citations.decorate(document)) {
