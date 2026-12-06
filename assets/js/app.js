@@ -10427,8 +10427,10 @@ let removedProviderConfigCleared = false;
             const postprocessedChatHistory = getPostprocessedChatMessages(rolloverActiveMessages.map(message => (
                 message === continuationTargetMessage ? null : message
             )), { includeSystem: false });
+            // ACP 模式下「自动生图」走静态精简系统规范（buildAcpCompactImageGenPrompt），避免与世界书重复；
+            // 「生图Tag词典」保留在世界书中由用户直接开关控制。
             const worldInfoForContext = isAcpRequest
-                ? worldInfo.value.filter(entry => entry?.comment !== '自动生图' && entry?.comment !== '生图Tag词典')
+                ? worldInfo.value.filter(entry => entry?.comment !== '自动生图')
                 : worldInfo.value;
             const {
                 entries: budgetedEntries,

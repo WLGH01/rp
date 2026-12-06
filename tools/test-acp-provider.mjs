@@ -1816,7 +1816,7 @@ await checkAsync('前端 app.js / index.html / Dockerfile 对 ACP 生图 MCP 与
     const appJs = await fs.readFile(path.join(ROOT, 'assets/js/app.js'), 'utf8');
     const indexHtml = await fs.readFile(path.join(ROOT, 'index.html'), 'utf8');
     const dockerfile = await fs.readFile(path.join(ROOT, 'docker/Dockerfile'), 'utf8');
-    assert.ok(appJs.includes("worldInfo.value.filter(entry => entry?.comment !== '自动生图' && entry?.comment !== '生图Tag词典')"));
+    assert.ok(appJs.includes("worldInfo.value.filter(entry => entry?.comment !== '自动生图')"));
     assert.ok(appJs.includes('buildAcpImageGenConfig'));
     assert.ok(appJs.includes('tagLookupEnabled: true'));
     assert.ok(appJs.includes('acpAutoTagTool'));
