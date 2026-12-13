@@ -1634,9 +1634,9 @@
                         </div>
                     </div>
 
-                    <!-- Search Controls -->
-                    <div class="flex flex-1 min-w-0 w-full md:w-auto md:max-w-md gap-2" v-if="!isBatchDeleteMode">
-                        <div class="relative flex-1 min-w-0 group">
+                    <!-- Search & Sort Controls -->
+                    <div class="flex flex-wrap sm:flex-nowrap items-center flex-1 min-w-0 w-full md:w-auto md:max-w-xl gap-2" v-if="!isBatchDeleteMode">
+                        <div class="relative flex-1 min-w-[180px] group">
                             <input v-model="characterSearchQuery" type="text" placeholder="检索角色卡名称或描述..."
                                 class="w-full bg-white/80 backdrop-blur-sm border border-gray-200 rounded-2xl pl-10 pr-12 py-2.5 text-sm focus:ring-4 focus:ring-primary-500/10 focus:border-primary-500 outline-none transition-all shadow-sm group-hover:border-gray-300">
                             <svg class="w-5 h-5 text-gray-400 absolute left-3 top-1/2 transform -translate-y-1/2 transition-colors group-focus-within:text-primary-500"
@@ -1651,6 +1651,33 @@
                                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
                                         :d="useCharacterDeck ? 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z' : 'M8 3h8v18H8zM5 5H3v14h2m14-14h2v14h-2'"></path>
+                                </svg>
+                            </button>
+                        </div>
+                        <div class="character-sort-switch inline-flex items-center bg-white/80 backdrop-blur-sm border border-gray-200 rounded-2xl p-1 shadow-sm shrink-0"
+                            role="group" aria-label="角色卡排序方式">
+                            <button type="button" @click="setCharacterSortMode('rating')"
+                                class="px-3 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-1"
+                                :class="characterSortMode === 'rating' ? 'bg-primary-600 text-white shadow-sm' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100/80'"
+                                title="按评分从高到低排序" :aria-pressed="characterSortMode === 'rating'">
+                                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                    <path d="M12 2.5l2.92 5.92 6.53.95-4.72 4.6 1.11 6.5L12 17.4l-5.84 3.07 1.11-6.5-4.72-4.6 6.53-.95L12 2.5z"/>
+                                </svg>
+                                <span>评分</span>
+                            </button>
+                            <button type="button" @click="toggleImportTimeSort"
+                                class="px-3 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-1"
+                                :class="characterSortMode !== 'rating' ? 'bg-primary-600 text-white shadow-sm' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100/80'"
+                                :title="characterSortMode === 'created_asc' ? '当前：最早导入在前（点击切换最新在前）' : '按导入时间排序（点击切换升序/降序）'"
+                                :aria-pressed="characterSortMode !== 'rating'">
+                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                                </svg>
+                                <span>{{ characterSortMode === 'created_asc' ? '最早导入' : '导入时间' }}</span>
+                                <svg v-if="characterSortMode !== 'rating'" class="w-3 h-3 transition-transform duration-200"
+                                    :class="{ 'rotate-180': characterSortMode === 'created_asc' }"
+                                    fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" d="M19 14l-7 7m0 0l-7-7m7 7V3"/>
                                 </svg>
                             </button>
                         </div>
@@ -1722,7 +1749,8 @@
                     :items="filteredCharacters" :active-id="currentCharacter?.uuid" :loading-index="switchingCharacterIndex"
                     :world-info-count="getCharacterWICount" :regex-count="getCharacterRegexCount"
                     @select="selectCharacter" @edit="editCharacter" @export-card="openCharacterExportModal"
-                    @toggle-favorite="toggleCharacterFavorite" @delete-card="deleteCharacter">
+                    @toggle-favorite="toggleCharacterFavorite" @delete-card="deleteCharacter"
+                    @set-rating="setCharacterRating">
                 </character-deck>
 
                 <div v-if="!useCharacterDeck" :class="isDesktopCharacterLayout
@@ -1736,13 +1764,15 @@
                         :batch-mode="isBatchDeleteMode"
                         :selected="selectedCharacterIndices.has(char.originalIndex)"
                         :favorite="isCharacterFavorite(char)"
+                        :rating="char.rating || 0"
                         :world-info-count="char.worldInfoCount"
                         :regex-count="char.regexCount"
                         @select="isBatchDeleteMode ? toggleCharacterSelection(char.originalIndex) : selectCharacter(char.originalIndex)"
                         @edit="editCharacter(char.originalIndex)"
                         @export-card="openCharacterExportModal(char.originalIndex)"
                         @toggle-favorite="toggleCharacterFavorite(char.originalIndex)"
-                        @delete-card="deleteCharacter(char.originalIndex)">
+                        @delete-card="deleteCharacter(char.originalIndex)"
+                        @set-rating="setCharacterRating(char.originalIndex, $event)">
                     </character-card>
                 </div>
 

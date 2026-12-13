@@ -305,6 +305,8 @@ export const createDataRepo = (db, config) => {
         if (src.isFavorite !== undefined) summary.isFavorite = src.isFavorite;
         if (src.favorite !== undefined) summary.favorite = src.favorite;
         if (src.favoriteAt !== undefined) summary.favoriteAt = src.favoriteAt;
+        const rating = Number(src.rating || 0);
+        if (Number.isFinite(rating) && rating > 0) summary.rating = Math.min(5, Math.round(rating * 10) / 10);
         if (Array.isArray(src.tags) && src.tags.length) summary.tags = src.tags;
         if (src.creator) summary.creator = src.creator;
         if (src.characterVersion) summary.characterVersion = src.characterVersion;
@@ -327,6 +329,14 @@ export const createDataRepo = (db, config) => {
         ];
         for (const key of patchKeys) {
             if (summaryCard[key] !== undefined) base[key] = summaryCard[key];
+        }
+        if (summaryCard.rating !== undefined) {
+            const nextRating = Number(summaryCard.rating || 0);
+            if (Number.isFinite(nextRating) && nextRating > 0) {
+                base.rating = Math.min(5, Math.round(nextRating * 10) / 10);
+            } else {
+                delete base.rating;
+            }
         }
         delete base._summary;
         delete base.descriptionPreview;
@@ -377,6 +387,14 @@ export const createDataRepo = (db, config) => {
                 delete candidate.worldInfoCount;
                 delete candidate.regexCount;
                 delete candidate.uiTemplateCount;
+                if (candidate.rating !== undefined) {
+                    const normalizedRating = Number(candidate.rating || 0);
+                    if (Number.isFinite(normalizedRating) && normalizedRating > 0) {
+                        candidate.rating = Math.min(5, Math.round(normalizedRating * 10) / 10);
+                    } else {
+                        delete candidate.rating;
+                    }
+                }
                 const { card, avatarFile } = extractAvatarForCard(uid, { ...candidate, uuid });
                 const name = String(card.name || '未命名角色').slice(0, 120);
                 const isFav = card.isFavorite || card.favorite ? 1 : 0;
@@ -419,6 +437,14 @@ export const createDataRepo = (db, config) => {
         delete candidate.worldInfoCount;
         delete candidate.regexCount;
         delete candidate.uiTemplateCount;
+        if (candidate.rating !== undefined) {
+            const normalizedRating = Number(candidate.rating || 0);
+            if (Number.isFinite(normalizedRating) && normalizedRating > 0) {
+                candidate.rating = Math.min(5, Math.round(normalizedRating * 10) / 10);
+            } else {
+                delete candidate.rating;
+            }
+        }
         const { card, avatarFile } = extractAvatarForCard(uid, { ...candidate, uuid });
         const name = String(card.name || '未命名角色').slice(0, 120);
         const isFav = card.isFavorite || card.favorite ? 1 : 0;

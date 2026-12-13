@@ -12,6 +12,11 @@ import {
     groupRegexScripts,
     countRegexGroups
 } from '../assets/js/modules/regex-groups.js';
+import {
+    normalizeCharacterSortMode,
+    normalizeCharacterRating,
+    compareCharacters
+} from '../assets/js/modules/character-sort.js';
 
 let passed = 0;
 let failed = 0;
@@ -94,6 +99,43 @@ test('按 TTS / 换图生图 / 角色卡 / 预设 / 其他准确分组并统计'
     assert.equal(onlyTts.length, 1);
     assert.equal(onlyTts[0].id, 'tts');
     assert.equal(onlyTts[0].items[0].index, 0);
+});
+
+console.log('\n[3] character-sort ES Module');
+test('normalizeCharacterRating 与 normalizeCharacterSortMode 正确钳位并处理异常值', () => {
+    assert.equal(normalizeCharacterRating(undefined), 0);
+    assert.equal(normalizeCharacterRating(-2), 0);
+    assert.equal(normalizeCharacterRating(3), 3);
+    assert.equal(normalizeCharacterRating(4.6), 4.6);
+    assert.equal(normalizeCharacterRating(9), 5);
+    assert.equal(normalizeCharacterSortMode('rating'), 'rating');
+    assert.equal(normalizeCharacterSortMode('created_desc'), 'created_desc');
+    assert.equal(normalizeCharacterSortMode('created_asc'), 'created_asc');
+    assert.equal(normalizeCharacterSortMode('unknown'), 'rating');
+});
+
+test('评分排序优先把高评分角色卡排在前面，同分按收藏与导入时间排序', () => {
+    const cards = [
+        { uuid: 'u1', name: '旧高收藏未评分', rating: 0, favoriteAt: 2000, createdAt: 100 },
+        { uuid: 'u2', name: '三星角色', rating: 3, favoriteAt: 0, createdAt: 200 },
+        { uuid: 'u3', name: '五星较旧', rating: 5, favoriteAt: 0, createdAt: 150 },
+        { uuid: 'u4', name: '五星较新', rating: 5, favoriteAt: 0, createdAt: 300 },
+        { uuid: 'u5', name: '未评分最新', rating: 0, favoriteAt: 0, createdAt: 500 }
+    ];
+    const sorted = [...cards].sort((a, b) => compareCharacters(a, b, 'rating'));
+    assert.deepEqual(sorted.map(c => c.uuid), ['u4', 'u3', 'u2', 'u1', 'u5']);
+});
+
+test('按导入时间排序支持最新在前（created_desc）与最早在前（created_asc）', () => {
+    const cards = [
+        { uuid: 'u1', rating: 5, favoriteAt: 9999, createdAt: 100 },
+        { uuid: 'u2', rating: 1, favoriteAt: 0, createdAt: 300 },
+        { uuid: 'u3', rating: 0, favoriteAt: 0, createdAt: 200 }
+    ];
+    const desc = [...cards].sort((a, b) => compareCharacters(a, b, 'created_desc'));
+    assert.deepEqual(desc.map(c => c.uuid), ['u2', 'u3', 'u1']);
+    const asc = [...cards].sort((a, b) => compareCharacters(a, b, 'created_asc'));
+    assert.deepEqual(asc.map(c => c.uuid), ['u1', 'u3', 'u2']);
 });
 
 console.log(`\n结果: ${failed ? '失败' : '通过'} — ${passed}/${passed + failed} 项断言`);

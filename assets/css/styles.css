@@ -2673,6 +2673,43 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
 .char-grid-item.is-card-pressing { transform: scale(0.95); transition-duration: 120ms; }
 .char-grid-item.is-card-releasing { transform: scale(1); transition: transform 0.45s var(--ease-spring); }
 .char-grid-item .character-card-actions > button { transition: transform var(--dur-3) var(--ease-spring), background-color var(--dur-2) ease, color var(--dur-2) ease; }
+.character-card-rating {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    width: fit-content;
+    padding: 3px 7px;
+    border-radius: 9999px;
+    background: rgba(12, 12, 22, 0.42);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+.character-card-rating.is-rated {
+    background: rgba(12, 12, 22, 0.56);
+    border-color: rgba(251, 191, 36, 0.35);
+}
+.character-card-rating__star {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1px;
+    border-radius: 9999px;
+    color: rgba(255, 255, 255, 0.45);
+    background: transparent;
+    transition: transform var(--dur-2) var(--ease-spring), color var(--dur-2) ease;
+}
+.character-card-rating__star:hover { transform: scale(1.16); color: #fcd34d; }
+.character-card-rating__star:active { transform: scale(0.92); }
+.character-card-rating__star.is-filled { color: #fbbf24; }
+.character-card-rating__score {
+    margin-left: 3px;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+    color: #fde68a;
+    letter-spacing: 0.02em;
+}
 
 /* The deck reuses the regular card and its management actions. */
 .character-management--deck { padding: 0; }
@@ -2794,6 +2831,10 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
 .character-card--deck .text-\[8px\] { font-size: 10px; }
 .character-card--deck button { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; background: rgba(12, 12, 24, 0.4); }
 .character-card--deck button:hover { background: rgba(12, 12, 24, 0.72); }
+.character-card--deck .character-card-rating__star { display: inline-flex; width: auto; height: auto; padding: 2px; background: transparent; }
+.character-card--deck .character-card-rating__star:hover { background: transparent; }
+.character-card--deck .character-card-rating__star svg { width: 15px; height: 15px; }
+.character-card--deck .character-card-rating__score { font-size: 11px; }
 .character-card--deck > .absolute.top-3.right-3 { transition: opacity var(--dur-3) ease; }
 .character-deck__item:not(.is-focused) .character-card--deck > .absolute.top-3.right-3 { opacity: 0; }
 .character-deck__peek { position: absolute; inset: 0; width: 100%; border-radius: 22px; cursor: pointer; }

@@ -393,6 +393,20 @@ const app = createApp({
         const modelSearchQuery = ref('');
         const activeModelTag = ref('all');
         const characterSearchQuery = ref('');
+        const CHARACTER_SORT_STORAGE_KEY = 'rphub_character_sort_mode';
+        const normalizeSortMode = (mode) => (
+            window.RPHubModules?.characterSort?.normalizeCharacterSortMode
+                ? window.RPHubModules.characterSort.normalizeCharacterSortMode(mode)
+                : (['rating', 'created_desc', 'created_asc'].includes(mode) ? mode : 'rating')
+        );
+        const readInitialCharacterSortMode = () => {
+            try {
+                return normalizeSortMode(localStorage.getItem(CHARACTER_SORT_STORAGE_KEY));
+            } catch {
+                return 'rating';
+            }
+        };
+        const characterSortMode = ref(readInitialCharacterSortMode());
         // 「全部地址的模型」由 providerModelCache 拼出来（见 API 地址与模型目录那一段），
         // 这里是 computed，不是 ref —— 模型列表不再只有「当前地址」那一份。
         const toasts = ref([]);
@@ -7833,6 +7847,7 @@ let removedProviderConfigCleared = false;
             char,
             char?.uuid,
             char?.favoriteAt,
+            char?.rating,
             char?.worldInfo,
             char?.regexScripts,
             char?.uiTemplates,
@@ -8303,6 +8318,47 @@ let removedProviderConfigCleared = false;
 
         const isCharacterFavorite = (char) => getCharacterFavoriteTime(char) > 0;
 
+        const getCharacterRating = (char) => {
+            if (window.RPHubModules?.characterSort?.normalizeCharacterRating) {
+                return window.RPHubModules.characterSort.normalizeCharacterRating(char?.rating);
+            }
+            const rating = Number(char?.rating || 0);
+            if (!Number.isFinite(rating) || rating <= 0) return 0;
+            return Math.min(5, Math.round(rating * 10) / 10);
+        };
+
+        const setCharacterSortMode = (mode) => {
+            characterSortMode.value = normalizeSortMode(mode);
+        };
+
+        const toggleImportTimeSort = () => {
+            characterSortMode.value = characterSortMode.value === 'created_desc' ? 'created_asc' : 'created_desc';
+        };
+
+        const compareCharacterCards = (aChar, bChar) => {
+            if (window.RPHubModules?.characterSort?.compareCharacters) {
+                return window.RPHubModules.characterSort.compareCharacters(aChar, bChar, characterSortMode.value);
+            }
+            const mode = normalizeSortMode(characterSortMode.value);
+            const ratingDiff = getCharacterRating(bChar) - getCharacterRating(aChar);
+            const favoriteDiff = getCharacterFavoriteTime(bChar) - getCharacterFavoriteTime(aChar);
+            const createdDiffDesc = (Number(bChar?.createdAt || 0) || 0) - (Number(aChar?.createdAt || 0) || 0);
+            if (mode === 'created_desc') {
+                if (createdDiffDesc !== 0) return createdDiffDesc;
+                if (ratingDiff !== 0) return ratingDiff;
+                if (favoriteDiff !== 0) return favoriteDiff;
+            } else if (mode === 'created_asc') {
+                if (createdDiffDesc !== 0) return -createdDiffDesc;
+                if (ratingDiff !== 0) return ratingDiff;
+                if (favoriteDiff !== 0) return favoriteDiff;
+            } else {
+                if (ratingDiff !== 0) return ratingDiff;
+                if (favoriteDiff !== 0) return favoriteDiff;
+                if (createdDiffDesc !== 0) return createdDiffDesc;
+            }
+            return String(bChar?.uuid || '').localeCompare(String(aChar?.uuid || ''));
+        };
+
         const filteredCharacters = computed(() => {
             let result = characters.value.map((char, originalIndex) => ({ char, originalIndex }));
 
@@ -8314,16 +8370,7 @@ let removedProviderConfigCleared = false;
                 );
             }
 
-            // Favorites stay on top, with the most recently favorited first.
-            result.sort((a, b) => {
-                const favoriteDiff = getCharacterFavoriteTime(b.char) - getCharacterFavoriteTime(a.char);
-                if (favoriteDiff !== 0) return favoriteDiff;
-                const timeA = a.char.createdAt || 0;
-                const timeB = b.char.createdAt || 0;
-                if (timeB !== timeA) return timeB - timeA;
-                // Fallback to UUID if timestamps are missing or identical
-                return (b.char.uuid || '').localeCompare(a.char.uuid || '');
-            });
+            result.sort((a, b) => compareCharacterCards(a.char, b.char));
 
             return result;
         });
@@ -8335,6 +8382,7 @@ let removedProviderConfigCleared = false;
                 name: char.name,
                 avatar: char.avatar,
                 favoriteAt: char.favoriteAt,
+                rating: getCharacterRating(char),
                 worldInfoCount: getCharacterWICount(char),
                 regexCount: getCharacterRegexCount(char)
             }));
@@ -8496,9 +8544,17 @@ let removedProviderConfigCleared = false;
             }
         };
 
-        // Reset limit when search query changes
+        // Reset limit when search query or sort mode changes
         watch(characterSearchQuery, () => {
             characterDisplayLimit.value = 8;
+        });
+        watch(characterSortMode, (mode) => {
+            characterDisplayLimit.value = 8;
+            try {
+                localStorage.setItem(CHARACTER_SORT_STORAGE_KEY, normalizeSortMode(mode));
+            } catch {
+                // ignore storage write failure
+            }
         });
 
         const conversationBodyLength = computed(() => getConversationBodyLength(chatHistory.value));
@@ -8781,6 +8837,7 @@ let removedProviderConfigCleared = false;
             if (char.isFavorite !== undefined) summary.isFavorite = char.isFavorite;
             if (char.favorite !== undefined) summary.favorite = char.favorite;
             if (char.favoriteAt !== undefined) summary.favoriteAt = char.favoriteAt;
+            if (getCharacterRating(char) > 0) summary.rating = getCharacterRating(char);
             if (Array.isArray(char.tags) && char.tags.length) summary.tags = char.tags;
             if (char.creator) summary.creator = char.creator;
             if (char.characterVersion) summary.characterVersion = char.characterVersion;
@@ -13253,12 +13310,18 @@ let removedProviderConfigCleared = false;
             const characterRegexScripts = (editingCharacter.data.regexScripts || [])
                 .map(script => normalizeRegexScript({ ...script, scope: 'character' }, 'character'))
                 .filter(script => script.scope !== 'global');
+            const normalizedRating = getCharacterRating(editingCharacter.data);
             const normalizedCharacterData = {
                 ...editingCharacter.data,
                 alternate_greetings: cardUtils.normalizeAlternateGreetings(editingCharacter.data.alternate_greetings),
                 regexScripts: characterRegexScripts,
                 uiTemplates: (editingCharacter.data.uiTemplates || []).map(template => normalizeUiTemplate({ ...template, scope: 'character' }))
             };
+            if (normalizedRating > 0) {
+                normalizedCharacterData.rating = normalizedRating;
+            } else {
+                delete normalizedCharacterData.rating;
+            }
             delete normalizedCharacterData.scenario;
             if (editingCharacter.id !== undefined) {
                 characters.value[editingCharacter.id] = normalizedCharacterData;
@@ -13526,6 +13589,31 @@ let removedProviderConfigCleared = false;
             saveCharactersNow().catch(error => {
                 console.error('Save character favorite failed:', error);
                 showToast('收藏状态保存失败', 'error');
+            });
+        };
+
+        const setCharacterRating = (index, nextRating) => {
+            const char = characters.value[index];
+            if (!char) return;
+            const currentRating = getCharacterRating(char);
+            const normalizedNext = Math.max(0, Math.min(5, Math.round(Number(nextRating) || 0)));
+            const finalRating = (normalizedNext === 0 || normalizedNext === currentRating) ? 0 : normalizedNext;
+            if (finalRating > 0) {
+                characters.value[index] = {
+                    ...char,
+                    rating: finalRating
+                };
+                showToast(`已评分 ${finalRating} 星`, 'success');
+            } else {
+                characters.value[index] = {
+                    ...char,
+                    rating: 0
+                };
+                showToast('已清除评分', 'info');
+            }
+            saveCharactersNow().catch(error => {
+                console.error('Save character rating failed:', error);
+                showToast('评分保存失败', 'error');
             });
         };
 
@@ -17239,7 +17327,7 @@ let removedProviderConfigCleared = false;
             showConfirmModal, confirmMessage, modelMode, isGeminiModel, isCurrentChatModelAcp, isTruncationEnabled, isPresetEnabled, chatModelSlots, selectChatModelSlot, reasoningEffortSlider, reasoningEffortLabel, showNoMemoryNeededModal, // Export for template
             hiddenChatMessageCount, loadEarlierChatMessages,
             firstUserMessageIndex, lastSelfMessageIndex,
-            isGenerating, isRemoteGenerating, remoteEstimatedTime, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, isRecognizingImages, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
+            isGenerating, isRemoteGenerating, remoteEstimatedTime, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, isRecognizingImages, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, characterSortMode, filteredModels, filteredCharacters,
             user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, refreshAcpQuota, setAcpTrailingDedupMode, sanitizeAcpNumberSettings, acpRolloverBusy, showAcpRolloverModal, acpRolloverModalMode, acpRolloverDraft, acpRolloverPendingPlan, currentAcpRolloverState, currentAcpRolloverStats, DEFAULT_ACP_ROLLOVER_PROMPT, runManualAcpRollover, openAcpRolloverSummaryEditor, confirmAcpRolloverModal, clearAcpRolloverSummary, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             // 生图方式与 SD 专用
             isSdProvider, imageProviderOptions, sdCapabilities, refreshSdCapabilities, sdModelOptions, sdVaeOptions, sdSamplerOptions, sdSchedulerOptions,
@@ -17325,7 +17413,7 @@ let removedProviderConfigCleared = false;
             copyMessage, playMessageActionFeedback, canDeleteMessage, deleteMessage, regenerateMessage,
             canSwitchGreeting, getGreetingSwipes, getActiveGreetingIndex, switchGreeting, stepGreeting,
             editMessage, saveEditMessage, cancelEditMessage,
-            createNewCharacter, editCharacter, saveCharacter, deleteCharacter, selectCharacter, toggleCharacterFavorite, isCharacterFavorite,
+            createNewCharacter, editCharacter, saveCharacter, deleteCharacter, selectCharacter, toggleCharacterFavorite, isCharacterFavorite, setCharacterRating, getCharacterRating, setCharacterSortMode, toggleImportTimeSort,
             currentUiTemplates, activeUiTemplates, uiTemplateUpdateStatus, createUiTemplate, editUiTemplate, saveUiTemplate, deleteUiTemplate, importUiTemplates, updateUiTemplatesFromChat, renderEditingUiTemplatePreview, handleUiTemplateClick,
             isBatchDeleteMode, isNavigationOpen, selectedCharacterIndices, toggleBatchDeleteMode, toggleCharacterSelection, batchDeleteCharacters,
             handleAvatarUpload, importCharacter,
