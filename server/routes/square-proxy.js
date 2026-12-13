@@ -161,7 +161,7 @@ const buildBootstrapScript = (publicPrefix) => {
       } catch (_) {}
     }
   }
-  var STATIC_EXT_RE = /\.(?:js|css|jpg|jpeg|png|gif|svg|ico|webp|woff2?|ttf)(?:$|[?#])/i;
+  var STATIC_EXT_RE = /\\.(?:js|css|jpg|jpeg|png|gif|svg|ico|webp|woff2?|ttf)(?:$|[?#])/i;
   var toProxyPath = function(pathWithQuery) {
     if (STATIC_EXT_RE.test(pathWithQuery)) {
       return PREFIX + '/_asset?p=' + encodeURIComponent(pathWithQuery);
@@ -223,6 +223,50 @@ const buildBootstrapScript = (publicPrefix) => {
       };
     });
   }
+  if (typeof HTMLAnchorElement !== 'undefined' && HTMLAnchorElement.prototype) {
+    var hrefDesc = Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype, 'href');
+    if (hrefDesc && typeof hrefDesc.set === 'function' && hrefDesc.configurable) {
+      Object.defineProperty(HTMLAnchorElement.prototype, 'href', {
+        configurable: true,
+        enumerable: hrefDesc.enumerable,
+        get: hrefDesc.get,
+        set: function(val) {
+          var nextVal = val;
+          if (typeof val === 'string') {
+            nextVal = rewriteUrl(val);
+          } else if (val instanceof URL) {
+            nextVal = rewriteUrl(val.href);
+          }
+          return hrefDesc.set.call(this, nextVal);
+        }
+      });
+    }
+    var origAnchorClick = HTMLAnchorElement.prototype.click;
+    if (typeof origAnchorClick === 'function') {
+      HTMLAnchorElement.prototype.click = function() {
+        var rawHref = this.getAttribute && this.getAttribute('href');
+        if (typeof rawHref === 'string') {
+          var rewrittenHref = rewriteUrl(rawHref);
+          if (rewrittenHref !== rawHref) {
+            this.setAttribute('href', rewrittenHref);
+          }
+        }
+        return origAnchorClick.apply(this, arguments);
+      };
+    }
+  }
+  if (typeof window.open === 'function') {
+    var origWindowOpen = window.open;
+    window.open = function(url) {
+      var args = Array.prototype.slice.call(arguments);
+      if (typeof url === 'string') {
+        args[0] = rewriteUrl(url);
+      } else if (url instanceof URL) {
+        args[0] = rewriteUrl(url.href);
+      }
+      return origWindowOpen.apply(this, args);
+    };
+  }
 })();
 </script>`;
 };
@@ -261,6 +305,12 @@ export const rewriteSquareHtml = (html, publicPrefix = DEFAULT_PUBLIC_PREFIX) =>
     out = out.replace(
         /const\s+parseRoute\s*=\s*\(path\)\s*=>\s*\{/,
         `const parseRoute = (path) => { path = String(path || '').replace(new RegExp('^' + ${JSON.stringify(publicPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))} + '(?=/|$)'), '') || '/';`
+    );
+
+    // 2.1 RP-HUB 嵌入模式下已下载过的卡片保留「再次下载（不消耗次数）」提示
+    out = out.replace(
+        /rphubImportOrigin\s*!==\s*null\s*\?\s*(['"])下载\1\s*:\s*downloadButtonLabel/g,
+        "rphubImportOrigin !== null ? (selectedCard?.already_downloaded ? '再次下载（不消耗次数）' : '下载') : downloadButtonLabel"
     );
 
     // 3. 重写静态 HTML 属性中的根相对路径（跳过协议相对路径 // 与已带前缀路径）
