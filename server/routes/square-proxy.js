@@ -12,7 +12,7 @@
 //   1. 上游地址严格写死为 https://rphforum.zeabur.app，不接受任何用户可控主机，杜绝 SSRF。
 //   2. 仅校验 RP-HUB HttpOnly 会话 Cookie（不消费 Authorization 头），避免与万相广场自身 Bearer 令牌冲突。
 //   3. 向上游转发 Cookie 前剥离 RP-HUB 会话 Cookie，绝不向外部站点泄露本地登录态。
-//   4. 响应 Set-Cookie 重写为 Path=/api/v1/square-proxy 并移除 Secure/Domain，避免污染 RP-HUB 根路径。
+//   4. 响应 Set-Cookie 重写为 Path=/api/v1/square-proxy 并移除 Secure/Domain/Partitioned（并将 SameSite=None 降级为 SameSite=Lax），避免被 HTTP 浏览器拒收或污染 RP-HUB 根路径。
 
 import { Readable } from 'node:stream';
 import { verifyJwt, sha256Hex } from '../security/crypto.js';
@@ -89,7 +89,7 @@ const stripRphubCookie = (cookieHeader, cookieName) => {
     return kept.join('; ');
 };
 
-const rewriteSetCookie = (rawCookie, publicPrefix) => {
+export const rewriteSetCookie = (rawCookie, publicPrefix) => {
     const parts = String(rawCookie || '').split(';').map(p => p.trim()).filter(Boolean);
     if (parts.length === 0) return '';
     const [pair, ...attrs] = parts;
@@ -98,7 +98,13 @@ const rewriteSetCookie = (rawCookie, publicPrefix) => {
     for (const attr of attrs) {
         const lower = attr.toLowerCase();
         if (lower === 'secure') continue;
+        if (lower === 'partitioned') continue;
         if (lower.startsWith('domain=')) continue;
+        if (lower.startsWith('samesite=')) {
+            const val = lower.slice('samesite='.length).trim();
+            nextAttrs.push(val === 'none' ? 'SameSite=Lax' : attr);
+            continue;
+        }
         if (lower.startsWith('path=')) {
             hasPath = true;
             nextAttrs.push(`Path=${publicPrefix}`);
