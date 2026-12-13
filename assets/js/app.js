@@ -51,6 +51,7 @@ const {
     normalizeApiUsage,
     parseCot,
     resolveRequestReasoningEffort,
+    shrinkAvatarBlob,
     shrinkAvatarDataUrl,
     stringifyErrorDetail
 } = window.RPHubUtils;

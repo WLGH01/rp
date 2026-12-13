@@ -433,6 +433,7 @@ window.RPHubUtils = {
     normalizeApiUsage,
     parseCot,
     resolveRequestReasoningEffort,
+    shrinkAvatarBlob,
     shrinkAvatarDataUrl,
     stringifyErrorDetail
 };
