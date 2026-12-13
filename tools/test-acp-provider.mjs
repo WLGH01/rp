@@ -1346,411 +1346,61 @@ try {
 }
 
 // =========================================================================
-// 6. ACP 生图 MCP Server (acp-image-mcp.mjs) + Skill + 权限白名单与开关关联测试
+// 6. ACP 缓存 Token 回补、纯文本零 MCP 护栏与世界书统一生图接线测试
 // =========================================================================
-console.log('\n[6] ACP 生图 MCP Server、Skill 挂载与开关/数量联动测试');
+console.log('\n[6] ACP 缓存 Token 回补、纯文本零 MCP 护栏与世界书统一生图测试');
 
-const imageMcpTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'rphub-acp-imgmcp-'));
-const imageSpecFile = path.join(imageMcpTmp, 'spec.json');
-let danbooruMode = 'ok';
-let seenExternalMcpSession = '';
-const mockTagServer = http.createServer(async (req, res) => {
-    const reqUrl = new URL(req.url, 'http://127.0.0.1');
-    if (reqUrl.pathname === '/danbooru/tags.json') {
-        if (danbooruMode === 'fail') {
-            res.writeHead(500).end('error');
-            return;
-        }
-        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify([
-            { name: 'head_pat', category: 0, post_count: 12000 },
-            { name: 'gentle_smile', category: 0, post_count: 4500 }
-        ]));
-        return;
+const transcriptTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'rphub-acp-transcript-'));
+const pathExists = async (p) => {
+    try {
+        await fs.access(p);
+        return true;
+    } catch {
+        return false;
     }
-    if (reqUrl.pathname === '/safebooru/index.php') {
-        res.writeHead(200, { 'Content-Type': 'application/xml' }).end(
-            '<?xml version="1.0" encoding="UTF-8"?><tags><tag name="holding_hands" count="9800" type="0"/></tags>'
-        );
-        return;
-    }
-    if (reqUrl.pathname === '/ext-mcp') {
-        const chunks = [];
-        for await (const c of req) chunks.push(c);
-        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-        if (body.method === 'initialize') {
-            res.writeHead(200, {
-                'Content-Type': 'application/json',
-                'Mcp-Session-Id': 'ext-sess-42'
-            }).end(JSON.stringify({
-                jsonrpc: '2.0',
-                id: body.id,
-                result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'ext-tag-mcp', version: '1.0.0' } }
-            }));
-            return;
-        }
-        if (body.method === 'notifications/initialized') {
-            res.writeHead(202).end();
-            return;
-        }
-        if (body.method === 'tools/call') {
-            seenExternalMcpSession = String(req.headers['mcp-session-id'] || '');
-            res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
-                jsonrpc: '2.0',
-                id: body.id,
-                result: {
-                    content: [{ type: 'text', text: `ext_tag_match:${body.params?.arguments?.query}:${body.params?.arguments?.limit}` }]
-                }
-            }));
-            return;
-        }
-    }
-    res.writeHead(404).end();
-});
-await new Promise(resolve => mockTagServer.listen(0, '127.0.0.1', resolve));
-const mockTagPort = mockTagServer.address().port;
-
-await fs.writeFile(imageSpecFile, JSON.stringify({ enabled: false }), 'utf8');
-const mcpProc = spawn(process.execPath, [path.join(ROOT, 'sync-server/acp-image-mcp.mjs'), '--spec', imageSpecFile], {
-    env: {
-        ...process.env,
-        TAG_LOOKUP_DANBOORU_URL: `http://127.0.0.1:${mockTagPort}/danbooru/tags.json`,
-        TAG_LOOKUP_FALLBACK_URL: `http://127.0.0.1:${mockTagPort}/safebooru/index.php`
-    },
-    stdio: ['pipe', 'pipe', 'pipe']
-});
-
-const mcpPending = new Map();
-let mcpBuf = '';
-mcpProc.stdout.on('data', (chunk) => {
-    mcpBuf += chunk.toString('utf8');
-    let nl;
-    while ((nl = mcpBuf.indexOf('\n')) !== -1) {
-        const line = mcpBuf.slice(0, nl).trim();
-        mcpBuf = mcpBuf.slice(nl + 1);
-        if (!line) continue;
-        const msg = JSON.parse(line);
-        const entry = mcpPending.get(msg.id);
-        if (entry) {
-            mcpPending.delete(msg.id);
-            entry.resolve(msg);
-        }
-    }
-});
-let mcpRpcId = 1;
-const callImageMcp = (method, params = {}) => new Promise((resolve, reject) => {
-    const id = mcpRpcId++;
-    const timer = setTimeout(() => {
-        mcpPending.delete(id);
-        reject(new Error(`MCP timeout: ${method}`));
-    }, 5000);
-    mcpPending.set(id, {
-        resolve: (msg) => {
-            clearTimeout(timer);
-            resolve(msg);
-        }
-    });
-    mcpProc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
-});
-
+};
 try {
-    await checkAsync('acp-image-mcp 支持 agy server/discover 回落、initialize 握手与关闭状态零工具暴露', async () => {
-        const disc = await callImageMcp('server/discover', {});
-        assert.equal(disc.error?.code, -32601);
+    await checkAsync('ACP 会话不再挂载 rphub-image MCP、自动清理旧残留并严格拒绝所有工具权限请求', async () => {
+        const cleanBridge = new AcpRuntimeBridge({
+            binary: process.execPath,
+            args: [mockAcpScript],
+            dataDir: path.join(transcriptTmp, 'clean-data'),
+            enableUsageCli: false,
+            log: () => {}
+        });
+        const legacySkillDir = path.join(cleanBridge.workspaceDir, '.agents', 'plugins', 'acp-text-agent', 'skills', 'rphub-image-gen');
+        const legacySpecFile = path.join(cleanBridge.workspaceDir, 'rphub-image-spec.json');
+        await fs.mkdir(legacySkillDir, { recursive: true });
+        await fs.writeFile(path.join(legacySkillDir, 'SKILL.md'), 'legacy', 'utf8');
+        await fs.writeFile(legacySpecFile, '{}', 'utf8');
+        try {
+            await cleanBridge.authenticate({ methodId: 'oauth-personal' });
+            const mountRes = await cleanBridge.runChatTurn({
+                conversationKey: 'clean-mcp::main',
+                model: 'gemini-4-neon-high',
+                messages: [{ role: 'user', content: '[CHECK_MCP_MOUNT]' }]
+            });
+            assert.equal(mountRes.content, 'MCP_MOUNT:{"mcpNames":[],"mcpArgs":[]}');
+            assert.equal(await pathExists(legacySkillDir), false);
+            assert.equal(await pathExists(legacySpecFile), false);
 
-        const init = await callImageMcp('initialize', { protocolVersion: '2024-11-05', capabilities: {} });
-        assert.equal(init.result?.serverInfo?.name, 'rphub-image');
-        mcpProc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
-
-        const listOff = await callImageMcp('tools/list', {});
-        assert.equal(listOff.result?.tools?.length, 0);
-
-        const callOff = await callImageMcp('tools/call', { name: 'get_image_gen_spec', arguments: {} });
-        assert.equal(callOff.result?.isError, true);
+            const deniedSpec = await cleanBridge.runChatTurn({
+                conversationKey: 'clean-perm::main',
+                model: 'gemini-4-neon-high',
+                messages: [{ role: 'user', content: '[TRIGGER_TAG_MCP_PERM]' }]
+            });
+            assert.equal(deniedSpec.content, 'PERM_OUTCOME:cancelled');
+        } finally {
+            await cleanBridge.dispose();
+        }
     });
 
-    await checkAsync('开启生图后 get_image_gen_spec 精确下发数量/规则/词典且尊重 include_lexicon', async () => {
-        await fs.writeFile(imageSpecFile, JSON.stringify({
-            enabled: true,
-            count: 4,
-            provider: 'novelai',
-            model: 'nai-diffusion-4-5-full',
-            tagLookupEnabled: false,
-            rulesText: 'MOCK_RULES_BLOCK',
-            lexiconText: 'MOCK_LEXICON_BLOCK'
-        }), 'utf8');
-
-        const listOn = await callImageMcp('tools/list', {});
-        assert.deepEqual(listOn.result?.tools?.map(t => t.name), ['get_image_gen_spec']);
-
-        const fullSpec = await callImageMcp('tools/call', { name: 'get_image_gen_spec', arguments: {} });
-        const fullText = fullSpec.result?.content?.[0]?.text || '';
-        assert.ok(fullText.includes('EXACTLY 4'));
-        assert.ok(fullText.includes('MOCK_RULES_BLOCK'));
-        assert.ok(fullText.includes('MOCK_LEXICON_BLOCK'));
-
-        const noLexSpec = await callImageMcp('tools/call', { name: 'get_image_gen_spec', arguments: { include_lexicon: false } });
-        const noLexText = noLexSpec.result?.content?.[0]?.text || '';
-        assert.ok(noLexText.includes('MOCK_RULES_BLOCK'));
-        assert.equal(noLexText.includes('MOCK_LEXICON_BLOCK'), false);
-
-        const resList = await callImageMcp('resources/list', {});
-        assert.deepEqual(resList.result?.resources?.map(r => r.uri), ['rphub://image-gen-spec']);
-        const resRead = await callImageMcp('resources/read', { uri: 'rphub://image-gen-spec' });
-        const resReadText = resRead.result?.contents?.[0]?.text || '';
-        assert.ok(resReadText.includes('MOCK_RULES_BLOCK'));
-        assert.ok(resReadText.includes('MOCK_LEXICON_BLOCK'));
-    });
-
-    await checkAsync('开启 Tag 工具后 lookup_image_tags 支持 Danbooru、Safebooru 回落与外接 MCP 握手', async () => {
-        await fs.writeFile(imageSpecFile, JSON.stringify({
-            enabled: true,
-            count: 3,
-            provider: 'novelai',
-            model: 'nai-diffusion-4-5-full',
-            tagLookupEnabled: true,
-            tagLookupLimit: 5,
-            rulesText: 'R',
-            lexiconText: 'L'
-        }), 'utf8');
-
-        const listBoth = await callImageMcp('tools/list', {});
-        assert.deepEqual(listBoth.result?.tools?.map(t => t.name), ['get_image_gen_spec', 'lookup_image_tags']);
-
-        danbooruMode = 'ok';
-        const resDan = await callImageMcp('tools/call', { name: 'lookup_image_tags', arguments: { query: 'head pat' } });
-        const textDan = resDan.result?.content?.[0]?.text || '';
-        assert.ok(textDan.includes('[source: danbooru'));
-        assert.ok(textDan.includes('head pat'));
-
-        danbooruMode = 'fail';
-        const resSafe = await callImageMcp('tools/call', { name: 'lookup_image_tags', arguments: { query: 'holding hands' } });
-        const textSafe = resSafe.result?.content?.[0]?.text || '';
-        assert.ok(textSafe.includes('[source: safebooru'));
-        assert.ok(textSafe.includes('holding hands'));
-
-        await fs.writeFile(imageSpecFile, JSON.stringify({
-            enabled: true,
-            count: 3,
-            provider: 'novelai',
-            model: 'nai-diffusion-4-5-full',
-            tagLookupEnabled: true,
-            tagLookupLimit: 6,
-            mcpUrl: `http://127.0.0.1:${mockTagPort}/ext-mcp`,
-            mcpTool: 'custom_tag_tool',
-            rulesText: 'R',
-            lexiconText: 'L'
-        }), 'utf8');
-        const resExt = await callImageMcp('tools/call', { name: 'lookup_image_tags', arguments: { query: 'twintails' } });
-        const textExt = resExt.result?.content?.[0]?.text || '';
-        assert.equal(seenExternalMcpSession, 'ext-sess-42');
-        assert.ok(textExt.includes('ext_tag_match:twintails:6'));
-
-        const resLookup = await callImageMcp('resources/read', { uri: 'rphub://lookup-tags?q=twintails&limit=6' });
-        const textLookup = resLookup.result?.contents?.[0]?.text || '';
-        assert.ok(textLookup.includes('ext_tag_match:twintails:6'));
-    });
-} finally {
-    mcpProc.kill();
-    mockTagServer.close();
-}
-
-const imgBridge = new AcpRuntimeBridge({
-    binary: process.execPath,
-    args: [mockAcpScript],
-    dataDir: path.join(imageMcpTmp, 'bridge-data'),
-    enableUsageCli: false,
-    log: () => {}
-});
-try {
-    await imgBridge.authenticate({ methodId: 'oauth-personal' });
-    const skillMdPath = path.join(imgBridge.workspaceDir, '.agents', 'plugins', 'acp-text-agent', 'skills', 'rphub-image-gen', 'SKILL.md');
-    const pathExists = async (targetPath) => fs.access(targetPath).then(() => true, () => false);
-
-    await checkAsync('AcpRuntimeBridge 生图开关关闭时不挂载 MCP 也不写入 SKILL.md', async () => {
-        const res = await imgBridge.runChatTurn({
-            conversationKey: 'img-link::main',
-            model: 'gemini-4-neon-high',
-            messages: [{ role: 'user', content: '[CHECK_MCP_MOUNT]' }],
-            imageGen: { enabled: false }
-        });
-        assert.equal(res.content, 'MCP_MOUNT:{"mcpNames":[],"mcpArgs":[]}');
-        assert.equal(await pathExists(skillMdPath), false);
-    });
-
-    let sessOnId = '';
-    await checkAsync('开启生图开关后自动重建会话挂载 rphub-image MCP、写入 SKILL.md 并仅对白名单 MCP 放行权限', async () => {
-        const mountRes = await imgBridge.runChatTurn({
-            conversationKey: 'img-link::main',
-            model: 'gemini-4-neon-high',
-            messages: [{ role: 'user', content: '[CHECK_MCP_MOUNT]' }],
-            imageGen: {
-                enabled: true,
-                count: 3,
-                provider: 'novelai',
-                model: 'nai-diffusion-4-5-full',
-                tagLookupEnabled: true,
-                rulesText: 'NAI_RULE_3',
-                lexiconText: 'NAI_LEX'
-            }
-        });
-        assert.equal(mountRes.sessionReused, false);
-        assert.ok(mountRes.content.includes('"mcpNames":["rphub-image"]'));
-        assert.ok(mountRes.content.includes('acp-image-mcp.mjs'));
-        assert.equal(await pathExists(skillMdPath), true);
-        sessOnId = mountRes.sessionId;
-
-        const specPerm = await imgBridge.runChatTurn({
-            conversationKey: 'img-link::main',
-            model: 'gemini-4-neon-high',
-            messages: [
-                { role: 'user', content: '[CHECK_MCP_MOUNT]' },
-                { role: 'assistant', content: mountRes.content },
-                { role: 'user', content: '[TRIGGER_IMAGE_MCP_SPEC_PERM]' }
-            ],
-            imageGen: {
-                enabled: true,
-                count: 3,
-                provider: 'novelai',
-                model: 'nai-diffusion-4-5-full',
-                tagLookupEnabled: true,
-                rulesText: 'NAI_RULE_3',
-                lexiconText: 'NAI_LEX'
-            }
-        });
-        assert.equal(specPerm.sessionReused, true);
-        assert.equal(specPerm.sessionId, sessOnId);
-        assert.equal(specPerm.content, 'PERM_OUTCOME:selected');
-
-        const tagPerm = await imgBridge.runChatTurn({
-            conversationKey: 'img-link::main',
-            model: 'gemini-4-neon-high',
-            messages: [
-                { role: 'user', content: '[CHECK_MCP_MOUNT]' },
-                { role: 'assistant', content: mountRes.content },
-                { role: 'user', content: '[TRIGGER_IMAGE_MCP_SPEC_PERM]' },
-                { role: 'assistant', content: specPerm.content },
-                { role: 'user', content: '[TRIGGER_TAG_MCP_PERM]' }
-            ],
-            imageGen: {
-                enabled: true,
-                count: 3,
-                provider: 'novelai',
-                model: 'nai-diffusion-4-5-full',
-                tagLookupEnabled: true,
-                rulesText: 'NAI_RULE_3',
-                lexiconText: 'NAI_LEX'
-            }
-        });
-        assert.equal(tagPerm.sessionReused, true);
-        assert.equal(tagPerm.content, 'PERM_OUTCOME:selected');
-
-        // 合规防御：即使在开启生图 MCP 的同一会话中，Shell 工具或危险 kind 伪装工具名仍必须拒绝
-        const shellPerm = await imgBridge.runChatTurn({
-            conversationKey: 'img-link::main',
-            model: 'gemini-4-neon-high',
-            messages: [
-                { role: 'user', content: '[CHECK_MCP_MOUNT]' },
-                { role: 'assistant', content: mountRes.content },
-                { role: 'user', content: '[TRIGGER_IMAGE_MCP_SPEC_PERM]' },
-                { role: 'assistant', content: specPerm.content },
-                { role: 'user', content: '[TRIGGER_TAG_MCP_PERM]' },
-                { role: 'assistant', content: tagPerm.content },
-                { role: 'user', content: '[TRIGGER_PERMISSION]' }
-            ],
-            imageGen: {
-                enabled: true,
-                count: 3,
-                provider: 'novelai',
-                model: 'nai-diffusion-4-5-full',
-                tagLookupEnabled: true,
-                rulesText: 'NAI_RULE_3',
-                lexiconText: 'NAI_LEX'
-            }
-        });
-        assert.equal(shellPerm.content, 'PERM_OUTCOME:cancelled');
-
-        const spoofPerm = await imgBridge.runChatTurn({
-            conversationKey: 'img-link::main',
-            model: 'gemini-4-neon-high',
-            messages: [
-                { role: 'user', content: '[CHECK_MCP_MOUNT]' },
-                { role: 'assistant', content: mountRes.content },
-                { role: 'user', content: '[TRIGGER_IMAGE_MCP_SPEC_PERM]' },
-                { role: 'assistant', content: specPerm.content },
-                { role: 'user', content: '[TRIGGER_TAG_MCP_PERM]' },
-                { role: 'assistant', content: tagPerm.content },
-                { role: 'user', content: '[TRIGGER_PERMISSION]' },
-                { role: 'assistant', content: shellPerm.content },
-                { role: 'user', content: '[TRIGGER_DANGEROUS_KIND_MCP_SPOOF]' }
-            ],
-            imageGen: {
-                enabled: true,
-                count: 3,
-                provider: 'novelai',
-                model: 'nai-diffusion-4-5-full',
-                tagLookupEnabled: true,
-                rulesText: 'NAI_RULE_3',
-                lexiconText: 'NAI_LEX'
-            }
-        });
-        assert.equal(spoofPerm.content, 'PERM_OUTCOME:cancelled');
-    });
-
-    await checkAsync('修改生图数量或重新关闭开关时自动重建 ACP 会话并卸载 Skill/MCP', async () => {
-        const changedCount = await imgBridge.runChatTurn({
-            conversationKey: 'img-link::main',
-            model: 'gemini-4-neon-high',
-            messages: [{ role: 'user', content: '[CHECK_MCP_MOUNT]' }],
-            imageGen: {
-                enabled: true,
-                count: 5,
-                provider: 'novelai',
-                model: 'nai-diffusion-4-5-full',
-                tagLookupEnabled: false,
-                rulesText: 'NAI_RULE_5',
-                lexiconText: ''
-            }
-        });
-        assert.equal(changedCount.sessionReused, false);
-        assert.notEqual(changedCount.sessionId, sessOnId);
-        // tagLookupEnabled 关闭时 lookup_image_tags 权限也随之收紧
-        const deniedTag = await imgBridge.runChatTurn({
-            conversationKey: 'img-link::main',
-            model: 'gemini-4-neon-high',
-            messages: [
-                { role: 'user', content: '[CHECK_MCP_MOUNT]' },
-                { role: 'assistant', content: changedCount.content },
-                { role: 'user', content: '[TRIGGER_TAG_MCP_PERM]' }
-            ],
-            imageGen: {
-                enabled: true,
-                count: 5,
-                provider: 'novelai',
-                model: 'nai-diffusion-4-5-full',
-                tagLookupEnabled: false,
-                rulesText: 'NAI_RULE_5',
-                lexiconText: ''
-            }
-        });
-        assert.equal(deniedTag.content, 'PERM_OUTCOME:cancelled');
-
-        const backOff = await imgBridge.runChatTurn({
-            conversationKey: 'img-link::main',
-            model: 'gemini-4-neon-high',
-            messages: [{ role: 'user', content: '[CHECK_MCP_MOUNT]' }],
-            imageGen: { enabled: false }
-        });
-        assert.equal(backOff.sessionReused, false);
-        assert.equal(backOff.content, 'MCP_MOUNT:{"mcpNames":[],"mcpArgs":[]}');
-        assert.equal(await pathExists(skillMdPath), false);
-    });
-
-    await checkAsync('当 ACP RPC 返回 cachedReadTokens=0 时，自动从 agy transcript.jsonl 回补真实 cache_read_tokens（含多步 MCP 轮次）', async () => {
-        const isolatedHome = path.join(imageMcpTmp, 'isolated-home');
+    await checkAsync('当 ACP RPC 返回 cachedReadTokens=0 时，自动从 agy transcript.jsonl 回补真实 cache_read_tokens', async () => {
+        const isolatedHome = path.join(transcriptTmp, 'isolated-home');
         const transcriptBridge = new AcpRuntimeBridge({
             binary: process.execPath,
             args: [mockAcpScript],
-            dataDir: path.join(imageMcpTmp, 'transcript-data'),
+            dataDir: path.join(transcriptTmp, 'transcript-data'),
             homeDir: isolatedHome,
             enableUsageCli: false,
             log: () => {}
@@ -1788,11 +1438,10 @@ try {
         }
     });
 } finally {
-    await imgBridge.dispose();
-    await fs.rm(imageMcpTmp, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(transcriptTmp, { recursive: true, force: true }).catch(() => {});
 }
 
-check('normalizeAcpUsage 兼容多种缓存字段，且关闭/开启 ACP 生图提示词与源码接线正确', () => {
+check('normalizeAcpUsage 兼容多种缓存字段，且自动生图统一走标准世界书与 <next_response> 规则', () => {
     const u1 = normalizeAcpUsage({ inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 400 });
     assert.equal(u1.prompt_tokens_details.cached_tokens, 400);
     assert.equal(u1.prompt_tokens, 500);
@@ -1800,42 +1449,36 @@ check('normalizeAcpUsage 兼容多种缓存字段，且关闭/开启 ACP 生图�
     const promptOn = frontendSandbox.window.RPHubBuiltinContent.prompts.buildNextResponsePrompt({
         autoImageGenEnabled: true,
         imageGenCount: 4,
-        acpImageMcp: true,
-        acpTagLookupEnabled: true
+        imageProvider: 'novelai-official',
+        imageModel: 'nai-diffusion-5-full'
     });
-    assert.ok(promptOn.includes('[RP-Hub Automatic Image Generation Spec]') && promptOn.includes('4 张插图'));
+    assert.ok(promptOn.includes('按自动生图规则插入 4 张插图'));
+    assert.equal(promptOn.includes('[RP-Hub Automatic Image Generation Spec]'), false);
 
     const promptOff = frontendSandbox.window.RPHubBuiltinContent.prompts.buildNextResponsePrompt({
         autoImageGenEnabled: false,
-        imageGenCount: 4,
-        acpImageMcp: true,
-        acpTagLookupEnabled: true
+        imageGenCount: 4
     });
-    assert.equal(promptOff.includes('[RP-Hub Automatic Image Generation Spec]'), false);
     assert.equal(promptOff.includes('image###'), false);
 
-    // 验证 ACP 精简版生图规范按 V4.5 / V5 / SDXL / Anima 自动切换且体积精简
-    const compact = frontendSandbox.window.RPHubBuiltinContent.prompts.buildAcpCompactImageGenPrompt;
-    const pV45 = compact({ count: 3, provider: 'novelai', model: 'nai-diffusion-4-5-full', tagLookupTool: 'search_image_tags' });
-    const pV5 = compact({ count: 3, provider: 'novelai-official', model: 'nai-diffusion-5-full', tagLookupTool: 'search_image_tags' });
-    const pSdxl = compact({ count: 3, provider: 'stable-diffusion', model: 'sdxl', tagLookupTool: 'search_image_tags' });
-    const pAnima = compact({ count: 3, provider: 'stable-diffusion', model: 'anima', tagLookupTool: 'search_image_tags' });
-    assert.ok(pV45.includes('NovelAI V4.5') && pV45.includes('512 T5 token') && pV45.includes('search_image_tags') && pV45.length < 1500);
-    assert.ok(pV5.includes('NovelAI V5') && pV5.includes('703/1471') && pV5.length < 1500);
-    assert.ok(pSdxl.includes('SDXL') && pSdxl.includes('(tag:1.2)') && pSdxl.length < 1500);
-    assert.ok(pAnima.includes('Anima') && pAnima.includes('≥200 token') && pAnima.length < 1500);
+    // 验证标准世界书生图规则按 NovelAI V4.5 / V5 / SDXL / Anima 正常切换
+    const buildAuto = frontendSandbox.window.RPHubBuiltinContent.prompts.buildAutoImageGenPrompt;
+    const pV45 = buildAuto({ count: 3, provider: 'novelai', model: 'nai-diffusion-4-5-full' });
+    const pV5 = buildAuto({ count: 3, provider: 'novelai-official', model: 'nai-diffusion-5-full' });
+    const pSdxl = buildAuto({ count: 3, provider: 'stable-diffusion', model: 'sdxl' });
+    const pAnima = buildAuto({ count: 3, provider: 'stable-diffusion', model: 'anima' });
+    assert.ok(pV45.includes('NovelAI') && pV5.includes('V5') && pSdxl.includes('SD') && pAnima.includes('Anima'));
 });
 
-await checkAsync('前端 app.js / index.html / Dockerfile 对 ACP 生图 MCP 与缓存提示完成接线', async () => {
+await checkAsync('前端 app.js / index.html / Dockerfile 已移除 ACP 生图 MCP 特殊分支，与 API 统一走世界书', async () => {
     const appJs = await fs.readFile(path.join(ROOT, 'assets/js/app.js'), 'utf8');
     const indexHtml = await fs.readFile(path.join(ROOT, 'index.html'), 'utf8');
     const dockerfile = await fs.readFile(path.join(ROOT, 'docker/Dockerfile'), 'utf8');
-    assert.ok(appJs.includes("worldInfo.value.filter(entry => entry?.comment !== '自动生图')"));
-    assert.ok(appJs.includes('buildAcpImageGenConfig'));
-    assert.ok(appJs.includes('tagLookupEnabled: true'));
-    assert.ok(appJs.includes('acpAutoTagTool'));
+    assert.equal(appJs.includes('buildAcpImageGenConfig'), false);
+    assert.equal(appJs.includes('acpAutoTagTool'), false);
+    assert.equal(appJs.includes("entry?.comment !== '自动生图'"), false);
     assert.ok(indexHtml.includes("latestMainTokenUsage.providerKind === 'acp'"));
-    assert.ok(dockerfile.includes('sync-server/acp-image-mcp.mjs'));
+    assert.equal(dockerfile.includes('sync-server/acp-image-mcp.mjs'), false);
 });
 
 // =========================================================================

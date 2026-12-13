@@ -90,7 +90,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         '[最终检查]\n检查人物、时间线和因果连续，完成分析并闭合标签后直接输出正文，不泄露分析过程。'
     ].filter(Boolean).join('\n\n');
 
-    const buildNextResponseImageRule = ({ imageGenCount = 2, imageProvider = '', imageModel = '', acpImageMcp = false, acpTagLookupEnabled = false } = {}) => {
+    const buildNextResponseImageRule = ({ imageGenCount = 2, imageProvider = '', imageModel = '' } = {}) => {
         const count = Math.min(8, Math.max(2, Number(imageGenCount) || 2));
         const provider = String(imageProvider || '').trim();
         const model = String(imageModel || '').trim().toLowerCase();
@@ -106,17 +106,11 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         } else if (model.startsWith('nai-diffusion-3') || model.startsWith('nai-diffusion-furry-3')) {
             detailRule = '每个 tag 之间用英文逗号「, 」分隔，整段平铺不要使用 | 分栏；每张合计不少于 60 个英文 tag（严禁只写十几个词）';
         }
-        if (acpImageMcp) {
-            const lookupHint = acpTagLookupEnabled
-                ? '；遇到不确定的画面概念必须按 <active_tools> 协议用 <tool_call> 调用生图 Tag 查询工具实时查词'
-                : '';
-            return `当前已开启自动生图（最高优先级格式要求）：严格遵守系统已注入的 [RP-Hub Automatic Image Generation Spec] 精简生图规范${lookupHint}，必须在本轮正文内部按剧情分散穿插 ${count} 张插图，每张单独成行严格写成 image###英文画面标签###（禁止放进代码块或聚在末尾）；${detailRule}。`;
-        }
         return `当前已开启自动生图（最高优先级格式要求）：必须在本轮正文内部按自动生图规则插入 ${count} 张插图，每张单独成行严格写成 image###英文画面标签###（不要放进代码块，也不要被其他预设的输出格式模板省略）；${detailRule}。`;
     };
 
     const replyToolInstruction = '需通过 `output_reply` 工具提交回复，不要用普通正文代替工具调用。';
-    const buildNextResponsePrompt = ({ autoImageGenEnabled = false, autoVoiceEnabled = false, cotEnabled = false, imageGenCount = 2, imageProvider = '', imageModel = '', acpImageMcp = false, acpTagLookupEnabled = false, memoryEnabled = false, uiTemplateEnabled = false, storyPanelsEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
+    const buildNextResponsePrompt = ({ autoImageGenEnabled = false, autoVoiceEnabled = false, cotEnabled = false, imageGenCount = 2, imageProvider = '', imageModel = '', memoryEnabled = false, uiTemplateEnabled = false, storyPanelsEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
         const analysisTag = useThinkingTag ? 'thinking' : 'cot';
         return [
             '<next_response>',
@@ -131,7 +125,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             String(writingStylePrompt || '').trim(),
             '按系统中当前启用的人称、时间戳、NSFW及输出格式执行。',
             autoImageGenEnabled
-                ? buildNextResponseImageRule({ imageGenCount, imageProvider, imageModel, acpImageMcp, acpTagLookupEnabled })
+                ? buildNextResponseImageRule({ imageGenCount, imageProvider, imageModel })
                 : '',
             autoVoiceEnabled
                 ? '当前已开启自动语音：每一句人物台词都要写成 [[voice:角色名|情绪]]『台词』[[/voice]]（标记在外、引号在内）；只写引号而不写标记是不允许的，系统认不出说话人就无法用对应音色朗读。情绪、语气词与停顿的具体写法以系统给出的自动语音规则为准。'
@@ -1052,81 +1046,6 @@ ${archRules}
         return '';
     };
 
-    // ACP 专用精简版生图硬规则（方案 A）：
-    // 只注入几百字核心硬规则并按当前生图后端/模型（V4.5 / V5 / V3 / SDXL / Anima）自动切换语法，
-    // 不注入 6.8KB 静态 Tag 词典，强制模型遇到不确定的画面概念时通过 <tool_call> 实时查词，
-    // 兼顾极低 token 占用、高前缀缓存命中率，且避免冗余示例词触发 Google 上游 429 过滤。
-    const buildAcpCompactImageGenPrompt = ({ count: imageGenCount = 2, model = '', provider = '', tagLookupTool = '' } = {}) => {
-        const count = Math.min(8, Math.max(2, Math.round(Number(imageGenCount) || 2)));
-        const providerStr = String(provider || '').trim();
-        const modelStr = String(model || '').trim();
-        const isSd = isSdImageProvider(providerStr);
-
-        let syntaxBlock = '';
-        if (isSd) {
-            const key = normalizeSdPromptArch(modelStr);
-            if (key === 'anima') {
-                syntaxBlock = [
-                    '【当前后端：SD · Anima】',
-                    '- 信息量：每张 ≥200 token（约 120～200 个 tag，可配 1～2 句简短英文自然语言补清人物互动），不超过 512 token。',
-                    '- 语法：**禁止写 `|` 和 `::`**；加权用 `(tag:1.2)`，减权用 `(tag:0.8)`。',
-                    '- 多人：用人数 tag（1girl / 2girls / 1boy 等）开头，同一角色的外貌/服装/动作 tag 紧邻书写防串味，按画面从左到右排列。'
-                ].join('\n');
-            } else {
-                syntaxBlock = [
-                    '【当前后端：SD · SDXL / Forge】',
-                    '- 信息量：每张 ≥100 个英文 tag（约 120+ token），精炼不灌水。',
-                    '- 语法：**禁止写 `|` 和 `::`**；加权用 `(tag:1.2)`，减权用 `(tag:0.8)`，分段可用 `BREAK`。',
-                    '- 多人：用人数 tag 开头，同一角色的外貌/服装/动作 tag 紧邻书写防串味，按画面从左到右排列。'
-                ].join('\n');
-            }
-        } else if (modelStr.startsWith('nai-diffusion-5')) {
-            const posRule = providerStr === 'novelai'
-                ? '网关下**不要写 @定位**，仅靠 `|` 分段顺序表达站位。'
-                : '段首可选 `@左上/@中/@右下` 或 `@0.3,0.7` 定位。';
-            syntaxBlock = [
-                '【当前后端：NovelAI V5】',
-                '- 信息量：base + 角色段合计 **≥70 个 tag**（base ≥25、每角色 ≥30；预算 703/1471，不刻意写满）。',
-                '- 单人画面（1girl / 1boy）或空镜：**严禁出现任何 `|` 字符**，全部 tag 用英文逗号 `, ` 平铺（例：`image###1girl, indoors, bedroom, soft lighting, upper body, long black hair, blue eyes, white shirt, looking at viewer, ...###`）。',
-                '- 多角色（≥2 人）：段内每个 tag 仍用英文逗号 `, ` 分隔，**只在「公共场景 / 角色1 / 角色2」之间写 1 个 `|`（整行最多 2～6 个 `|`，严禁用 `|` 分隔单个 tag！）**；人数 tag 只放 base，角色段以 `girl / boy / other`（无数字）开头（例：`image###1girl, 1boy, indoors, ... | girl, long hair, ... | boy, short hair, ...###`）；互动用 `source#动作 / target#动作 / mutual#动作` 并可用一句英文自然语言补充。' + posRule,
-                '- 权重：`1.3::tag::` 加权、`0.6::tag::` 减权、`-1::tag::` 排除；可按需用 V5 的 `low/medium/high complexity`、`depthness`、`year XXXX`。'
-            ].join('\n');
-        } else if (modelStr.startsWith('nai-diffusion-3') || modelStr.startsWith('nai-diffusion-furry-3')) {
-            syntaxBlock = [
-                '【当前后端：NovelAI V3】',
-                '- 信息量：合计 **≥60 个英文 tag**；**不要用 `|` 分栏**，整段平铺，越靠前的 tag 权重越高。',
-                '- 权重：`1.3::tag::` 加权、`0.6::tag::` 减权；不要写画面文字（可加 `no text`）。'
-            ].join('\n');
-        } else {
-            const posRule = providerStr === 'novelai'
-                ? '网关下**不要写 @定位**，仅靠 `|` 分段顺序表达站位。'
-                : '段首可选 `@左上/@中/@右下`（5×5 网格）或 `@0.1,0.5` 定位。';
-            syntaxBlock = [
-                '【当前后端：NovelAI V4.5】',
-                '- 信息量：合计 **≥60 个英文 tag**（base ≥25、每角色 ≥30），**总长不超过 512 T5 token** 防截断。',
-                '- 单人画面（1girl / 1boy）或空镜：**严禁出现任何 `|` 字符**，全部 tag 用英文逗号 `, ` 平铺（例：`image###1girl, indoors, bedroom, soft lighting, upper body, long black hair, blue eyes, white shirt, looking at viewer, ...###`）。',
-                '- 多角色（≥2 人，最多 6 人）：段内每个 tag 仍用英文逗号 `, ` 分隔，**只在「公共场景 / 角色1 / 角色2」之间写 1 个 `|`（整行最多 2～6 个 `|`，严禁用 `|` 分隔单个 tag！）**；人数 tag 只放 base，角色段以 `girl / boy / other`（无数字）开头（例：`image###1girl, 1boy, indoors, ... | girl, long hair, ... | boy, short hair, ...###`）；互动用 `source#动作 / target#动作 / mutual#动作` 写进各自角色段。' + posRule,
-                '- 权重：`1.3::tag::` 加权、`0.6::tag::` 减权、`-1::tag::` 排除；禁写 V5 专属 tag（complexity/depthness/has alpha）与中文/emoji。'
-            ].join('\n');
-        }
-
-        return [
-            '<auto_image_gen>',
-            `每次回复必须严格穿插 **${count} 张**插图，按剧情先后分散放在各自对应段落之后：第一张图前、任意两张图之间及最后一张图后都必须有非空正文（禁止相邻出图、禁止聚在开头/结尾、禁止放进代码块）。`,
-            '格式：每张单独成行 `image###tag1, tag2, tag3, ...###`（**所有 tag 之间一律用英文逗号 `, ` 分隔，绝不把 `|` 当逗号用**；单行、不换行、无 `\\n`、无中文、无画师名、无质量词、标签用空格不用下划线）。',
-            '',
-            syntaxBlock,
-            '',
-            '【取词与画面一致性】',
-            tagLookupTool
-                ? `- **按需查词（必须优先使用）**：遇到不确定的服装、姿势、镜头、场景或同人角色英文 tag 时，先通过 \`<tool_call>\` 调用 \`${tagLookupTool}\` 查真实 Danbooru 拼写，严禁自造英文长句。`
-                : '- 使用标准 Danbooru 英文 tag，严禁自造英文长句。',
-            '- 只写画面客观可见元素：人数与身份（同人角色英文全名放角色段最前）、稳定外貌、当下着装、姿势手部动作、表情视线、人物/物品交互、取景与机位（各只留一个不冲突项）、地点光线与剧情状态；不写内心、回忆、声音或台词。',
-            '- 同一角色不写互斥状态（如同时 sitting 与 standing）；单人画面不写第二人部位；未换场景时保持环境与外貌一致。',
-            '</auto_image_gen>'
-        ].join('\n');
-    };
-
     const buildAutoImageGenPrompt = (options) => {
         // 兼容旧签名：buildAutoImageGenPrompt(3)
         const { count: imageGenCount, model = '', provider = '', tagLookupTool = '' } = typeof options === 'object' && options !== null
@@ -1240,7 +1159,6 @@ image###英文Tag###
     const prompts = Object.freeze({
         buildActiveToolSystemPrompt,
         buildAutoImageGenPrompt,
-        buildAcpCompactImageGenPrompt,
         buildAutoVoicePrompt,
         buildMimoVoiceDesignPrompt,
         buildMimoDirectionPrompt,

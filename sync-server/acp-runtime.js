@@ -15,7 +15,6 @@ import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import {
     computeNextConfirmedPrefix,
     normalizeAcpUsage,
@@ -40,136 +39,6 @@ import {
 const PROTOCOL_VERSION = 1;
 const CLIENT_INFO = { name: 'acp-client', version: '1.0.0' };
 const ACP_TEXT_AGENT_NAME = 'acp-text-agent';
-const ACP_IMAGE_MCP_NAME = 'rphub-image';
-const ACP_IMAGE_SKILL_NAME = 'rphub-image-gen';
-const ACP_IMAGE_MCP_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'acp-image-mcp.mjs');
-const ACP_IMAGE_SKILL_MD = [
-    '---',
-    `name: ${ACP_IMAGE_SKILL_NAME}`,
-    'description: "Automatic illustration specification and Danbooru tag lookup workflow for RP-Hub when image generation is enabled."',
-    '---',
-    '# RP-Hub Automatic Image Generation Workflow',
-    '',
-    'Follow this workflow ONLY when `<next_response>` states that automatic image generation is enabled for the current turn.',
-    'If `<next_response>` does NOT ask for automatic image generation, write pure narrative text without `image###...###` lines and do not call image tools.',
-    '',
-    '## Required Steps When Enabled',
-    '1. Before writing the reply or any `image###...###` line, ALWAYS fetch the active image specification first by calling `read_resource` with `ServerName: "rphub-image"` and `Uri: "rphub://image-gen-spec"` (or `get_image_gen_spec` if exposed as a direct MCP tool) to obtain the exact required illustration count, `image###english tags###` formatting & placement rules, backend/model rules, and the Danbooru tag lexicon.',
-    '2. When you need verified Danbooru tags for visual concepts, poses, outfits, lighting, or characters, call `read_resource` with `ServerName: "rphub-image"` and `Uri: "rphub://lookup-tags?q=<concise English or romaji keywords>"` (or `lookup_image_tags` if exposed directly).',
-    '3. Emit the exact required number of `image###...###` lines interleaved after matching story paragraphs (never stacked together, never at the very end, never inside code blocks).'
-].join('\n');
-const ACP_IMAGE_MCP_TOOL_NAMES = new Set(['get_image_gen_spec', 'lookup_image_tags', 'read_resource', 'list_resources']);
-const ACP_FORBIDDEN_PERMISSION_KINDS = new Set([
-    'read', 'edit', 'write', 'delete', 'execute', 'move', 'shell', 'bash', 'terminal', 'filesystem'
-]);
-
-const normalizeAcpImageConfig = (raw = null) => {
-    const enabled = Boolean(raw && typeof raw === 'object' && raw.enabled === true);
-    if (!enabled) {
-        return {
-            enabled: false,
-            count: 2,
-            provider: '',
-            model: '',
-            tagLookupEnabled: false,
-            tagLookupLimit: 8,
-            mcpUrl: '',
-            mcpTool: '',
-            rulesText: '',
-            lexiconText: '',
-            sessionKey: 'off'
-        };
-    }
-    const count = Math.min(8, Math.max(2, Math.round(Number(raw.count) || 2)));
-    const provider = String(raw.provider || '').trim().slice(0, 60);
-    const model = String(raw.model || '').trim().slice(0, 120);
-    const tagLookupEnabled = Boolean(raw.tagLookupEnabled);
-    const tagLookupLimit = Math.max(1, Math.min(20, Math.round(Number(raw.tagLookupLimit) || 8)));
-    const mcpUrl = tagLookupEnabled ? String(raw.mcpUrl || '').trim().slice(0, 500) : '';
-    const mcpTool = tagLookupEnabled ? String(raw.mcpTool || '').trim().slice(0, 120) : '';
-    const rulesText = String(raw.rulesText || '').trim();
-    const lexiconText = String(raw.lexiconText || '').trim();
-    const contentDigest = crypto.createHash('sha1')
-        .update(`${rulesText}\u0000${lexiconText}`)
-        .digest('hex')
-        .slice(0, 12);
-    const sessionKey = JSON.stringify([
-        'on',
-        count,
-        provider,
-        model,
-        tagLookupEnabled,
-        tagLookupLimit,
-        mcpUrl,
-        mcpTool,
-        contentDigest
-    ]);
-    return {
-        enabled: true,
-        count,
-        provider,
-        model,
-        tagLookupEnabled,
-        tagLookupLimit,
-        mcpUrl,
-        mcpTool,
-        rulesText,
-        lexiconText,
-        sessionKey
-    };
-};
-
-const buildAcpImageGenSystemBlock = (imageGen = null) => {
-    if (!imageGen || imageGen.enabled !== true) return '';
-    const count = Math.min(8, Math.max(2, Math.round(Number(imageGen.count) || 2)));
-    const header = [
-        '[RP-Hub Automatic Image Generation Spec]',
-        `Required image count per reply: EXACTLY ${count} (never emit ${count - 1} or ${count + 1}; obey strict spacing/interleaving rules).`,
-        `Image backend provider: ${String(imageGen.provider || 'novelai')} | Model/Preset: ${String(imageGen.model || 'default')}`,
-        'Output format reminder: each illustration MUST be on its own standalone line as image###english tags### (not inside code blocks; never newline-split inside a tag block).'
-    ].join('\n');
-    const parts = [header];
-    if (String(imageGen.rulesText || '').trim()) parts.push(String(imageGen.rulesText).trim());
-    if (String(imageGen.lexiconText || '').trim()) parts.push(String(imageGen.lexiconText).trim());
-    return parts.join('\n\n');
-};
-
-const extractToolNameForPermission = (toolCall = {}) => {
-    const candidates = [
-        toolCall?.toolName,
-        toolCall?.name,
-        toolCall?._meta?.toolName,
-        toolCall?._meta?.name,
-        toolCall?.title
-    ];
-    const rawInputStr = (() => {
-        try {
-            return typeof toolCall?.rawInput === 'string'
-                ? toolCall.rawInput
-                : JSON.stringify(toolCall?.rawInput || toolCall?.arguments || toolCall?.input || '');
-        } catch {
-            return '';
-        }
-    })();
-    for (const raw of candidates) {
-        const text = String(raw || '').trim();
-        if (!text) continue;
-        // 注意：agy 对 MCP 工具会加前缀 `mcp_<server>_<tool>`，工具名前紧邻下划线 `_`，不能用 `[^a-z0-9_]` 排除 `_`
-        const match = text.match(/(?:^|[^a-z0-9]|_)(get_image_gen_spec|lookup_image_tags|read_resource|list_resources)(?:$|[^a-z0-9]|_)/i);
-        if (match?.[1]) {
-            const matched = match[1].toLowerCase();
-            if (!ACP_IMAGE_MCP_TOOL_NAMES.has(matched)) continue;
-            if (matched === 'read_resource' || matched === 'list_resources') {
-                // 仅放行指向内置只读 rphub-image MCP 的资源读取，绝不放行其他服务器资源
-                const combined = `${text} ${rawInputStr}`;
-                if (!/rphub-image|rphub:\/\//i.test(combined)) continue;
-                if (/lookup-tags/i.test(combined)) return 'lookup_image_tags';
-            }
-            return matched;
-        }
-    }
-    return '';
-};
 const ACP_TEXT_AGENT_MD = [
     '---',
     `name: ${ACP_TEXT_AGENT_NAME}`,
@@ -178,7 +47,7 @@ const ACP_TEXT_AGENT_MD = [
     'excludeDefaultComponents: true',
     'mainAgent: true',
     '---',
-    'This agent has no local filesystem or shell tools; answer directly from the conversation context and use only session-attached read-only MCP tools when needed.',
+    'This agent has no local tools; answer directly from the conversation context.',
     'Follow the conversation instructions, character/world settings, and any requested output formatting tags (such as <cot>/<thinking>, image###...###, [[voice:...]], <ui_template_updates>, and <tool_call> when described) faithfully.'
 ].join('\n');
 const MAX_CACHED_SESSIONS = 4;
@@ -367,7 +236,6 @@ export class AcpRuntimeBridge {
         this.dataDir = options.dataDir || process.env.DATA_DIR || os.tmpdir();
         this.homeDir = options.homeDir ? path.resolve(options.homeDir) : '';
         this.workspaceDir = options.workspaceDir || path.join(this.dataDir, 'acp-workspace');
-        this.imageSpecFilePath = path.join(this.workspaceDir, 'rphub-image-spec.json');
         this.geminiDirName = String(options.geminiDir || extractArgValue(this.args, ['--gemini-dir', '--gemini_dir'], '.gemini') || '.gemini');
         this.appDataDirName = String(options.appDataDir || extractArgValue(this.args, ['--app-data-dir', '--app_data_dir'], 'antigravity-cli') || 'antigravity-cli');
         const configuredLogFile = String(options.logFilePath || '').trim() || extractLogFileArg(this.args);
@@ -442,66 +310,15 @@ export class AcpRuntimeBridge {
             ACP_TEXT_AGENT_MD,
             'utf8'
         );
+        // 清理旧版本遗留的 rphub-image-gen skill 与 rphub-image-spec.json，避免干扰纯文本会话
+        await fs.rm(path.join(pluginDir, 'skills', 'rphub-image-gen'), { recursive: true, force: true }).catch(() => {});
+        await fs.rm(path.join(this.workspaceDir, 'rphub-image-spec.json'), { force: true }).catch(() => {});
         if (this.homeDir) {
             await fs.mkdir(path.join(this.homeDir, '.gemini'), { recursive: true, mode: 0o700 });
             await fs.mkdir(path.join(this.homeDir, '.config'), { recursive: true, mode: 0o700 });
             await fs.mkdir(path.join(this.homeDir, '.local', 'share'), { recursive: true, mode: 0o700 });
         }
         return this.workspaceDir;
-    }
-
-    async syncImageMcpAssets(imageGenConfig) {
-        await this.ensureWorkspaceDir();
-        const cfg = normalizeAcpImageConfig(imageGenConfig);
-        const skillDir = path.join(this.workspaceDir, '.agents', 'plugins', ACP_TEXT_AGENT_NAME, 'skills', ACP_IMAGE_SKILL_NAME);
-        await fs.writeFile(
-            this.imageSpecFilePath,
-            JSON.stringify(cfg),
-            'utf8'
-        );
-        if (cfg.enabled) {
-            await fs.mkdir(skillDir, { recursive: true });
-            await fs.writeFile(path.join(skillDir, 'SKILL.md'), ACP_IMAGE_SKILL_MD, 'utf8');
-        } else {
-            await fs.rm(skillDir, { recursive: true, force: true }).catch(() => {});
-        }
-        return cfg;
-    }
-
-    _resolvePermissionResponse(params) {
-        const sessionId = String(params?.sessionId || '');
-        const activeTurn = sessionId ? this.activeTurnsBySession.get(sessionId) : null;
-        let sessionEntry = null;
-        if (sessionId) {
-            for (const entry of this.sessions.values()) {
-                if (entry?.sessionId === sessionId) {
-                    sessionEntry = entry;
-                    break;
-                }
-            }
-        }
-        const imageMcpEnabled = Boolean(activeTurn?.imageMcpEnabled || sessionEntry?.imageMcpEnabled);
-        const tagLookupEnabled = Boolean(activeTurn?.tagLookupEnabled || sessionEntry?.tagLookupEnabled);
-        if (!imageMcpEnabled) return null;
-
-        const toolCall = params?.toolCall && typeof params.toolCall === 'object' ? params.toolCall : {};
-        const toolKind = String(toolCall?.kind || '').trim().toLowerCase();
-        if (toolKind && ACP_FORBIDDEN_PERMISSION_KINDS.has(toolKind)) return null;
-
-        const matchedTool = extractToolNameForPermission(toolCall);
-        if (!matchedTool) return null;
-        if (matchedTool === 'lookup_image_tags' && !tagLookupEnabled) return null;
-
-        const options = Array.isArray(params?.options) ? params.options : [];
-        const chosen = options.find(opt => opt?.kind === 'allow_once' && opt?.optionId)
-            || options.find(opt => opt?.kind === 'allow_always' && opt?.optionId)
-            || options.find(opt => /allow/i.test(String(opt?.optionId || '')) && opt?.optionId);
-        if (!chosen?.optionId) return null;
-
-        return {
-            matchedTool,
-            optionId: String(chosen.optionId)
-        };
     }
 
     _resolveSessionTranscriptPath(sessionId) {
@@ -809,27 +626,9 @@ export class AcpRuntimeBridge {
         }
 
         // 2. ACP 服务端主动发来的请求（权限询问、文件读写、终端命令等）
-        // 合规与安全护栏：RP 聊天模式严禁执行本机文件操作或终端命令；
-        // 仅当当前会话显式启用 RP-Hub 生图 MCP 时，放行白名单内的 get_image_gen_spec / lookup_image_tags。
+        // 合规与安全护栏：RP 聊天模式严禁执行任何本机工具、文件操作或终端命令，一律安全拒绝。
         if (msg.id !== undefined && msg.method) {
             if (msg.method === 'session/request_permission') {
-                const allowed = this._resolvePermissionResponse(msg.params);
-                if (allowed) {
-                    this.log(`[ACP] 放行白名单生图 MCP 工具调用: ${allowed.matchedTool}`);
-                    this.diagnosticLog.record({
-                        level: 'info',
-                        category: 'guard',
-                        summary: `放行只读生图 MCP 工具调用: ${allowed.matchedTool}`
-                    });
-                    try {
-                        this._writeJsonRpc({
-                            jsonrpc: '2.0',
-                            id: msg.id,
-                            result: { outcome: { outcome: 'selected', optionId: allowed.optionId } }
-                        });
-                    } catch { }
-                    return;
-                }
                 this.log('[ACP] 拦截并拒绝来自 Runtime 的工具权限请求（RP 纯文本模式）');
                 this.diagnosticLog.record({
                     level: 'warn',
@@ -1439,24 +1238,12 @@ export class AcpRuntimeBridge {
         return true;
     }
 
-    async _createConfiguredSession({ systemPrompt, model, reasoningEffort, imageGen = null }) {
-        const mcpServers = imageGen?.enabled
-            ? [{
-                name: ACP_IMAGE_MCP_NAME,
-                command: process.execPath,
-                args: [ACP_IMAGE_MCP_SCRIPT, '--spec', this.imageSpecFilePath],
-                env: []
-            }]
-            : [];
+    async _createConfiguredSession({ systemPrompt, model, reasoningEffort }) {
         const params = {
             cwd: this.workspaceDir,
-            mcpServers
+            mcpServers: []
         };
-        const imageSystemBlock = buildAcpImageGenSystemBlock(imageGen);
-        const effectiveSystemPrompt = [
-            String(systemPrompt || '').trim(),
-            imageSystemBlock
-        ].filter(Boolean).join('\n\n');
+        const effectiveSystemPrompt = String(systemPrompt || '').trim();
         if (effectiveSystemPrompt && this.agentCapabilities?._meta?.antigravity?.systemPrompt?.append !== false) {
             params._meta = {
                 antigravity: {
@@ -1536,7 +1323,6 @@ export class AcpRuntimeBridge {
         deduplicateTrailingNotes = false,
         trailingDedupMode = '',
         trailingRefreshInterval = 0,
-        imageGen = null,
         maxChunkBytes = 0,
         timeoutMs = DEFAULT_CHAT_IDLE_TIMEOUT_MS,
         signal = null,
@@ -1567,24 +1353,19 @@ export class AcpRuntimeBridge {
             await this.ensureConnected();
             await this._evictStaleSessions();
 
-            const normalizedImageGen = await this.syncImageMcpAssets(imageGen);
             const existing = this.sessions.get(key) || null;
             if (existing?.busy) {
                 throw Object.assign(new Error('当前对话已有正在生成的 ACP 请求，请等待完成或先点击停止生成'), { statusCode: 409 });
             }
 
-            const imageConfigChanged = Boolean(existing && existing.imageGenKey !== normalizedImageGen.sessionKey);
             let plan = planAcpTurn({
                 messages,
                 previousSession: existing,
-                resetSession: Boolean(resetSession) || imageConfigChanged,
+                resetSession: Boolean(resetSession),
                 deduplicateTrailingNotes: Boolean(deduplicateTrailingNotes),
                 trailingDedupMode,
                 trailingRefreshInterval
             });
-            if (imageConfigChanged && plan.recreateReason === 'reset') {
-                plan.recreateReason = 'image_config_changed';
-            }
 
             const executeWithPlan = async (currentPlan) => {
             const turnStartedAt = Date.now();
@@ -1668,8 +1449,7 @@ export class AcpRuntimeBridge {
                         ? currentPlan.sessionSystemPrompt
                         : currentPlan.systemPrompt,
                     model,
-                    reasoningEffort,
-                    imageGen: normalizedImageGen
+                    reasoningEffort
                 });
                 sessionId = created.sessionId;
                 activeModelId = created.modelId;
@@ -1679,9 +1459,6 @@ export class AcpRuntimeBridge {
             const sessionEntry = {
                 sessionId,
                 systemHash: currentPlan.systemHash,
-                imageGenKey: normalizedImageGen.sessionKey,
-                imageMcpEnabled: normalizedImageGen.enabled,
-                tagLookupEnabled: normalizedImageGen.tagLookupEnabled,
                 modelId: activeModelId,
                 thoughtLevel: activeThoughtLevel,
                 confirmedPrefixCount: existing?.confirmedPrefixCount || 0,
@@ -1771,8 +1548,6 @@ export class AcpRuntimeBridge {
             const turnRecord = {
                 turnId,
                 sessionId,
-                imageMcpEnabled: normalizedImageGen.enabled,
-                tagLookupEnabled: normalizedImageGen.tagLookupEnabled,
                 cancel: sendCancel,
                 onUpdate: (update) => {
                     touchIdleTimer();

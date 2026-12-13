@@ -3789,7 +3789,6 @@ let removedProviderConfigCleared = false;
                     deduplicateTrailingNotes: isMainChat && settings.acpTrailingDedupMode !== 'off',
                     trailingDedupMode: isMainChat ? String(settings.acpTrailingDedupMode || 'off') : 'off',
                     trailingRefreshInterval: isMainChat ? Math.max(0, Math.min(50, Math.round(Number(settings.acpTrailingRefreshInterval) || 0))) : 0,
-                    imageGen: isMainChat && rest.imageGen && typeof rest.imageGen === 'object' ? rest.imageGen : { enabled: false },
                     stream: rest.stream,
                     timeoutMs: rest.timeoutMs,
                     signal: rest.signal,
@@ -10494,7 +10493,7 @@ let removedProviderConfigCleared = false;
         const wrapAnalysis = (tag, text) => text
             ? `<${tag}>\n${text.replace(/<\s*\/?\s*(?:thinking|think|cot)\s*>/gi, '')}\n</${tag}>\n`
             : '';
-        const appendNextResponsePrompt = (messageList, { cotEnabled = false, useThinkingTag = false, writingStylePrompt = '', replyInTool = isTruncationEnabled.value, acpImageMcp = false, acpTagLookupEnabled = false } = {}) => {
+        const appendNextResponsePrompt = (messageList, { cotEnabled = false, useThinkingTag = false, writingStylePrompt = '', replyInTool = isTruncationEnabled.value } = {}) => {
             const target = [...messageList].reverse().find(message => (
                 message?.role === 'user'
                 && Array.isArray(message._sourceIndexes)
@@ -10514,8 +10513,6 @@ let removedProviderConfigCleared = false;
                 imageGenCount: settings.imageGenCount,
                 imageProvider: settings.imageProvider,
                 imageModel: autoImageGenModel,
-                acpImageMcp,
-                acpTagLookupEnabled,
                 memoryEnabled: memorySettings.enabled,
                 useThinkingTag,
                 writingStylePrompt,
@@ -10525,44 +10522,6 @@ let removedProviderConfigCleared = false;
             const replyToolReminder = replyInTool
                 ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '';
             target.content = `${String(target.content || '').trimEnd()}${replyToolReminder}\n\n${prompt}`;
-        };
-        const buildAcpImageGenConfig = (tagToolConfig = null) => {
-            const autoEnabled = isAutoImageGenEnabled.value === true;
-            if (!autoEnabled) return { enabled: false };
-            const imageGenCount = Math.min(8, Math.max(2, Number(settings.imageGenCount) || 2));
-            const autoImageGenModel = isSdProvider.value
-                ? String(settings.sdUiPreset || '')
-                : isNaiOfficialProvider.value
-                ? String(settings.naiOfficialModel || '')
-                : String(settings.imageModel || '');
-            const lexiconEntry = worldInfo.value.find(w => w?.comment === '生图Tag词典');
-            const lexiconEnabled = lexiconEntry ? lexiconEntry.enabled !== false : true;
-            // ACP 方案 A：仅注入几百字按当前生图后端/模型（V4.5 / V5 / V3 / SDXL / Anima）自动切换的核心硬规则，
-            // 不塞入 6.8KB 静态大词典，强制模型遇到不确定的画面概念时通过 <tool_call> 实时查 Danbooru Tag。
-            const resolvedTagToolName = (tagToolConfig && tagToolConfig.mode !== 'aux')
-                ? String(tagToolConfig.callName || 'lookup_image_tags')
-                : '';
-            const rulesText = (typeof BUILTIN_PROMPTS.buildAcpCompactImageGenPrompt === 'function'
-                ? BUILTIN_PROMPTS.buildAcpCompactImageGenPrompt
-                : BUILTIN_PROMPTS.buildAutoImageGenPrompt)({
-                count: imageGenCount,
-                provider: settings.imageProvider,
-                model: autoImageGenModel,
-                tagLookupTool: resolvedTagToolName
-            });
-            const lexiconText = '';
-            return {
-                enabled: true,
-                count: imageGenCount,
-                provider: String(settings.imageProvider || ''),
-                model: autoImageGenModel,
-                tagLookupEnabled: true,
-                tagLookupLimit: tagToolConfig ? getTagLookupLimit(tagToolConfig) : 8,
-                mcpUrl: tagToolConfig ? String(tagToolConfig.mcpUrl || '').trim() : '',
-                mcpTool: tagToolConfig ? String(tagToolConfig.mcpTool || '').trim() : '',
-                rulesText,
-                lexiconText
-            };
         };
         const generateResponse = async (startTime = null, options = {}) => {
             const reuseGeneratingState = options.reuseGeneratingState === true;
@@ -10578,21 +10537,8 @@ let removedProviderConfigCleared = false;
             const latestUserMessage = [...chatHistory.value].reverse().find(message => message?.role === 'user');
             const latestUserIndex = chatHistory.value.indexOf(latestUserMessage);
             const enabledActiveTools = getEnabledActiveTools();
-            // ACP 模式下开启「自动生图」即自动联动生图 Tag 查询（经由 RP-Hub 原生 <tool_call> 文本工具循环执行，
-            // 支持 Danbooru/Safebooru 反代与外接 MCP，且与 acp-text-agent 纯文本模式 100% 兼容）。
-            const acpTagToolConfig = isAcpRequest ? (normalizeActiveTools().find(isTagActiveTool) || null) : null;
-            const acpImageGenConfig = isAcpRequest ? buildAcpImageGenConfig(acpTagToolConfig) : null;
-            const acpAutoTagTool = (
-                isAcpRequest
-                && acpImageGenConfig?.enabled
-                && acpTagToolConfig
-                && acpTagToolConfig.mode !== 'aux'
-            ) ? acpTagToolConfig : null;
-            const effectiveActiveTools = acpAutoTagTool && !enabledActiveTools.some(isTagActiveTool)
-                ? [...enabledActiveTools, acpAutoTagTool]
-                : enabledActiveTools;
             const requestTools = (activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE)
-                ? effectiveActiveTools
+                ? enabledActiveTools
                 : [];
 
             if (!currentCharacter.value) {
@@ -10648,16 +10594,11 @@ let removedProviderConfigCleared = false;
             const postprocessedChatHistory = getPostprocessedChatMessages(rolloverActiveMessages.map(message => (
                 message === continuationTargetMessage ? null : message
             )), { includeSystem: false });
-            // ACP 模式下「自动生图」走静态精简系统规范（buildAcpCompactImageGenPrompt），避免与世界书重复；
-            // 「生图Tag词典」保留在世界书中由用户直接开关控制。
-            const worldInfoForContext = isAcpRequest
-                ? worldInfo.value.filter(entry => entry?.comment !== '自动生图')
-                : worldInfo.value;
             const {
                 entries: budgetedEntries,
                 groups: wiGroups,
                 triggerMap: triggeredEntries
-            } = resolveWorldInfoEntries(worldInfoForContext, postprocessedChatHistory, worldInfoSettings);
+            } = resolveWorldInfoEntries(worldInfo.value, postprocessedChatHistory, worldInfoSettings);
 
             // Construct Prompt Parts（若导入的酒馆预设含 {{setvar}}/{{getvar}}/{{// 注释}} 等宏，先按顺序求值再装配）
             const rawEnabledPresets = presets.value
@@ -10985,8 +10926,6 @@ let removedProviderConfigCleared = false;
                 cotEnabled: cotPresets.length > 0,
                 useThinkingTag: usesThinkingCotTag(requestModel),
                 replyInTool: useReplyInTool,
-                acpImageMcp: isAcpRequest,
-                acpTagLookupEnabled: Boolean(acpImageGenConfig?.tagLookupEnabled),
                 writingStylePrompt: writingStylePresets
                     .map(preset => preset.content
                         .replace(/^\s*<writing_style>\s*/i, '')
@@ -11266,7 +11205,6 @@ let removedProviderConfigCleared = false;
                     replyInTool: useReplyInTool,
                     tools: isAcpRequest ? [] : buildActiveToolDefinitions(requestTools),
                     requireTool: !isAcpRequest && activeToolDepth === 0 && requestTools.length > 0 && getActiveToolAggressiveness() === 'force',
-                    ...(acpImageGenConfig ? { imageGen: acpImageGenConfig } : {}),
                     temperature: settings.temperature,
                     // 采样参数随当前预设集（导入的酒馆预设会带 top_p / 惩罚项 / max_tokens）。
                     // null 的字段在 api-utils 里被跳过，不下发。
