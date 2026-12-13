@@ -235,19 +235,19 @@ try {
                     name: '艾莉丝机密角色',
                     avatar: `data:image/png;base64,${tinyPngB64}`,
                     description: '只属于 Alice',
-                    rating: 5
+                    rating: 9.4
                 }]
             }
         });
         assert.equal(putChar.status, 200);
         aliceAvatarUrl = putChar.data.characters[0].avatar;
         assert.ok(aliceAvatarUrl.startsWith('/api/v1/files/'), 'base64 头像应自动剥离为鉴权文件地址');
-        assert.equal(putChar.data.characters[0].rating, 5);
+        assert.equal(putChar.data.characters[0].rating, 9.4);
 
         // 摘要模式读取与清除评分
         const summaryRes = await api('/v1/characters?mode=summary', { token: adminToken });
         assert.equal(summaryRes.status, 200);
-        assert.equal(summaryRes.data.characters[0].rating, 5);
+        assert.equal(summaryRes.data.characters[0].rating, 9.4);
 
         const clearRatingRes = await api('/v1/characters?mode=summary', {
             method: 'PUT',

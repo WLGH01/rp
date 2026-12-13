@@ -15,6 +15,7 @@ import {
 import {
     normalizeCharacterSortMode,
     normalizeCharacterRating,
+    formatCharacterRating,
     compareCharacters
 } from '../assets/js/modules/character-sort.js';
 
@@ -102,24 +103,28 @@ test('按 TTS / 换图生图 / 角色卡 / 预设 / 其他准确分组并统计'
 });
 
 console.log('\n[3] character-sort ES Module');
-test('normalizeCharacterRating 与 normalizeCharacterSortMode 正确钳位并处理异常值', () => {
+test('normalizeCharacterRating 与 formatCharacterRating 正确处理 0~10 小数评分', () => {
     assert.equal(normalizeCharacterRating(undefined), 0);
     assert.equal(normalizeCharacterRating(-2), 0);
-    assert.equal(normalizeCharacterRating(3), 3);
-    assert.equal(normalizeCharacterRating(4.6), 4.6);
-    assert.equal(normalizeCharacterRating(9), 5);
+    assert.equal(normalizeCharacterRating(9.4), 9.4);
+    assert.equal(normalizeCharacterRating(9.94), 9.9);
+    assert.equal(normalizeCharacterRating(12.5), 10);
+    assert.equal(formatCharacterRating(0), '');
+    assert.equal(formatCharacterRating(9.4), '9.4');
+    assert.equal(formatCharacterRating(9), '9.0');
+    assert.equal(formatCharacterRating(10), '10');
     assert.equal(normalizeCharacterSortMode('rating'), 'rating');
     assert.equal(normalizeCharacterSortMode('created_desc'), 'created_desc');
     assert.equal(normalizeCharacterSortMode('created_asc'), 'created_asc');
     assert.equal(normalizeCharacterSortMode('unknown'), 'rating');
 });
 
-test('评分排序优先把高评分角色卡排在前面，同分按收藏与导入时间排序', () => {
+test('评分排序优先把高评分角色卡排在前面（如 9.9 > 9.4），同分按收藏与导入时间排序', () => {
     const cards = [
         { uuid: 'u1', name: '旧高收藏未评分', rating: 0, favoriteAt: 2000, createdAt: 100 },
-        { uuid: 'u2', name: '三星角色', rating: 3, favoriteAt: 0, createdAt: 200 },
-        { uuid: 'u3', name: '五星较旧', rating: 5, favoriteAt: 0, createdAt: 150 },
-        { uuid: 'u4', name: '五星较新', rating: 5, favoriteAt: 0, createdAt: 300 },
+        { uuid: 'u2', name: '9.4分角色', rating: 9.4, favoriteAt: 0, createdAt: 200 },
+        { uuid: 'u3', name: '9.9分较旧', rating: 9.9, favoriteAt: 0, createdAt: 150 },
+        { uuid: 'u4', name: '9.9分较新', rating: 9.9, favoriteAt: 0, createdAt: 300 },
         { uuid: 'u5', name: '未评分最新', rating: 0, favoriteAt: 0, createdAt: 500 }
     ];
     const sorted = [...cards].sort((a, b) => compareCharacters(a, b, 'rating'));

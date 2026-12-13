@@ -1593,12 +1593,18 @@
                 this.updateField('alternate_greetings', next);
             },
             getCharacterRatingValue() {
-                const rating = Number(this.character?.rating || 0);
-                return Number.isFinite(rating) && rating > 0 ? Math.min(5, Math.round(rating * 10) / 10) : 0;
+                const rating = Number(this.character?.rating);
+                return Number.isFinite(rating) && rating > 0 ? Math.min(10, Math.round(rating * 10) / 10) : 0;
             },
-            setEditorRating(star) {
-                const current = this.getCharacterRatingValue();
-                this.updateField('rating', current === star ? 0 : star);
+            formatCharacterRatingValue() {
+                const val = this.getCharacterRatingValue();
+                if (val <= 0) return '';
+                return val === 10 ? '10' : val.toFixed(1);
+            },
+            setEditorRating(value) {
+                const num = Number(value);
+                const normalized = Number.isFinite(num) && num > 0 ? Math.min(10, Math.round(num * 10) / 10) : 0;
+                this.updateField('rating', normalized);
             }
         },
         template: `
@@ -1645,26 +1651,34 @@
                                     <input :value="character.name" @input="updateField('name', $event.target.value)" type="text"
                                         class="w-full bg-gray-50/60 border border-gray-300 rounded-xl px-4 py-2.5 text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none text-lg font-bold shadow-inner transition-all text-center" placeholder="输入角色名称...">
                                 </div>
-                                <div class="flex flex-col items-center gap-1.5">
-                                    <label class="block text-[10px] font-bold text-gray-400 uppercase tracking-wider">角色评分</label>
-                                    <div class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-gray-200 shadow-sm">
-                                        <button v-for="star in 5" :key="'editor-star-' + star" type="button"
-                                            @click="setEditorRating(star)"
-                                            class="p-0.5 rounded transition-transform hover:scale-110 active:scale-95"
-                                            :class="star <= getCharacterRatingValue() ? 'text-amber-400' : 'text-gray-300 hover:text-amber-300'"
-                                            :title="getCharacterRatingValue() === star ? '再次点击清除评分' : '评 ' + star + ' 星'"
-                                            :aria-label="'评 ' + star + ' 星'">
-                                            <svg class="w-5 h-5" viewBox="0 0 24 24" :fill="star <= getCharacterRatingValue() ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2">
-                                                <path stroke-linecap="round" stroke-linejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.196-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118L2.63 10.1c-.783-.57-.38-1.81.588-1.81h4.915a1 1 0 00.95-.69l1.519-4.674z"/>
+                                <div class="flex flex-col items-center gap-2">
+                                    <label class="block text-[10px] font-bold text-gray-400 uppercase tracking-wider">角色评分（0 ~ 10 分）</label>
+                                    <div class="w-full flex flex-wrap items-center justify-center gap-2 px-3 py-2 rounded-xl bg-white border border-gray-200 shadow-sm">
+                                        <div class="inline-flex items-center gap-1.5">
+                                            <svg class="w-4 h-4 text-amber-400 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                                <path d="M12 2.5l2.92 5.92 6.53.95-4.72 4.6 1.11 6.5L12 17.4l-5.84 3.07 1.11-6.5-4.72-4.6 6.53-.95L12 2.5z"/>
                                             </svg>
-                                        </button>
-                                        <span class="text-xs font-semibold ml-1" :class="getCharacterRatingValue() > 0 ? 'text-amber-600' : 'text-gray-400'">
-                                            {{ getCharacterRatingValue() > 0 ? getCharacterRatingValue() + ' 分' : '未评分' }}
-                                        </span>
-                                        <button v-if="getCharacterRatingValue() > 0" type="button" @click="updateField('rating', 0)"
-                                            class="text-[11px] text-gray-400 hover:text-red-500 ml-1 px-1.5 py-0.5 rounded hover:bg-gray-100 transition-colors">
-                                            清除
-                                        </button>
+                                            <input :value="formatCharacterRatingValue()"
+                                                @change="setEditorRating($event.target.value)"
+                                                type="number" min="0" max="10" step="0.1" inputmode="decimal"
+                                                placeholder="未评分"
+                                                class="w-20 bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-1 text-sm font-bold text-center text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none">
+                                            <span class="text-xs font-semibold text-gray-500">分</span>
+                                        </div>
+                                        <div class="inline-flex items-center gap-1 flex-wrap justify-center">
+                                            <button v-for="presetScore in [9.9, 9.5, 9.0, 8.5, 8.0]" :key="'editor-score-' + presetScore" type="button"
+                                                @click="setEditorRating(presetScore)"
+                                                class="px-2 py-0.5 rounded-md text-xs font-semibold border transition-colors"
+                                                :class="getCharacterRatingValue() === presetScore
+                                                    ? 'bg-amber-500 text-white border-amber-500'
+                                                    : 'bg-gray-50 text-gray-600 border-gray-200 hover:border-amber-300 hover:text-amber-600'">
+                                                {{ presetScore.toFixed(1) }}
+                                            </button>
+                                            <button v-if="getCharacterRatingValue() > 0" type="button" @click="updateField('rating', 0)"
+                                                class="text-xs text-gray-400 hover:text-red-500 px-1.5 py-0.5 rounded hover:bg-gray-100 transition-colors">
+                                                清除
+                                            </button>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
@@ -3506,16 +3520,58 @@
         },
         emits: ['select', 'edit', 'export-card', 'toggle-favorite', 'delete-card', 'set-rating'],
         setup(props, { emit }) {
-            const hoverRating = ref(0);
+            const cardRootRef = ref(null);
+            const ratingOpen = ref(false);
+            const ratingDraft = ref('');
+            const ratingInputRef = ref(null);
+            const quickRatingPresets = [9.9, 9.5, 9.0, 8.5, 8.0];
             const normalizedRating = computed(() => {
-                const value = Number(props.rating || 0);
-                return Number.isFinite(value) && value > 0 ? Math.min(5, Math.round(value * 10) / 10) : 0;
+                const value = Number(props.rating);
+                return Number.isFinite(value) && value > 0 ? Math.min(10, Math.round(value * 10) / 10) : 0;
             });
-            const displayRating = computed(() => hoverRating.value || normalizedRating.value);
-            const onRate = (star) => {
-                hoverRating.value = 0;
-                emit('set-rating', star);
+            const formattedRating = computed(() => {
+                if (normalizedRating.value <= 0) return '';
+                return normalizedRating.value === 10 ? '10' : normalizedRating.value.toFixed(1);
+            });
+            const closeRatingEditor = () => {
+                ratingOpen.value = false;
             };
+            const openRatingEditor = () => {
+                if (ratingOpen.value) {
+                    ratingOpen.value = false;
+                    return;
+                }
+                ratingDraft.value = formattedRating.value;
+                ratingOpen.value = true;
+                nextTick(() => {
+                    ratingInputRef.value?.focus();
+                    ratingInputRef.value?.select?.();
+                });
+            };
+            const commitRating = (rawValue = ratingDraft.value) => {
+                const text = String(rawValue ?? '').trim();
+                const num = text === '' ? 0 : Number(text);
+                const finalValue = Number.isFinite(num) && num > 0 ? Math.min(10, Math.round(num * 10) / 10) : 0;
+                emit('set-rating', finalValue);
+                ratingOpen.value = false;
+            };
+            const clearRating = () => {
+                emit('set-rating', 0);
+                ratingOpen.value = false;
+            };
+            const handleDocumentPointerDown = (event) => {
+                if (!ratingOpen.value) return;
+                if (cardRootRef.value && !cardRootRef.value.contains(event.target)) {
+                    ratingOpen.value = false;
+                }
+            };
+            watch(ratingOpen, (open) => {
+                if (open) {
+                    document.addEventListener('pointerdown', handleDocumentPointerDown);
+                } else {
+                    document.removeEventListener('pointerdown', handleDocumentPointerDown);
+                }
+            });
             let pressStartedAt = 0;
             let releaseTimer = null;
             let cleanupTimer = null;
@@ -3559,11 +3615,30 @@
                 }, Math.max(0, 120 - (performance.now() - pressStartedAt)));
             };
 
-            onBeforeUnmount(clearCardTimers);
-            return { beginCoverZoom, endCoverZoom, beginPress, endPress, hoverRating, normalizedRating, displayRating, onRate };
+            onBeforeUnmount(() => {
+                clearCardTimers();
+                document.removeEventListener('pointerdown', handleDocumentPointerDown);
+            });
+            return {
+                cardRootRef,
+                beginCoverZoom,
+                endCoverZoom,
+                beginPress,
+                endPress,
+                ratingOpen,
+                ratingDraft,
+                ratingInputRef,
+                quickRatingPresets,
+                normalizedRating,
+                formattedRating,
+                openRatingEditor,
+                closeRatingEditor,
+                commitRating,
+                clearRating
+            };
         },
         template: `
-            <div class="char-grid-item relative rounded-2xl overflow-hidden transition-[transform,shadow,border-color] duration-300"
+            <div ref="cardRootRef" class="char-grid-item relative rounded-2xl overflow-hidden transition-[transform,shadow,border-color] duration-300"
                 :class="mobile
                     ? ['aspect-[2/3] shadow-md', deck ? 'character-card--deck' : 'border border-gray-100', active && !batchMode && !deck ? 'ring-4 ring-primary-500 ring-offset-2' : '']
                     : ['bg-white border border-gray-200 hover:border-primary-400 hover:shadow-xl cursor-pointer group shadow-sm flex flex-col', active && !batchMode ? 'ring-4 ring-primary-500 ring-offset-2' : '', batchMode && selected ? 'ring-2 ring-red-500 border-red-500' : '']"
@@ -3636,23 +3711,16 @@
                                 <span class="px-1.5 py-0.5 bg-white/20 backdrop-blur-md text-white text-[8px] rounded border border-white/10">{{ worldInfoCount }} 世界书</span>
                                 <span class="px-1.5 py-0.5 bg-white/20 backdrop-blur-md text-white text-[8px] rounded border border-white/10">{{ regexCount }} 正则</span>
                             </div>
-                            <div class="character-card-rating" :class="{ 'is-rated': normalizedRating > 0 }"
-                                @pointerdown.stop @click.stop @mouseleave="hoverRating = 0"
-                                role="group" aria-label="角色评分">
-                                <button v-for="star in 5" :key="'m-star-' + star" type="button"
-                                    class="character-card-rating__star"
-                                    :class="{ 'is-filled': star <= displayRating }"
-                                    :title="normalizedRating === star ? '再次点击清除评分' : '评 ' + star + ' 星'"
-                                    :aria-label="'评 ' + star + ' 星'"
-                                    :aria-pressed="normalizedRating === star"
-                                    @mouseenter="hoverRating = star"
-                                    @click.stop="onRate(star)">
-                                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" :fill="star <= displayRating ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                                        <path stroke-linecap="round" stroke-linejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.196-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118L2.63 10.1c-.783-.57-.38-1.81.588-1.81h4.915a1 1 0 00.95-.69l1.519-4.674z"/>
-                                    </svg>
-                                </button>
-                                <span v-if="normalizedRating > 0" class="character-card-rating__score">{{ normalizedRating }}分</span>
-                            </div>
+                            <button type="button" class="character-card-rating-pill" :class="{ 'is-rated': normalizedRating > 0 }"
+                                @pointerdown.stop @click.stop="openRatingEditor"
+                                :title="normalizedRating > 0 ? '当前评分 ' + formattedRating + ' 分，点击修改' : '点击设置评分 (0~10)'"
+                                :aria-label="normalizedRating > 0 ? '角色评分 ' + formattedRating + ' 分，点击修改' : '给角色评分'">
+                                <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" :fill="normalizedRating > 0 ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.196-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118L2.63 10.1c-.783-.57-.38-1.81.588-1.81h4.915a1 1 0 00.95-.69l1.519-4.674z"/>
+                                </svg>
+                                <span v-if="normalizedRating > 0" class="character-card-rating-pill__value">{{ formattedRating }}</span>
+                                <span v-else class="character-card-rating-pill__placeholder">评分</span>
+                            </button>
                         </div>
                     </div>
                 </template>
@@ -3699,23 +3767,16 @@
                                     <span class="px-2 py-0.5 bg-white/20 backdrop-blur-md text-white text-[10px] rounded-md border border-white/10">{{ worldInfoCount }} 世界书</span>
                                     <span class="px-2 py-0.5 bg-white/20 backdrop-blur-md text-white text-[10px] rounded-md border border-white/10">{{ regexCount }} 正则</span>
                                 </div>
-                                <div v-if="!batchMode" class="character-card-rating" :class="{ 'is-rated': normalizedRating > 0 }"
-                                    @pointerdown.stop @click.stop @mouseleave="hoverRating = 0"
-                                    role="group" aria-label="角色评分">
-                                    <button v-for="star in 5" :key="'d-star-' + star" type="button"
-                                        class="character-card-rating__star"
-                                        :class="{ 'is-filled': star <= displayRating }"
-                                        :title="normalizedRating === star ? '再次点击清除评分' : '评 ' + star + ' 星'"
-                                        :aria-label="'评 ' + star + ' 星'"
-                                        :aria-pressed="normalizedRating === star"
-                                        @mouseenter="hoverRating = star"
-                                        @click.stop="onRate(star)">
-                                        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" :fill="star <= displayRating ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                                            <path stroke-linecap="round" stroke-linejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.196-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118L2.63 10.1c-.783-.57-.38-1.81.588-1.81h4.915a1 1 0 00.95-.69l1.519-4.674z"/>
-                                        </svg>
-                                    </button>
-                                    <span v-if="normalizedRating > 0" class="character-card-rating__score">{{ normalizedRating }}分</span>
-                                </div>
+                                <button v-if="!batchMode" type="button" class="character-card-rating-pill" :class="{ 'is-rated': normalizedRating > 0 }"
+                                    @pointerdown.stop @click.stop="openRatingEditor"
+                                    :title="normalizedRating > 0 ? '当前评分 ' + formattedRating + ' 分，点击修改' : '点击设置评分 (0~10)'"
+                                    :aria-label="normalizedRating > 0 ? '角色评分 ' + formattedRating + ' 分，点击修改' : '给角色评分'">
+                                    <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" :fill="normalizedRating > 0 ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.196-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118L2.63 10.1c-.783-.57-.38-1.81.588-1.81h4.915a1 1 0 00.95-.69l1.519-4.674z"/>
+                                    </svg>
+                                    <span v-if="normalizedRating > 0" class="character-card-rating-pill__value">{{ formattedRating }}</span>
+                                    <span v-else class="character-card-rating-pill__placeholder">评分</span>
+                                </button>
                             </div>
                         </div>
 
@@ -3733,6 +3794,26 @@
                         </div>
                     </div>
                 </template>
+                <div v-if="ratingOpen && !batchMode" class="character-card-rating-popover"
+                    @pointerdown.stop @click.stop @keydown.esc.stop="closeRatingEditor">
+                    <div class="character-card-rating-popover__row">
+                        <input ref="ratingInputRef" v-model="ratingDraft"
+                            type="number" min="0" max="10" step="0.1" inputmode="decimal"
+                            placeholder="0~10"
+                            class="character-card-rating-popover__input"
+                            @keydown.enter.prevent="commitRating()">
+                        <button type="button" class="character-card-rating-popover__save" @click="commitRating()">确定</button>
+                        <button v-if="normalizedRating > 0" type="button" class="character-card-rating-popover__clear" @click="clearRating" title="清除评分">清除</button>
+                    </div>
+                    <div class="character-card-rating-popover__presets">
+                        <button v-for="preset in quickRatingPresets" :key="'preset-' + preset" type="button"
+                            class="character-card-rating-popover__chip"
+                            :class="{ 'is-active': normalizedRating === preset }"
+                            @click="commitRating(preset)">
+                            {{ preset.toFixed(1) }}
+                        </button>
+                    </div>
+                </div>
             </div>`
     };
 
@@ -3842,7 +3923,7 @@
             const beginDrag = event => {
                 if (gesture || busy.value || props.items.length < 2 || !event.isPrimary
                     || (event.pointerType === 'mouse' && event.button !== 0)
-                    || event.target.closest('button:not(.character-deck__peek)')) return;
+                    || event.target.closest('button:not(.character-deck__peek), input, textarea, select, .character-card-rating-popover')) return;
                 const stage = event.currentTarget;
                 const cardWidth = stage.querySelector('.character-deck__item')?.offsetWidth || stage.clientWidth;
                 const spread = parseFloat(getComputedStyle(stage).getPropertyValue('--deck-spread')) || 50;

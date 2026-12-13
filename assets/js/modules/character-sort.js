@@ -6,10 +6,18 @@ export const normalizeCharacterSortMode = (mode) => (
     CHARACTER_SORT_MODES.includes(mode) ? mode : 'rating'
 );
 
+export const MAX_CHARACTER_RATING = 10;
+
 export const normalizeCharacterRating = (value) => {
-    const rating = Number(value || 0);
+    const rating = Number(value);
     if (!Number.isFinite(rating) || rating <= 0) return 0;
-    return Math.min(5, Math.round(rating * 10) / 10);
+    return Math.min(MAX_CHARACTER_RATING, Math.round(rating * 10) / 10);
+};
+
+export const formatCharacterRating = (value) => {
+    const rating = normalizeCharacterRating(value);
+    if (rating <= 0) return '';
+    return rating === MAX_CHARACTER_RATING ? '10' : rating.toFixed(1);
 };
 
 export const getCharacterFavoriteTime = (char) => {

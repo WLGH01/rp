@@ -281,6 +281,12 @@ export const createDataRepo = (db, config) => {
         return { card: copy, avatarFile: String(copy.avatar || '') };
     };
 
+    const normalizeCardRating = (value) => {
+        const rating = Number(value);
+        if (!Number.isFinite(rating) || rating <= 0) return 0;
+        return Math.min(10, Math.round(rating * 10) / 10);
+    };
+
     const buildCharacterSummary = (card = {}, row = {}) => {
         const src = card && typeof card === 'object' ? card : {};
         const worldInfoCount = Array.isArray(src.worldInfo)
@@ -305,8 +311,8 @@ export const createDataRepo = (db, config) => {
         if (src.isFavorite !== undefined) summary.isFavorite = src.isFavorite;
         if (src.favorite !== undefined) summary.favorite = src.favorite;
         if (src.favoriteAt !== undefined) summary.favoriteAt = src.favoriteAt;
-        const rating = Number(src.rating || 0);
-        if (Number.isFinite(rating) && rating > 0) summary.rating = Math.min(5, Math.round(rating * 10) / 10);
+        const rating = normalizeCardRating(src.rating);
+        if (rating > 0) summary.rating = rating;
         if (Array.isArray(src.tags) && src.tags.length) summary.tags = src.tags;
         if (src.creator) summary.creator = src.creator;
         if (src.characterVersion) summary.characterVersion = src.characterVersion;
@@ -331,9 +337,9 @@ export const createDataRepo = (db, config) => {
             if (summaryCard[key] !== undefined) base[key] = summaryCard[key];
         }
         if (summaryCard.rating !== undefined) {
-            const nextRating = Number(summaryCard.rating || 0);
-            if (Number.isFinite(nextRating) && nextRating > 0) {
-                base.rating = Math.min(5, Math.round(nextRating * 10) / 10);
+            const nextRating = normalizeCardRating(summaryCard.rating);
+            if (nextRating > 0) {
+                base.rating = nextRating;
             } else {
                 delete base.rating;
             }
@@ -388,9 +394,9 @@ export const createDataRepo = (db, config) => {
                 delete candidate.regexCount;
                 delete candidate.uiTemplateCount;
                 if (candidate.rating !== undefined) {
-                    const normalizedRating = Number(candidate.rating || 0);
-                    if (Number.isFinite(normalizedRating) && normalizedRating > 0) {
-                        candidate.rating = Math.min(5, Math.round(normalizedRating * 10) / 10);
+                    const normalizedRating = normalizeCardRating(candidate.rating);
+                    if (normalizedRating > 0) {
+                        candidate.rating = normalizedRating;
                     } else {
                         delete candidate.rating;
                     }
@@ -438,9 +444,9 @@ export const createDataRepo = (db, config) => {
         delete candidate.regexCount;
         delete candidate.uiTemplateCount;
         if (candidate.rating !== undefined) {
-            const normalizedRating = Number(candidate.rating || 0);
-            if (Number.isFinite(normalizedRating) && normalizedRating > 0) {
-                candidate.rating = Math.min(5, Math.round(normalizedRating * 10) / 10);
+            const normalizedRating = normalizeCardRating(candidate.rating);
+            if (normalizedRating > 0) {
+                candidate.rating = normalizedRating;
             } else {
                 delete candidate.rating;
             }

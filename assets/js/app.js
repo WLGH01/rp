@@ -8322,9 +8322,9 @@ let removedProviderConfigCleared = false;
             if (window.RPHubModules?.characterSort?.normalizeCharacterRating) {
                 return window.RPHubModules.characterSort.normalizeCharacterRating(char?.rating);
             }
-            const rating = Number(char?.rating || 0);
+            const rating = Number(char?.rating);
             if (!Number.isFinite(rating) || rating <= 0) return 0;
-            return Math.min(5, Math.round(rating * 10) / 10);
+            return Math.min(10, Math.round(rating * 10) / 10);
         };
 
         const setCharacterSortMode = (mode) => {
@@ -13595,15 +13595,14 @@ let removedProviderConfigCleared = false;
         const setCharacterRating = (index, nextRating) => {
             const char = characters.value[index];
             if (!char) return;
-            const currentRating = getCharacterRating(char);
-            const normalizedNext = Math.max(0, Math.min(5, Math.round(Number(nextRating) || 0)));
-            const finalRating = (normalizedNext === 0 || normalizedNext === currentRating) ? 0 : normalizedNext;
+            const finalRating = getCharacterRating({ rating: nextRating });
             if (finalRating > 0) {
                 characters.value[index] = {
                     ...char,
                     rating: finalRating
                 };
-                showToast(`已评分 ${finalRating} 星`, 'success');
+                const label = finalRating === 10 ? '10' : finalRating.toFixed(1);
+                showToast(`已评分 ${label} 分`, 'success');
             } else {
                 characters.value[index] = {
                     ...char,

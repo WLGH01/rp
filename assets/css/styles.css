@@ -2673,42 +2673,129 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
 .char-grid-item.is-card-pressing { transform: scale(0.95); transition-duration: 120ms; }
 .char-grid-item.is-card-releasing { transform: scale(1); transition: transform 0.45s var(--ease-spring); }
 .char-grid-item .character-card-actions > button { transition: transform var(--dur-3) var(--ease-spring), background-color var(--dur-2) ease, color var(--dur-2) ease; }
-.character-card-rating {
+.character-card-rating-pill {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: 4px;
     width: fit-content;
-    padding: 3px 7px;
+    padding: 3px 8px;
     border-radius: 9999px;
-    background: rgba(12, 12, 22, 0.42);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(12, 12, 22, 0.45);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    color: rgba(255, 255, 255, 0.78);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.2;
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
+    transition: transform var(--dur-2) var(--ease-spring), background-color var(--dur-2) ease, border-color var(--dur-2) ease, color var(--dur-2) ease;
 }
-.character-card-rating.is-rated {
-    background: rgba(12, 12, 22, 0.56);
-    border-color: rgba(251, 191, 36, 0.35);
-}
-.character-card-rating__star {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 1px;
-    border-radius: 9999px;
-    color: rgba(255, 255, 255, 0.45);
-    background: transparent;
-    transition: transform var(--dur-2) var(--ease-spring), color var(--dur-2) ease;
-}
-.character-card-rating__star:hover { transform: scale(1.16); color: #fcd34d; }
-.character-card-rating__star:active { transform: scale(0.92); }
-.character-card-rating__star.is-filled { color: #fbbf24; }
-.character-card-rating__score {
-    margin-left: 3px;
-    font-size: 10px;
-    font-weight: 700;
-    line-height: 1;
+.character-card-rating-pill:hover {
+    background: rgba(12, 12, 22, 0.72);
+    border-color: rgba(251, 191, 36, 0.55);
     color: #fde68a;
-    letter-spacing: 0.02em;
+}
+.character-card-rating-pill:active { transform: scale(0.95); }
+.character-card-rating-pill.is-rated {
+    background: rgba(12, 12, 22, 0.65);
+    border-color: rgba(251, 191, 36, 0.48);
+    color: #fbbf24;
+}
+.character-card-rating-pill__value {
+    color: #fef3c7;
+    font-variant-numeric: tabular-nums;
+}
+.character-card-rating-pill__placeholder {
+    font-size: 10px;
+    font-weight: 600;
+}
+.character-card-rating-popover {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    z-index: 35;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 14px;
+    background: rgba(16, 18, 28, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    color: #fff;
+}
+.character-card-rating-popover__row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.character-card-rating-popover__input {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.1);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    outline: none;
+}
+.character-card-rating-popover__input:focus {
+    border-color: #fbbf24;
+    background: rgba(255, 255, 255, 0.16);
+}
+.character-card-rating-popover__input::placeholder { color: rgba(255, 255, 255, 0.45); }
+.character-card-rating-popover__save,
+.character-card-rating-popover__clear {
+    flex-shrink: 0;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 8px;
+    font-size: 11px;
+    font-weight: 700;
+    transition: background-color var(--dur-2) ease, transform var(--dur-2) var(--ease-spring);
+}
+.character-card-rating-popover__save {
+    background: #f59e0b;
+    color: #111827;
+}
+.character-card-rating-popover__save:hover { background: #fbbf24; }
+.character-card-rating-popover__clear {
+    background: rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.82);
+}
+.character-card-rating-popover__clear:hover { background: rgba(239, 68, 68, 0.78); color: #fff; }
+.character-card-rating-popover__presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+.character-card-rating-popover__chip {
+    padding: 3px 7px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    background: rgba(255, 255, 255, 0.1);
+    color: rgba(255, 255, 255, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    transition: background-color var(--dur-2) ease, color var(--dur-2) ease, border-color var(--dur-2) ease;
+}
+.character-card-rating-popover__chip:hover {
+    background: rgba(251, 191, 36, 0.25);
+    border-color: rgba(251, 191, 36, 0.45);
+    color: #fde68a;
+}
+.character-card-rating-popover__chip.is-active {
+    background: #fbbf24;
+    border-color: #fbbf24;
+    color: #111827;
 }
 
 /* The deck reuses the regular card and its management actions. */
@@ -2831,10 +2918,41 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
 .character-card--deck .text-\[8px\] { font-size: 10px; }
 .character-card--deck button { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; background: rgba(12, 12, 24, 0.4); }
 .character-card--deck button:hover { background: rgba(12, 12, 24, 0.72); }
-.character-card--deck .character-card-rating__star { display: inline-flex; width: auto; height: auto; padding: 2px; background: transparent; }
-.character-card--deck .character-card-rating__star:hover { background: transparent; }
-.character-card--deck .character-card-rating__star svg { width: 15px; height: 15px; }
-.character-card--deck .character-card-rating__score { font-size: 11px; }
+.character-card--deck .character-card-rating-pill {
+    display: inline-flex;
+    width: fit-content;
+    height: auto;
+    padding: 4px 10px;
+    font-size: 12px;
+    background: rgba(12, 12, 22, 0.55);
+}
+.character-card--deck .character-card-rating-pill:hover { background: rgba(12, 12, 22, 0.78); }
+.character-card--deck .character-card-rating-popover button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: auto;
+    height: auto;
+}
+.character-card--deck .character-card-rating-popover .character-card-rating-popover__save {
+    height: 30px;
+    padding: 0 10px;
+    background: #f59e0b;
+}
+.character-card--deck .character-card-rating-popover .character-card-rating-popover__save:hover { background: #fbbf24; }
+.character-card--deck .character-card-rating-popover .character-card-rating-popover__clear {
+    height: 30px;
+    padding: 0 10px;
+    background: rgba(255, 255, 255, 0.12);
+}
+.character-card--deck .character-card-rating-popover .character-card-rating-popover__clear:hover { background: rgba(239, 68, 68, 0.78); }
+.character-card--deck .character-card-rating-popover .character-card-rating-popover__chip {
+    padding: 3px 8px;
+    background: rgba(255, 255, 255, 0.1);
+}
+.character-card--deck .character-card-rating-popover .character-card-rating-popover__chip.is-active {
+    background: #fbbf24;
+}
 .character-card--deck > .absolute.top-3.right-3 { transition: opacity var(--dur-3) ease; }
 .character-deck__item:not(.is-focused) .character-card--deck > .absolute.top-3.right-3 { opacity: 0; }
 .character-deck__peek { position: absolute; inset: 0; width: 100%; border-radius: 22px; cursor: pointer; }
