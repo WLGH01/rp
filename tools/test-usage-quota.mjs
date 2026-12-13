@@ -149,9 +149,9 @@ await checkAsync('useTokenUsage 支持按模型筛选与按模型分组统计（
     });
     const now = Date.now();
     usage.tokenUsageHistory.value = [
-        { id: '1', timestamp: now - 1000, type: 'chat', model: 'gemini-4', providerId: 'antigravity-acp', providerKind: 'acp', storyScopeId: 'char-1::main', inputTokens: 1000, cacheReadTokens: 800, outputTokens: 200 },
-        { id: '2', timestamp: now - 2000, type: 'chat', model: 'deepseek-chat', providerId: 'deepseek', providerKind: 'deepseek', storyScopeId: 'char-1::main', inputTokens: 2000, cacheReadTokens: 1000, outputTokens: 500 },
-        { id: '3', timestamp: now - 3000, type: 'summary', model: 'gemini-4', providerId: 'relay-1', providerKind: 'openai', storyScopeId: 'char-2::main', inputTokens: 500, cacheReadTokens: 0, outputTokens: 100 }
+        { id: '1', timestamp: now - 1000, type: 'chat', model: 'gemini-4', providerId: 'antigravity-acp', providerKind: 'acp', storyScopeId: 'char-1::main', chatLabel: '角色一', inputTokens: 1000, cacheReadTokens: 800, outputTokens: 200, ttftMs: 250, tokensPerSec: 40.5, turnMode: 'incremental' },
+        { id: '2', timestamp: now - 2000, type: 'chat', model: 'deepseek-chat', providerId: 'deepseek', providerKind: 'deepseek', storyScopeId: 'char-1::main', chatLabel: '角色一', inputTokens: 2000, cacheReadTokens: 1000, outputTokens: 500, ttftMs: 550, tokensPerSec: 25.5 },
+        { id: '3', timestamp: now - 3000, type: 'summary', model: 'gemini-4', providerId: 'relay-1', providerKind: 'openai', storyScopeId: 'char-2::main', chatLabel: '角色二', inputTokens: 500, cacheReadTokens: 0, outputTokens: 100 }
     ];
     assert.equal(usage.tokenUsageModelBreakdown.value.length, 2);
     assert.equal(usage.tokenUsageModelBreakdown.value[0].key, 'deepseek-chat');
@@ -159,6 +159,12 @@ await checkAsync('useTokenUsage 支持按模型筛选与按模型分组统计（
     assert.equal(usage.tokenUsageModelBreakdown.value[1].key, 'gemini-4');
     assert.equal(usage.tokenUsageModelBreakdown.value[1].isCurrent, true);
     assert.equal(usage.tokenUsageModelBreakdown.value[1].stats.totalTokens, 1800);
+    assert.equal(usage.tokenUsageStats.value.avgTtftMs, 400);
+    assert.equal(usage.tokenUsageStats.value.avgTokensPerSec, 33);
+    assert.equal(usage.tokenUsageStats.value.acpReuseRate, 100);
+    assert.equal(usage.tokenUsageChatBreakdown.value.length, 2);
+    assert.equal(usage.tokenUsageChatBreakdown.value[0].label, '角色一');
+    assert.ok(usage.tokenUsageTrend.value.buckets.length >= 1);
 
     usage.tokenUsageModelFilter.value = '__current__';
     assert.equal(usage.filteredTokenUsageHistory.value.length, 1, '当前模型应按 model + providerId 排除不同渠道同名模型');
@@ -348,6 +354,12 @@ await checkAsync('index.html 与 app.js 正确将额度/用量放在底部分支
 
     assert.ok(!appJs.includes('refreshAcpStatus({ includeQuota: true'), 'app.js 不应存在自动触发 includeQuota: true 的 refreshAcpStatus 调用');
     assert.ok(!acpRuntimeJs.includes('this.getStatus({ includeQuota: true'), 'acp-runtime.js 登录流程不得自动触发 includeQuota: true');
+
+    // 4) 控制台三页签、缓存保鲜估算、调用明细与诊断日志接线
+    assert.ok(uiComponentsJs.includes('usage-console-tabs') && uiComponentsJs.includes('ACP 诊断日志'), 'TokenUsageView 必须提供用量概览/调用明细/诊断日志三页签');
+    assert.ok(uiComponentsJs.includes('前缀缓存保鲜估算') && uiComponentsJs.includes('ACP 上下文窗口占用'), 'TokenUsageView 必须展示缓存保鲜估算与上下文窗口占用');
+    assert.ok(indexHtml.includes('acpCacheFreshnessDisplay') && indexHtml.includes(':console-tab="acpConsoleTab"'), 'index.html 必须接线缓存保鲜与控制台页签');
+    assert.ok(appJs.includes('refreshAcpUsageDashboard') && appJs.includes('refreshAcpDiagnosticLogs'), 'app.js 必须实现按需刷新的看板与诊断日志方法');
 });
 
 console.log(`\n结果: ${failed === 0 ? '通过' : '失败'} — ${passed}/${passed + failed} 项断言`);

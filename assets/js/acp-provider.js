@@ -266,6 +266,69 @@
         });
     };
 
+    const fetchUsageDashboard = ({ endpoint = '', bridgeToken = '', period = 'today', model = '', conversationKey = '', signal } = {}) => {
+        const base = resolveAcpBaseUrl(endpoint);
+        const params = new URLSearchParams();
+        if (period) params.set('period', String(period));
+        if (model) params.set('model', String(model));
+        if (conversationKey) params.set('conversationKey', String(conversationKey));
+        const qs = params.toString();
+        return fetchControlJson(`${base}/usage${qs ? `?${qs}` : ''}`, {
+            method: 'GET',
+            bridgeToken,
+            timeoutMs: 15000,
+            signal
+        });
+    };
+
+    const clearUsageLedger = ({ endpoint = '', bridgeToken = '', signal } = {}) => {
+        const base = resolveAcpBaseUrl(endpoint);
+        return fetchControlJson(`${base}/usage/clear`, {
+            method: 'POST',
+            bridgeToken,
+            body: {},
+            timeoutMs: 10000,
+            signal
+        });
+    };
+
+    const fetchDiagnosticLogs = ({ endpoint = '', bridgeToken = '', level = 'all', category = 'all', limit = 200, signal } = {}) => {
+        const base = resolveAcpBaseUrl(endpoint);
+        const params = new URLSearchParams();
+        if (level) params.set('level', String(level));
+        if (category) params.set('category', String(category));
+        if (limit) params.set('limit', String(limit));
+        const qs = params.toString();
+        return fetchControlJson(`${base}/logs${qs ? `?${qs}` : ''}`, {
+            method: 'GET',
+            bridgeToken,
+            timeoutMs: 10000,
+            signal
+        });
+    };
+
+    const clearDiagnosticLogs = ({ endpoint = '', bridgeToken = '', signal } = {}) => {
+        const base = resolveAcpBaseUrl(endpoint);
+        return fetchControlJson(`${base}/logs/clear`, {
+            method: 'POST',
+            bridgeToken,
+            body: {},
+            timeoutMs: 10000,
+            signal
+        });
+    };
+
+    const setDiagnosticDebug = ({ endpoint = '', bridgeToken = '', enabled = false, signal } = {}) => {
+        const base = resolveAcpBaseUrl(endpoint);
+        return fetchControlJson(`${base}/logs/debug`, {
+            method: 'POST',
+            bridgeToken,
+            body: { enabled: Boolean(enabled) },
+            timeoutMs: 10000,
+            signal
+        });
+    };
+
     const sendCancel = (base, turnId, bridgeToken = '') => {
         if (!turnId) return;
         const cancelUrl = `${base}/cancel`;
@@ -301,13 +364,25 @@
             finishReason: null,
             isStream: false,
             acpSessionId: '',
-            acpSessionReused: false
+            shortSessionId: '',
+            acpSessionReused: false,
+            ttftMs: null,
+            generationMs: null,
+            tokensPerSec: null,
+            contextUsage: null,
+            turnMode: '',
+            sessionRecreated: false,
+            recreateReason: '',
+            prefixChanged: false,
+            chunkCount: 1,
+            promptBytes: null
         };
 
         options.onBeforeRequest?.();
 
         const controller = new AbortController();
         let timedOut = false;
+        let firstTokenAt = 0;
         let idleTimer = null;
         const touch = () => {
             clearTimeout(idleTimer);
@@ -346,6 +421,7 @@
                     messages: Array.isArray(options.messages) ? options.messages : [],
                     reasoningEffort: String(options.reasoningEffort || ''),
                     assistantName: String(options.assistantName || ''),
+                    chatLabel: String(options.chatLabel || ''),
                     resetSession: Boolean(options.resetSession),
                     deduplicateTrailingNotes: Boolean(options.deduplicateTrailingNotes),
                     trailingDedupMode: String(options.trailingDedupMode || ''),
@@ -379,12 +455,24 @@
                 result.usage = data.usage || null;
                 result.finishReason = data.stopReason || 'end_turn';
                 result.acpSessionId = String(data.sessionId || '');
+                result.shortSessionId = String(data.shortSessionId || '');
                 result.acpSessionReused = Boolean(data.sessionReused);
+                result.ttftMs = Number.isFinite(Number(data.ttftMs)) ? Number(data.ttftMs) : null;
+                result.generationMs = Number.isFinite(Number(data.generationMs)) ? Number(data.generationMs) : null;
+                result.tokensPerSec = Number.isFinite(Number(data.tokensPerSec)) ? Number(data.tokensPerSec) : null;
+                result.contextUsage = data.contextUsage || null;
+                result.turnMode = String(data.turnMode || '');
+                result.sessionRecreated = Boolean(data.sessionRecreated);
+                result.recreateReason = String(data.recreateReason || '');
+                result.prefixChanged = Boolean(data.prefixChanged);
+                result.chunkCount = Number(data.chunkCount) || 1;
+                result.promptBytes = Number.isFinite(Number(data.promptBytes)) ? Number(data.promptBytes) : null;
                 if (result.acpSessionId) {
                     options.onSession?.({
                         sessionId: result.acpSessionId,
                         reused: result.acpSessionReused,
-                        modelId: String(data.modelId || options.model || '')
+                        modelId: String(data.modelId || options.model || ''),
+                        recreateReason: result.recreateReason
                     });
                 }
                 return result;
@@ -429,12 +517,20 @@
                 if (eventName === 'session') {
                     result.acpSessionId = String(payload.sessionId || '');
                     result.acpSessionReused = Boolean(payload.reused);
+                    if (payload.recreateReason) result.recreateReason = String(payload.recreateReason);
                     options.onSession?.(payload);
+                    return;
+                }
+                if (eventName === 'chunked') {
+                    result.chunkCount = Number(payload.chunkCount) || result.chunkCount;
+                    result.promptBytes = Number.isFinite(Number(payload.totalBytes)) ? Number(payload.totalBytes) : result.promptBytes;
+                    options.onChunked?.(payload);
                     return;
                 }
                 if (eventName === 'thought') {
                     const text = String(payload.text || '');
                     if (text) {
+                        if (!firstTokenAt) firstTokenAt = Date.now();
                         receivedPayload = true;
                         result.reasoning += text;
                         pendingReasoning += text;
@@ -444,9 +540,19 @@
                 if (eventName === 'text') {
                     const text = String(payload.text || '');
                     if (text) {
+                        if (!firstTokenAt) firstTokenAt = Date.now();
                         receivedPayload = true;
                         result.content += text;
                         pendingContent += text;
+                    }
+                    return;
+                }
+                if (eventName === 'context_usage') {
+                    const used = Number(payload.used) || 0;
+                    const size = Number(payload.size) || 0;
+                    if (size > 0) {
+                        result.contextUsage = { used, size };
+                        options.onContextUsage?.(result.contextUsage);
                     }
                     return;
                 }
@@ -460,7 +566,21 @@
                     result.finishReason = payload.stopReason || result.finishReason || 'end_turn';
                     if (payload.usage) result.usage = payload.usage;
                     if (payload.sessionId) result.acpSessionId = String(payload.sessionId);
+                    if (payload.shortSessionId) result.shortSessionId = String(payload.shortSessionId);
                     if (typeof payload.sessionReused === 'boolean') result.acpSessionReused = payload.sessionReused;
+                    if (Number.isFinite(Number(payload.ttftMs))) result.ttftMs = Number(payload.ttftMs);
+                    if (Number.isFinite(Number(payload.generationMs))) result.generationMs = Number(payload.generationMs);
+                    if (Number.isFinite(Number(payload.tokensPerSec))) result.tokensPerSec = Number(payload.tokensPerSec);
+                    if (payload.contextUsage && Number(payload.contextUsage.size) > 0) {
+                        result.contextUsage = payload.contextUsage;
+                        options.onContextUsage?.(payload.contextUsage);
+                    }
+                    if (payload.turnMode) result.turnMode = String(payload.turnMode);
+                    if (typeof payload.sessionRecreated === 'boolean') result.sessionRecreated = payload.sessionRecreated;
+                    if (payload.recreateReason) result.recreateReason = String(payload.recreateReason);
+                    if (typeof payload.prefixChanged === 'boolean') result.prefixChanged = payload.prefixChanged;
+                    if (Number.isFinite(Number(payload.chunkCount))) result.chunkCount = Number(payload.chunkCount);
+                    if (Number.isFinite(Number(payload.promptBytes))) result.promptBytes = Number(payload.promptBytes);
                     return;
                 }
                 if (eventName === 'error') {
@@ -533,10 +653,27 @@
             clearTimeout(idleTimer);
             options.signal?.removeEventListener('abort', onUserAbort);
             if (receivedPayload) {
+                const durationMs = Date.now() - startedAt;
+                const ttftMs = result.ttftMs !== null
+                    ? result.ttftMs
+                    : (firstTokenAt > 0 ? Math.max(0, firstTokenAt - startedAt) : null);
                 options.onUsage?.(result.usage, {
                     isStream: result.isStream,
-                    durationMs: Date.now() - startedAt,
-                    outputCharacters: result.content.length + result.reasoning.length
+                    durationMs,
+                    outputCharacters: result.content.length + result.reasoning.length,
+                    ttftMs,
+                    generationMs: result.generationMs,
+                    tokensPerSec: result.tokensPerSec,
+                    contextUsed: result.contextUsage?.used ?? null,
+                    contextSize: result.contextUsage?.size ?? null,
+                    turnMode: result.turnMode || (result.acpSessionReused ? 'incremental' : 'full'),
+                    sessionRecreated: result.sessionRecreated,
+                    recreateReason: result.recreateReason,
+                    prefixChanged: result.prefixChanged,
+                    chunkCount: result.chunkCount,
+                    promptBytes: result.promptBytes,
+                    shortSessionId: result.shortSessionId || (result.acpSessionId ? result.acpSessionId.slice(0, 12) : ''),
+                    stopReason: result.finishReason || ''
                 });
             }
         }
@@ -559,6 +696,11 @@
         cancelLogin,
         logout,
         resetSession,
+        fetchUsageDashboard,
+        clearUsageLedger,
+        fetchDiagnosticLogs,
+        clearDiagnosticLogs,
+        setDiagnosticDebug,
         requestChatCompletion
     });
 })();

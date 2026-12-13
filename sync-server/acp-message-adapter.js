@@ -447,6 +447,8 @@ export const planAcpTurn = ({
         });
         return {
             mode: 'reuse',
+            recreateReason: 'reuse',
+            prefixChanged: false,
             sessionId: previousSession.sessionId,
             systemPrompt,
             sessionSystemPrompt,
@@ -461,6 +463,14 @@ export const planAcpTurn = ({
         };
     }
 
+    let recreateReason = 'first_turn';
+    if (resetSession) {
+        recreateReason = 'reset';
+    } else if (previousSession && previousSession.sessionId) {
+        recreateReason = previousSession.systemHash !== systemHash ? 'system_changed' : 'history_diverged';
+    }
+    const prefixChanged = recreateReason === 'system_changed' || recreateReason === 'history_diverged';
+
     const sentSystemNoteHashes = collectSystemNoteHashes({
         entries: dialogueEntries,
         trailingNotes: trailingSystemNotes
@@ -473,6 +483,8 @@ export const planAcpTurn = ({
     });
     return {
         mode: 'fresh',
+        recreateReason,
+        prefixChanged,
         sessionId: '',
         systemPrompt,
         sessionSystemPrompt,
@@ -530,17 +542,29 @@ export const normalizeAcpUsage = (usage) => {
         ?? usage.prompt_tokens_details?.cached_tokens
         ?? 0
     ) || 0;
+    const cachedWriteTokens = Number(
+        usage.cachedWriteTokens
+        ?? usage.cached_write_tokens
+        ?? usage.cacheCreationInputTokens
+        ?? usage.cache_creation_input_tokens
+        ?? usage.cacheCreationTokens
+        ?? usage.cache_creation_tokens
+        ?? usage.prompt_tokens_details?.cache_write_tokens
+        ?? usage.prompt_tokens_details?.cache_creation_tokens
+        ?? 0
+    ) || 0;
     const thoughtTokens = Number(usage.thoughtTokens ?? usage.thought_tokens ?? 0) || 0;
     const totalTokens = Number(usage.totalTokens ?? usage.total_tokens ?? (inputTokens + outputTokens + cachedReadTokens)) || 0;
 
-    if (!inputTokens && !outputTokens && !cachedReadTokens && !thoughtTokens && !totalTokens) return null;
+    if (!inputTokens && !outputTokens && !cachedReadTokens && !cachedWriteTokens && !thoughtTokens && !totalTokens) return null;
 
     return {
         prompt_tokens: inputTokens + cachedReadTokens,
         completion_tokens: outputTokens,
         total_tokens: totalTokens,
         prompt_tokens_details: {
-            cached_tokens: cachedReadTokens
+            cached_tokens: cachedReadTokens,
+            ...(cachedWriteTokens > 0 ? { cache_write_tokens: cachedWriteTokens } : {})
         },
         completion_tokens_details: {
             reasoning_tokens: thoughtTokens

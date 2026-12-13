@@ -2443,6 +2443,8 @@
             modelFilterLabel: { type: String, default: '全部模型' },
             modelFilterOptions: { type: Array, default: () => [] },
             modelBreakdown: { type: Array, default: () => [] },
+            chatBreakdown: { type: Array, default: () => [] },
+            trend: { type: Object, default: () => ({ granularity: 'day', buckets: [], peakBucket: null }) },
             timeFilter: { type: String, default: 'all' },
             showTimeFilter: Boolean,
             timeFilterLabel: { type: String, default: '' },
@@ -2453,6 +2455,10 @@
             page: { type: Number, default: 1 },
             pageCount: { type: Number, default: 1 },
             helpTopic: { type: String, default: '' },
+            consoleTab: { type: String, default: 'overview' },
+            acpState: { type: Object, default: () => ({}) },
+            acpCacheFreshness: { type: Object, default: () => ({}) },
+            isAcpActive: { type: Boolean, default: false },
             formatAggregate: { type: Function, required: true },
             formatCount: { type: Function, required: true },
             formatTime: { type: Function, required: true },
@@ -2460,19 +2466,50 @@
             getUncachedInput: { type: Function, required: true },
             getCacheHitRate: { type: Function, default: () => null },
             formatCacheHitRate: { type: Function, default: (v) => (Number.isFinite(v) ? `${v.toFixed(1)}%` : '—') },
-            classifyProvider: { type: Function, default: () => 'openai' }
+            classifyProvider: { type: Function, default: () => 'openai' },
+            formatQuotaReset: { type: Function, default: () => '' },
+            formatShortClock: { type: Function, default: () => '' }
         },
         emits: [
             'menu', 'clear', 'update:filter', 'update:chat-scope', 'update:model-filter', 'update:show-model-filter',
             'update:time-filter', 'update:show-time-filter',
-            'update:page', 'update:help-topic'
+            'update:page', 'update:help-topic', 'update:console-tab',
+            'refresh-acp-quota', 'refresh-acp-usage',
+            'refresh-acp-logs', 'clear-acp-logs', 'toggle-acp-debug', 'copy-acp-report',
+            'update:acp-log-level', 'update:acp-log-category'
         ],
         setup(props) {
+            const consoleTabs = Object.freeze([
+                { id: 'overview', label: '用量概览' },
+                { id: 'details', label: '调用明细' },
+                { id: 'logs', label: 'ACP 诊断日志' }
+            ]);
+            const rankingMode = ref('model'); // 'model' | 'chat'
+            const expandedRecordId = ref('');
+            const expandedLogId = ref('');
             const filterOptions = Object.freeze([
                 { value: 'all', label: '全部', position: '' },
                 { value: 'chat', label: '主对话', position: 'is-position-2' },
                 { value: 'memory', label: '记忆系统', position: 'is-position-3' },
                 { value: 'variables', label: '变量分析', position: 'is-position-4' }
+            ]);
+            const logLevelOptions = Object.freeze([
+                { value: 'all', label: '全部' },
+                { value: 'error', label: '错误' },
+                { value: 'warn', label: '警告+' },
+                { value: 'info', label: '信息' },
+                { value: 'debug', label: 'Debug' }
+            ]);
+            const logCategoryOptions = Object.freeze([
+                { value: 'all', label: '全部分类' },
+                { value: 'turn', label: '对话轮次' },
+                { value: 'diff', label: '增量/分片' },
+                { value: 'session', label: '会话管理' },
+                { value: 'quota', label: '额度查询' },
+                { value: 'auth', label: '授权登录' },
+                { value: 'guard', label: '安全护栏' },
+                { value: 'error', label: '异常报错' },
+                { value: 'system', label: '系统事件' }
             ]);
             // The meter splits the total into tokens sent fresh, tokens the cache served and tokens returned.
             const parts = computed(() => [
@@ -2482,16 +2519,94 @@
             ]);
             const total = computed(() => parts.value.reduce((sum, part) => sum + (part.value || 0), 0));
             const totalReports = computed(() => parts.value.reduce((sum, part) => sum + (part.reports || 0), 0));
+            const trendMaxTokens = computed(() => {
+                const buckets = Array.isArray(props.trend?.buckets) ? props.trend.buckets : [];
+                let max = 0;
+                for (const b of buckets) {
+                    if ((b?.totalTokens || 0) > max) max = b.totalTokens;
+                }
+                return max;
+            });
+            const showAcpConsoleCard = computed(() => (
+                props.isAcpActive
+                || Boolean(props.acpState?.authenticated)
+                || Boolean(props.acpState?.lastSessionId)
+                || (Array.isArray(props.acpState?.quota) && props.acpState.quota.length > 0)
+                || (props.stats?.acpCalls || 0) > 0
+            ));
+            const contextUsagePercent = computed(() => {
+                const ctx = props.acpState?.lastContextUsage;
+                if (!ctx || !(Number(ctx.size) > 0)) return null;
+                return Math.min(100, Math.max(0, Math.round((Number(ctx.used || 0) / Number(ctx.size)) * 1000) / 10));
+            });
             const formatDuration = (value) => {
                 if (!Number.isFinite(value)) return '';
                 if (value < 1000) return `${Math.round(value)}ms`;
                 return `${Number((value / 1000).toFixed(1))}s`;
             };
             const formatOutputSpeed = (record) => {
+                if (Number.isFinite(record?.tokensPerSec) && record.tokensPerSec > 0) {
+                    return `${record.tokensPerSec.toFixed(1)} tok/s`;
+                }
                 if (record?.isStream !== true
                     || !Number.isFinite(record?.durationMs) || record.durationMs <= 0
                     || !Number.isFinite(record?.outputCharacters) || record.outputCharacters <= 0) return '';
                 return `${Math.round(record.outputCharacters * 1000 / record.durationMs)} 字/s`;
+            };
+            const formatBytes = (bytes) => {
+                if (!Number.isFinite(bytes) || bytes <= 0) return '—';
+                if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+                if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+                return `${bytes} B`;
+            };
+            const formatRecreateReason = (reason) => {
+                const map = {
+                    reuse: '前缀一致 · 增量复用',
+                    first_turn: '首轮对话 · 新建会话',
+                    reset: '手动重置 / 换新会话',
+                    system_changed: '系统设定变更 · 重建会话',
+                    history_diverged: '历史编辑/重抽分叉 · 重建会话',
+                    image_config_changed: '生图配置变更 · 重建会话',
+                    session_expired: '会话过期 · 自动重建'
+                };
+                return map[String(reason || '')] || (reason || '—');
+            };
+            const getLocalDayKey = (ts) => {
+                const d = new Date(Number(ts));
+                if (Number.isNaN(d.getTime())) return '';
+                return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+            };
+            const formatDayDividerLabel = (ts) => {
+                const key = getLocalDayKey(ts);
+                if (!key) return '';
+                const now = new Date();
+                const todayKey = getLocalDayKey(now.getTime());
+                const yesterday = new Date(now);
+                yesterday.setDate(now.getDate() - 1);
+                const yesterdayKey = getLocalDayKey(yesterday.getTime());
+                if (key === todayKey) return '今天';
+                if (key === yesterdayKey) return '昨天';
+                return key.slice(5);
+            };
+            const groupedRecords = computed(() => {
+                const list = Array.isArray(props.records) ? props.records : [];
+                const todayKey = getLocalDayKey(Date.now());
+                let prevKey = '';
+                return list.map((record, idx) => {
+                    const dayKey = getLocalDayKey(record?.timestamp);
+                    const showDivider = Boolean(dayKey && ((idx === 0 && dayKey !== todayKey) || (prevKey && dayKey !== prevKey)));
+                    if (dayKey) prevKey = dayKey;
+                    return {
+                        record,
+                        dayDivider: showDivider ? formatDayDividerLabel(record?.timestamp) : ''
+                    };
+                });
+            });
+            const getCacheHitTier = (rate) => {
+                if (!Number.isFinite(rate)) return 'none';
+                if (rate >= 70) return 'high';
+                if (rate >= 30) return 'mid';
+                return 'low';
             };
             const getCategoryProviderLabel = (kind) => {
                 if (kind === 'acp') return 'ACP';
@@ -2502,15 +2617,52 @@
                 const isSelected = props.modelFilter === item.key || (props.modelFilter === '__current__' && item.isCurrent);
                 return isSelected ? 'all' : item.key;
             };
+            const toggleExpandedRecord = (id) => {
+                expandedRecordId.value = expandedRecordId.value === id ? '' : id;
+            };
+            const toggleExpandedLog = (id) => {
+                expandedLogId.value = expandedLogId.value === id ? '' : id;
+            };
+            const formatClockFull = (ts) => {
+                const d = new Date(Number(ts));
+                if (Number.isNaN(d.getTime())) return '—';
+                return d.toLocaleTimeString('zh-CN', { hour12: false });
+            };
+            const formatLogLevelLabel = (level) => {
+                const map = { error: '错误', warn: '警告', info: '信息', debug: 'Debug' };
+                return map[String(level || 'info')] || '信息';
+            };
+            const formatLogCategoryLabel = (cat) => {
+                const found = logCategoryOptions.find(o => o.value === cat);
+                return found ? found.label : (cat || '系统');
+            };
             return {
+                consoleTabs,
+                rankingMode,
+                expandedRecordId,
+                expandedLogId,
                 filterOptions,
+                logLevelOptions,
+                logCategoryOptions,
+                showAcpConsoleCard,
+                contextUsagePercent,
+                trendMaxTokens,
+                groupedRecords,
                 formatDuration,
                 formatOutputSpeed,
+                formatBytes,
+                formatRecreateReason,
+                getCacheHitTier,
+                formatClockFull,
+                formatLogLevelLabel,
+                formatLogCategoryLabel,
                 formatQuota: quota => `¥${(Math.trunc(quota / 500000 * 10000) / 10000).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`,
                 getCategoryProviderLabel,
                 getProviderBadgeLabel: (record) => getCategoryProviderLabel(props.classifyProvider(record)),
                 parts,
                 toggleModelBreakdownFilter,
+                toggleExpandedRecord,
+                toggleExpandedLog,
                 total,
                 totalReports,
                 typeLabels: Object.fromEntries(filterOptions.map(option => [option.value, option.label]))
@@ -2518,7 +2670,7 @@
         },
         template: `
             <div v-if="show" class="management-view">
-                <settings-page-header title="用量统计" @menu="$emit('menu')">
+                <settings-page-header title="用量与控制台" @menu="$emit('menu')">
                     <template #icon>
                         <svg class="w-6 h-6 md:w-7 md:h-7 mr-2 text-primary-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 19V9m5 10V5m5 14v-7m5 7V3M3 21h18"></path>
@@ -2532,7 +2684,21 @@
                     </button>
                 </settings-page-header>
 
-                <div class="usage-toolbar">
+                <!-- 控制台顶栏 Tab 切换 -->
+                <div class="usage-console-tabs" role="tablist" aria-label="控制台视图">
+                    <button v-for="tab in consoleTabs" :key="tab.id" type="button" role="tab"
+                        :aria-selected="consoleTab === tab.id"
+                        class="usage-console-tab"
+                        :class="{ 'is-active': consoleTab === tab.id }"
+                        @click="$emit('update:console-tab', tab.id)">
+                        <span>{{ tab.label }}</span>
+                        <span v-if="tab.id === 'details' && filteredCount > 0" class="usage-console-tab__badge">{{ filteredCount }}</span>
+                        <span v-if="tab.id === 'logs' && acpState.diagnosticErrorCount > 0" class="usage-console-tab__badge is-error">{{ acpState.diagnosticErrorCount }}</span>
+                    </button>
+                </div>
+
+                <!-- 通用筛选工具栏（概览与明细共用） -->
+                <div v-if="consoleTab !== 'logs'" class="usage-toolbar">
                     <div class="segmented-switch segmented-switch--compact segmented-switch--four min-w-0 flex-1">
                         <div class="segmented-switch__indicator" :class="filterOptions.find(option => option.value === filter)?.position"></div>
                         <button v-for="option in filterOptions" :key="option.value" type="button"
@@ -2605,108 +2771,376 @@
                     </div>
                 </div>
 
-                <section class="summary-card" aria-label="用量概览">
-                    <dl class="summary-facts">
-                        <div>
-                            <dt>
-                                总用量
-                                <settings-help topic="totalTokens" :open-topic="helpTopic" label="查看总用量说明" icon-class=""
-                                    @toggle="$emit('update:help-topic', $event)">
-                                    汇总当前类型和时间筛选范围内，输入 Token（包括缓存读取）与输出 Token 的总和。
-                                </settings-help>
-                            </dt>
-                            <dd>{{ formatAggregate(total, totalReports) }}<small>tokens</small></dd>
-                        </div>
-                        <div><dt>请求</dt><dd>{{ filteredCount }}<small>次</small></dd></div>
-                        <div><dt>缓存命中率</dt><dd>{{ formatCacheHitRate(stats.cacheHitRate) }}</dd></div>
-                    </dl>
-                    <div class="usage-meter" aria-hidden="true">
-                        <span v-for="part in parts" :key="part.key" :class="'usage-tone--' + part.key" :style="{ flexGrow: part.value || 0 }"></span>
-                    </div>
-                    <ul class="usage-legend">
-                        <li v-for="part in parts" :key="part.key">
-                            <i class="usage-swatch" :class="'usage-tone--' + part.key"></i>{{ part.label }}<b>{{ formatAggregate(part.value, part.reports) }}</b>
-                        </li>
-                    </ul>
-                </section>
-
-                <template v-if="modelBreakdown.length > 0">
-                    <div class="list-heading">
-                        <h3>按模型统计</h3>
-                        <span>共 {{ modelBreakdown.length }} 个模型 · 点击可筛选</span>
-                    </div>
-                    <div class="usage-model-grid">
-                        <button v-for="item in modelBreakdown" :key="item.key" type="button"
-                            class="usage-model-card"
-                            :class="{ 'is-active': modelFilter === item.key || (modelFilter === '__current__' && item.isCurrent) }"
-                            @click="$emit('update:model-filter', toggleModelBreakdownFilter(item))">
-                            <div class="usage-model-card__head">
-                                <div class="usage-model-card__title-wrap">
-                                    <span class="usage-model-card__name" :title="item.label">{{ item.label }}</span>
-                                    <span v-if="item.isCurrent" class="usage-model-card__current">当前</span>
-                                </div>
-                                <span class="usage-provider-tag" :class="'usage-provider-tag--' + item.providerCategory">{{ getCategoryProviderLabel(item.providerCategory) }}</span>
+                <!-- ==================== Tab 1: 用量概览 ==================== -->
+                <template v-if="consoleTab === 'overview'">
+                    <section class="summary-card" aria-label="用量概览">
+                        <dl class="summary-facts">
+                            <div>
+                                <dt>
+                                    总用量
+                                    <settings-help topic="totalTokens" :open-topic="helpTopic" label="查看总用量说明" icon-class=""
+                                        @toggle="$emit('update:help-topic', $event)">
+                                        汇总当前类型和时间筛选范围内，输入 Token（包括缓存读取）与输出 Token 的总和。
+                                    </settings-help>
+                                </dt>
+                                <dd>{{ formatAggregate(total, totalReports) }}<small>tokens</small></dd>
                             </div>
-                            <div class="usage-model-card__metrics">
-                                <span class="usage-model-card__total">{{ formatAggregate(item.stats.totalTokens, item.stats.requests) }}<small>tokens</small></span>
-                                <span class="usage-model-card__meta">
-                                    {{ item.stats.requests }}次 · 命中 {{ formatCacheHitRate(item.stats.cacheHitRate) }}
-                                    <template v-if="item.stats.actualQuotaReports > 0"> · {{ formatQuota(item.stats.actualQuota) }}</template>
+                            <div><dt>请求</dt><dd>{{ filteredCount }}<small>次</small></dd></div>
+                            <div><dt>缓存命中率</dt><dd>{{ formatCacheHitRate(stats.cacheHitRate) }}</dd></div>
+                        </dl>
+                        <div class="usage-kpi-row">
+                            <div class="usage-kpi-chip">
+                                <span class="usage-kpi-chip__label">平均首字</span>
+                                <span class="usage-kpi-chip__val">{{ stats.avgTtftMs !== null && stats.avgTtftMs !== undefined ? formatDuration(stats.avgTtftMs) : '—' }}</span>
+                            </div>
+                            <div class="usage-kpi-chip">
+                                <span class="usage-kpi-chip__label">平均速度</span>
+                                <span class="usage-kpi-chip__val">{{ stats.avgTokensPerSec ? stats.avgTokensPerSec.toFixed(1) + ' tok/s' : '—' }}</span>
+                            </div>
+                            <div class="usage-kpi-chip">
+                                <span class="usage-kpi-chip__label">思考 Token</span>
+                                <span class="usage-kpi-chip__val">{{ formatAggregate(stats.reasoningTokens || 0, stats.reasoningTokensReports || 0) }}</span>
+                            </div>
+                            <div class="usage-kpi-chip">
+                                <span class="usage-kpi-chip__label">ACP 复用率</span>
+                                <span class="usage-kpi-chip__val">{{ stats.acpReuseRate !== null && stats.acpReuseRate !== undefined ? stats.acpReuseRate.toFixed(1) + '%' : '—' }}</span>
+                            </div>
+                        </div>
+                        <div class="usage-meter" aria-hidden="true">
+                            <span v-for="part in parts" :key="part.key" :class="'usage-tone--' + part.key" :style="{ flexGrow: part.value || 0 }"></span>
+                        </div>
+                        <ul class="usage-legend">
+                            <li v-for="part in parts" :key="part.key">
+                                <i class="usage-swatch" :class="'usage-tone--' + part.key"></i>{{ part.label }}<b>{{ formatAggregate(part.value, part.reports) }}</b>
+                            </li>
+                            <li v-if="(stats.cacheWriteTokens || 0) > 0">
+                                <i class="usage-swatch usage-tone--write"></i>缓存写入<b>{{ formatAggregate(stats.cacheWriteTokens, stats.cacheWriteTokensReports) }}</b>
+                            </li>
+                        </ul>
+                    </section>
+
+                    <!-- ACP 状态、缓存保鲜估算与官方额度卡 -->
+                    <section v-if="showAcpConsoleCard" class="usage-acp-card" aria-label="ACP 缓存与额度状态">
+                        <div class="usage-acp-card__head">
+                            <div class="usage-acp-card__title">
+                                <span class="usage-provider-tag usage-provider-tag--acp">ACP</span>
+                                <strong>Antigravity 运行与缓存状态</strong>
+                                <span v-if="acpState.tierName" class="usage-acp-pill">{{ acpState.tierName }}</span>
+                                <span v-if="acpState.lastSessionId" class="usage-acp-pill" :class="acpState.lastSessionReused ? 'is-reused' : 'is-fresh'">
+                                    #{{ acpState.lastSessionId.slice(0, 8) }} · {{ acpState.lastSessionReused ? '增量复用' : '新会话' }}
                                 </span>
                             </div>
-                            <div class="usage-model-card__bar" aria-hidden="true">
-                                <span :style="{ width: (item.stats.totalTokens > 0 ? Math.max(3, Math.round(item.sharePercent)) : 0) + '%' }"></span>
+                            <div class="usage-acp-card__actions">
+                                <button type="button" class="usage-range-button" @click="$emit('refresh-acp-usage')" title="刷新缓存保鲜与上下文统计">
+                                    刷新缓存状态
+                                </button>
+                                <button type="button" class="usage-range-button" :disabled="acpState.quotaLoading || acpState.authBusy"
+                                    @click="$emit('refresh-acp-quota')" title="手动调用一次 agy usage 查询官方剩余额度">
+                                    {{ acpState.quotaLoading ? '查询中...' : (acpState.quota && acpState.quota.length ? '刷新额度' : '查询官方额度') }}
+                                </button>
                             </div>
-                            <div class="usage-model-card__breakdown">
-                                <span><i class="usage-swatch usage-tone--input"></i>入 {{ formatAggregate(item.stats.inputTokens, item.stats.inputTokensReports) }}</span>
-                                <span><i class="usage-swatch usage-tone--cache"></i>缓 {{ formatAggregate(item.stats.cacheReadTokens, item.stats.cacheReadTokensReports) }}</span>
-                                <span><i class="usage-swatch usage-tone--output"></i>出 {{ formatAggregate(item.stats.outputTokens, item.stats.outputTokensReports) }}</span>
-                                <span class="usage-model-card__share">{{ item.sharePercent.toFixed(1) }}%</span>
+                        </div>
+
+                        <div class="usage-acp-meters">
+                            <!-- 缓存保鲜度（方案 C） -->
+                            <div class="usage-acp-subcard">
+                                <div class="usage-acp-subcard__row">
+                                    <span class="usage-acp-subcard__label">前缀缓存保鲜估算</span>
+                                    <span class="usage-acp-freshness-badge" :class="'is-' + (acpCacheFreshness.state || 'unknown')">
+                                        {{ acpCacheFreshness.stateText || '待标定' }}
+                                    </span>
+                                </div>
+                                <div class="usage-acp-bar">
+                                    <span class="usage-acp-bar__fill" :class="'is-' + (acpCacheFreshness.state || 'unknown')"
+                                        :style="{ width: (acpCacheFreshness.percent || 0) + '%' }"></span>
+                                </div>
+                                <div class="usage-acp-subcard__meta">
+                                    <span>标定来源：{{ acpCacheFreshness.sourceLabel || '未标定' }}</span>
+                                    <span v-if="acpCacheFreshness.estimatedTtlSec">参考保鲜期 {{ Math.round(acpCacheFreshness.estimatedTtlSec / 60) }} 分钟</span>
+                                </div>
                             </div>
-                        </button>
+
+                            <!-- 上下文窗口占用 -->
+                            <div class="usage-acp-subcard">
+                                <div class="usage-acp-subcard__row">
+                                    <span class="usage-acp-subcard__label">ACP 上下文窗口占用</span>
+                                    <span class="font-mono text-xs font-semibold">
+                                        <template v-if="acpState.lastContextUsage && acpState.lastContextUsage.size > 0">
+                                            {{ formatCount(acpState.lastContextUsage.used) }} / {{ formatCount(acpState.lastContextUsage.size) }} ({{ contextUsagePercent }}%)
+                                        </template>
+                                        <template v-else>等待对话上报</template>
+                                    </span>
+                                </div>
+                                <div class="usage-acp-bar">
+                                    <span class="usage-acp-bar__fill"
+                                        :class="(contextUsagePercent || 0) >= 80 ? 'is-expired' : ((contextUsagePercent || 0) >= 60 ? 'is-expiring' : 'is-safe')"
+                                        :style="{ width: (contextUsagePercent || 0) + '%' }"></span>
+                                </div>
+                                <div class="usage-acp-subcard__meta">
+                                    <span>单轮输入超过 180 KB 自动四级语义分片防截断</span>
+                                    <span v-if="acpState.activeSessions > 0">活跃会话 {{ acpState.activeSessions }}</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div v-if="acpState.quotaError" class="usage-acp-alert">{{ acpState.quotaError }}</div>
+                        <div v-if="acpState.quota && acpState.quota.length" class="usage-acp-quota-grid">
+                            <div v-for="group in acpState.quota" :key="'console-q-' + group.name" class="usage-acp-quota-pool">
+                                <div class="usage-acp-quota-pool__name">{{ group.name }}</div>
+                                <div v-for="bucket in group.buckets" :key="'console-qb-' + bucket.id" class="usage-acp-quota-row">
+                                    <div class="usage-acp-quota-row__head">
+                                        <span>{{ bucket.window === 'weekly' ? '每周剩余' : (bucket.window === '5h' ? '5 小时剩余' : bucket.name) }}</span>
+                                        <span class="font-mono font-semibold">
+                                            {{ Math.round((Number(bucket.remainingFraction) || 0) * 100) }}%
+                                            <small v-if="formatQuotaReset(bucket.resetTime)">({{ formatQuotaReset(bucket.resetTime) }})</small>
+                                        </span>
+                                    </div>
+                                    <div class="usage-acp-bar">
+                                        <span class="usage-acp-bar__fill"
+                                            :class="(Number(bucket.remainingFraction) || 0) <= 0.15 ? 'is-expired' : ((Number(bucket.remainingFraction) || 0) <= 0.4 ? 'is-expiring' : 'is-safe')"
+                                            :style="{ width: Math.max(0, Math.min(100, Math.round((Number(bucket.remainingFraction) || 0) * 100))) + '%' }"></span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div v-if="acpState.quotaUpdatedAt" class="usage-acp-quota-time">
+                            额度更新于 {{ formatShortClock(acpState.quotaUpdatedAt) }}（手动触发 · 绝不后台轮询）
+                        </div>
+                    </section>
+
+                    <!-- 用量趋势图 -->
+                    <section v-if="trend.buckets && trend.buckets.length > 0" class="usage-trend-card" aria-label="用量趋势">
+                        <div class="usage-trend-card__head">
+                            <h3>{{ trend.granularity === 'hour' ? '24 小时趋势' : '每日用量趋势' }}</h3>
+                            <span v-if="trend.peakBucket" class="usage-trend-card__peak">
+                                峰值 {{ trend.peakBucket.label }} · {{ formatAggregate(trend.peakBucket.totalTokens, 1) }} ({{ trend.peakBucket.calls }}次)
+                            </span>
+                        </div>
+                        <div class="usage-trend-bars" role="img" aria-label="Token 用量趋势柱状图">
+                            <div v-for="bucket in trend.buckets" :key="'tb-' + bucket.key" class="usage-trend-bar-col"
+                                :title="bucket.label + ': ' + formatCount(bucket.totalTokens) + ' tokens (' + bucket.calls + ' 次)'">
+                                <div class="usage-trend-bar-track">
+                                    <span class="usage-trend-bar-fill"
+                                        :class="{ 'is-peak': trend.peakBucket && trend.peakBucket.key === bucket.key }"
+                                        :style="{ height: (trendMaxTokens > 0 && bucket.totalTokens > 0 ? Math.max(4, Math.round((bucket.totalTokens / trendMaxTokens) * 100)) : 0) + '%' }"></span>
+                                </div>
+                                <span class="usage-trend-bar-label">{{ bucket.label }}</span>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- 模型 / 对话排行切换 -->
+                    <template v-if="modelBreakdown.length > 0 || chatBreakdown.length > 0">
+                        <div class="list-heading">
+                            <div class="flex items-center gap-2">
+                                <h3>{{ rankingMode === 'model' ? '按模型统计' : '按对话统计' }}</h3>
+                                <div class="usage-rank-switch">
+                                    <button type="button" :class="{ 'is-active': rankingMode === 'model' }" @click="rankingMode = 'model'">模型</button>
+                                    <button type="button" :class="{ 'is-active': rankingMode === 'chat' }" @click="rankingMode = 'chat'">对话</button>
+                                </div>
+                            </div>
+                            <span v-if="rankingMode === 'model'">共 {{ modelBreakdown.length }} 个模型 · 点击可筛选</span>
+                            <span v-else>共 {{ chatBreakdown.length }} 个对话</span>
+                        </div>
+                        <div v-if="rankingMode === 'model'" class="usage-model-grid">
+                            <button v-for="item in modelBreakdown" :key="item.key" type="button"
+                                class="usage-model-card"
+                                :class="{ 'is-active': modelFilter === item.key || (modelFilter === '__current__' && item.isCurrent) }"
+                                @click="$emit('update:model-filter', toggleModelBreakdownFilter(item))">
+                                <div class="usage-model-card__head">
+                                    <div class="usage-model-card__title-wrap">
+                                        <span class="usage-model-card__name" :title="item.label">{{ item.label }}</span>
+                                        <span v-if="item.isCurrent" class="usage-model-card__current">当前</span>
+                                    </div>
+                                    <span class="usage-provider-tag" :class="'usage-provider-tag--' + item.providerCategory">{{ getCategoryProviderLabel(item.providerCategory) }}</span>
+                                </div>
+                                <div class="usage-model-card__metrics">
+                                    <span class="usage-model-card__total">{{ formatAggregate(item.stats.totalTokens, item.stats.requests) }}<small>tokens</small></span>
+                                    <span class="usage-model-card__meta">
+                                        {{ item.stats.requests }}次 · 命中 {{ formatCacheHitRate(item.stats.cacheHitRate) }}
+                                        <template v-if="item.stats.avgTokensPerSec"> · {{ item.stats.avgTokensPerSec.toFixed(1) }} tok/s</template>
+                                        <template v-if="item.stats.actualQuotaReports > 0"> · {{ formatQuota(item.stats.actualQuota) }}</template>
+                                    </span>
+                                </div>
+                                <div class="usage-model-card__bar" aria-hidden="true">
+                                    <span :style="{ width: (item.stats.totalTokens > 0 ? Math.max(3, Math.round(item.sharePercent)) : 0) + '%' }"></span>
+                                </div>
+                                <div class="usage-model-card__breakdown">
+                                    <span><i class="usage-swatch usage-tone--input"></i>入 {{ formatAggregate(item.stats.inputTokens, item.stats.inputTokensReports) }}</span>
+                                    <span><i class="usage-swatch usage-tone--cache"></i>缓 {{ formatAggregate(item.stats.cacheReadTokens, item.stats.cacheReadTokensReports) }}</span>
+                                    <span><i class="usage-swatch usage-tone--output"></i>出 {{ formatAggregate(item.stats.outputTokens, item.stats.outputTokensReports) }}</span>
+                                    <span class="usage-model-card__share">{{ item.sharePercent.toFixed(1) }}%</span>
+                                </div>
+                            </button>
+                        </div>
+                        <div v-else class="usage-model-grid">
+                            <div v-for="item in chatBreakdown" :key="item.key" class="usage-model-card">
+                                <div class="usage-model-card__head">
+                                    <div class="usage-model-card__title-wrap">
+                                        <span class="usage-model-card__name" :title="item.label">{{ item.label }}</span>
+                                    </div>
+                                    <span class="usage-model-card__share">{{ item.sharePercent.toFixed(1) }}%</span>
+                                </div>
+                                <div class="usage-model-card__metrics">
+                                    <span class="usage-model-card__total">{{ formatAggregate(item.stats.totalTokens, item.stats.requests) }}<small>tokens</small></span>
+                                    <span class="usage-model-card__meta">
+                                        {{ item.stats.requests }}次 · 命中 {{ formatCacheHitRate(item.stats.cacheHitRate) }}
+                                        <template v-if="item.stats.avgTokensPerSec"> · {{ item.stats.avgTokensPerSec.toFixed(1) }} tok/s</template>
+                                    </span>
+                                </div>
+                                <div class="usage-model-card__bar" aria-hidden="true">
+                                    <span :style="{ width: (item.stats.totalTokens > 0 ? Math.max(3, Math.round(item.sharePercent)) : 0) + '%' }"></span>
+                                </div>
+                                <div class="usage-model-card__breakdown">
+                                    <span><i class="usage-swatch usage-tone--input"></i>入 {{ formatAggregate(item.stats.inputTokens, item.stats.inputTokensReports) }}</span>
+                                    <span><i class="usage-swatch usage-tone--cache"></i>缓 {{ formatAggregate(item.stats.cacheReadTokens, item.stats.cacheReadTokensReports) }}</span>
+                                    <span><i class="usage-swatch usage-tone--output"></i>出 {{ formatAggregate(item.stats.outputTokens, item.stats.outputTokensReports) }}</span>
+                                </div>
+                            </div>
+                        </div>
+                    </template>
+                </template>
+
+                <!-- ==================== Tab 2: 调用明细 ==================== -->
+                <template v-if="consoleTab === 'details'">
+                    <div class="list-heading">
+                        <h3>调用明细（点击单条可展开完整技术参数）</h3>
+                        <span>共 {{ filteredCount }} 条</span>
+                    </div>
+                    <template v-if="records.length > 0">
+                        <ol class="list-card">
+                            <template v-for="item in groupedRecords" :key="item.record.id">
+                                <li v-if="item.dayDivider" class="usage-day-divider">
+                                    <span>{{ item.dayDivider }}</span>
+                                </li>
+                                <li class="usage-row usage-row--interactive" @click="toggleExpandedRecord(item.record.id)">
+                                    <div class="usage-row__main">
+                                        <div class="usage-row__title-line">
+                                            <span class="usage-row__model" :title="item.record.model">{{ item.record.model || '未知模型' }}</span>
+                                            <span v-if="item.record.chatLabel" class="usage-chat-badge" :title="item.record.chatLabel">{{ item.record.chatLabel }}</span>
+                                        </div>
+                                        <div class="usage-row__meta">
+                                            <span class="usage-type" :class="'usage-type--' + getCategory(item.record.type)">{{ typeLabels[getCategory(item.record.type)] }}</span>
+                                            <span class="usage-provider-tag" :class="'usage-provider-tag--' + classifyProvider(item.record)">{{ getProviderBadgeLabel(item.record) }}</span>
+                                            <span v-if="item.record.turnMode" class="usage-mode-pill"
+                                                :class="item.record.turnMode === 'incremental' ? 'is-incremental' : 'is-full'"
+                                                :title="formatRecreateReason(item.record.recreateReason)">
+                                                {{ item.record.turnMode === 'incremental' ? '增量复用' : '新建会话' }}
+                                            </span>
+                                            <span v-if="item.record.chunkCount > 1" class="usage-mode-pill is-chunked">分片 ×{{ item.record.chunkCount }}</span>
+                                            <time>{{ formatTime(item.record.timestamp) }}</time>
+                                            <span v-if="getCacheHitRate(item.record) !== null"
+                                                class="usage-hit-pill" :class="'is-' + getCacheHitTier(getCacheHitRate(item.record))">
+                                                命中 {{ formatCacheHitRate(getCacheHitRate(item.record)) }}
+                                            </span>
+                                            <span v-if="Number.isFinite(item.record.ttftMs)">首字 {{ formatDuration(item.record.ttftMs) }}</span>
+                                            <span v-if="formatDuration(item.record.durationMs)">耗时 {{ formatDuration(item.record.durationMs) }}</span>
+                                            <span v-if="formatOutputSpeed(item.record)">{{ formatOutputSpeed(item.record) }}</span>
+                                        </div>
+                                    </div>
+                                    <dl class="usage-row__stats">
+                                        <div><dt><i class="usage-swatch usage-tone--input"></i>输入</dt><dd>{{ formatCount(getUncachedInput(item.record)) }}</dd></div>
+                                        <div><dt><i class="usage-swatch usage-tone--cache"></i>缓存</dt><dd :class="{ 'is-empty': !(item.record.cacheReadTokens > 0) }">{{ item.record.cacheReadTokens > 0 ? formatCount(item.record.cacheReadTokens) : '—' }}</dd></div>
+                                        <div><dt><i class="usage-swatch usage-tone--output"></i>输出</dt><dd>{{ formatCount(item.record.outputTokens) }}</dd></div>
+                                        <div v-if="item.record.reasoningTokens > 0"><dt>思考</dt><dd>{{ formatCount(item.record.reasoningTokens) }}</dd></div>
+                                        <div v-else class="usage-row__stat-cost" :title="item.record.usageGroup ? '计费分组：' + item.record.usageGroup : ''">
+                                            <dt><i class="usage-swatch usage-tone--cost"></i>消耗</dt>
+                                            <dd :class="{ 'is-empty': !Number.isFinite(item.record.actualQuota) }">{{ Number.isFinite(item.record.actualQuota) ? formatQuota(item.record.actualQuota) : '—' }}</dd>
+                                        </div>
+                                    </dl>
+                                    <span v-if="Number.isFinite(item.record.actualQuota)" class="usage-row__cost"
+                                        :title="'本次消耗' + (item.record.usageGroup ? '，计费分组：' + item.record.usageGroup : '')">{{ formatQuota(item.record.actualQuota) }}</span>
+
+                                    <!-- 展开的调用技术明细 -->
+                                    <div v-if="expandedRecordId === item.record.id" class="usage-row__drawer" @click.stop>
+                                        <div><span>会话模式</span><b>{{ formatRecreateReason(item.record.recreateReason) || (item.record.turnMode === 'incremental' ? '增量复用' : '全量发送') }}</b></div>
+                                        <div v-if="item.record.shortSessionId"><span>短会话 ID</span><b class="font-mono">{{ item.record.shortSessionId }}</b></div>
+                                        <div v-if="item.record.contextSize > 0"><span>上下文窗口</span><b>{{ formatCount(item.record.contextUsed || 0) }} / {{ formatCount(item.record.contextSize) }}</b></div>
+                                        <div v-if="item.record.promptBytes > 0"><span>输入体积</span><b>{{ formatBytes(item.record.promptBytes) }} ({{ item.record.chunkCount || 1 }} 片)</b></div>
+                                        <div v-if="item.record.cacheWriteTokens > 0"><span>缓存写入</span><b>{{ formatCount(item.record.cacheWriteTokens) }}</b></div>
+                                        <div v-if="item.record.reasoningTokens > 0"><span>思考 Token</span><b>{{ formatCount(item.record.reasoningTokens) }}</b></div>
+                                        <div v-if="Number.isFinite(item.record.generationMs)"><span>生成耗时</span><b>{{ formatDuration(item.record.generationMs) }}</b></div>
+                                        <div v-if="item.record.stopReason"><span>停止原因</span><b class="font-mono">{{ item.record.stopReason }}</b></div>
+                                    </div>
+                                </li>
+                            </template>
+                        </ol>
+                        <pagination-controls class="mt-4" :current="page" :total="pageCount" label="Token 记录分页" @change="$emit('update:page', $event)"></pagination-controls>
+                    </template>
+                    <div v-else class="empty-state">
+                        <svg fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M4 19V9m5 10V5m5 14v-7m5 7V3M3 21h18"></path>
+                        </svg>
+                        <p>{{ historyLength > 0 ? '当前筛选范围还没有记录' : '还没有 Token 用量记录' }}</p>
+                        <small>{{ historyLength > 0 ? '可以切换其他分类或时间范围查看' : '完成一次 API 请求后会显示在这里' }}</small>
                     </div>
                 </template>
 
-                <div class="list-heading">
-                    <h3>请求日志</h3>
-                    <span>共 {{ filteredCount }} 条</span>
-                </div>
-                <template v-if="records.length > 0">
-                    <ol class="list-card">
-                        <li v-for="record in records" :key="record.id" class="usage-row">
-                            <div class="usage-row__main">
-                                <div class="usage-row__model" :title="record.model">{{ record.model || '未知模型' }}</div>
-                                <div class="usage-row__meta">
-                                    <span class="usage-type" :class="'usage-type--' + getCategory(record.type)">{{ typeLabels[getCategory(record.type)] }}</span>
-                                    <span class="usage-provider-tag" :class="'usage-provider-tag--' + classifyProvider(record)">{{ getProviderBadgeLabel(record) }}</span>
-                                    <time>{{ formatTime(record.timestamp) }}</time>
-                                    <span v-if="getCacheHitRate(record) !== null">命中 {{ formatCacheHitRate(getCacheHitRate(record)) }}</span>
-                                    <span v-if="formatDuration(record.durationMs)">{{ formatDuration(record.durationMs) }}</span>
-                                    <span v-if="formatOutputSpeed(record)">{{ formatOutputSpeed(record) }}</span>
+                <!-- ==================== Tab 3: ACP 诊断日志 ==================== -->
+                <template v-if="consoleTab === 'logs'">
+                    <section class="usage-logs-toolbar">
+                        <div class="usage-logs-levels">
+                            <button v-for="lv in logLevelOptions" :key="lv.value" type="button"
+                                class="usage-range-button"
+                                :class="{ 'is-filtered': (acpState.diagnosticLevelFilter || 'all') === lv.value }"
+                                @click="$emit('update:acp-log-level', lv.value)">
+                                {{ lv.label }}
+                            </button>
+                            <select class="usage-range-button" :value="acpState.diagnosticCategoryFilter || 'all'"
+                                aria-label="按日志分类筛选"
+                                @change="$emit('update:acp-log-category', $event.target.value)">
+                                <option v-for="cat in logCategoryOptions" :key="cat.value" :value="cat.value">{{ cat.label }}</option>
+                            </select>
+                        </div>
+                        <div class="usage-logs-actions">
+                            <label class="usage-debug-switch" title="开启后记录分片/增量 Diff 详细耗时（仅内存，重启自动关闭，不含对话正文与密钥）">
+                                <input type="checkbox" :checked="Boolean(acpState.diagnosticDebug)"
+                                    @change="$emit('toggle-acp-debug', $event.target.checked)">
+                                <span>Debug 详细日志</span>
+                            </label>
+                            <button type="button" class="usage-range-button" :disabled="acpState.diagnosticLoading" @click="$emit('refresh-acp-logs')">
+                                {{ acpState.diagnosticLoading ? '刷新中...' : '刷新' }}
+                            </button>
+                            <button type="button" class="usage-range-button" @click="$emit('copy-acp-report')">复制报告</button>
+                            <button type="button" class="usage-range-button text-red-600" @click="$emit('clear-acp-logs')">清空</button>
+                        </div>
+                    </section>
+
+                    <div class="usage-logs-notice">
+                        诊断日志仅保存在服务进程内存中（最多保留 200 条），严格脱敏，绝不记录对话正文、提示词或任何 OAuth 凭据。
+                    </div>
+
+                    <div v-if="acpState.diagnosticLogs && acpState.diagnosticLogs.length > 0" class="usage-logs-list">
+                        <div v-for="entry in acpState.diagnosticLogs" :key="entry.id"
+                            class="usage-log-item" :class="'is-' + (entry.level || 'info')">
+                            <div class="usage-log-item__head">
+                                <div class="usage-log-item__badges">
+                                    <span class="usage-log-level" :class="'is-' + (entry.level || 'info')">{{ formatLogLevelLabel(entry.level) }}</span>
+                                    <span class="usage-log-cat">{{ formatLogCategoryLabel(entry.category) }}</span>
+                                    <span v-if="entry.errorCode" class="usage-log-code">{{ entry.errorCode }}</span>
                                 </div>
+                                <time class="usage-log-time">{{ formatClockFull(entry.ts) }}</time>
                             </div>
-                            <dl class="usage-row__stats">
-                                <div><dt><i class="usage-swatch usage-tone--input"></i>输入</dt><dd>{{ formatCount(getUncachedInput(record)) }}</dd></div>
-                                <div><dt><i class="usage-swatch usage-tone--cache"></i>缓存</dt><dd :class="{ 'is-empty': !(record.cacheReadTokens > 0) }">{{ record.cacheReadTokens > 0 ? formatCount(record.cacheReadTokens) : '—' }}</dd></div>
-                                <div><dt><i class="usage-swatch usage-tone--output"></i>输出</dt><dd>{{ formatCount(record.outputTokens) }}</dd></div>
-                                <div class="usage-row__stat-cost" :title="record.usageGroup ? '计费分组：' + record.usageGroup : ''">
-                                    <dt><i class="usage-swatch usage-tone--cost"></i>消耗</dt>
-                                    <dd :class="{ 'is-empty': !Number.isFinite(record.actualQuota) }">{{ Number.isFinite(record.actualQuota) ? formatQuota(record.actualQuota) : '—' }}</dd>
-                                </div>
-                            </dl>
-                            <span v-if="Number.isFinite(record.actualQuota)" class="usage-row__cost"
-                                :title="'本次消耗' + (record.usageGroup ? '，计费分组：' + record.usageGroup : '')">{{ formatQuota(record.actualQuota) }}</span>
-                        </li>
-                    </ol>
-                    <pagination-controls class="mt-4" :current="page" :total="pageCount" label="Token 记录分页" @change="$emit('update:page', $event)"></pagination-controls>
+                            <div class="usage-log-item__summary">{{ entry.summary }}</div>
+                            <div v-if="entry.meta" class="usage-log-item__meta">
+                                <span v-for="(val, key) in entry.meta" :key="key">{{ key }}={{ val }}</span>
+                            </div>
+                            <div v-if="entry.errorExplanation" class="usage-log-item__explain">
+                                <button type="button" class="usage-log-explain-toggle" @click="toggleExpandedLog(entry.id)">
+                                    {{ expandedLogId === entry.id ? '收起排查建议' : '查看错误含义与排查建议' }}
+                                </button>
+                                <p v-if="expandedLogId === entry.id" class="usage-log-explain-body">{{ entry.errorExplanation }}</p>
+                            </div>
+                        </div>
+                    </div>
+                    <div v-else class="empty-state">
+                        <svg fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
+                        </svg>
+                        <p>暂无 ACP 诊断日志</p>
+                        <small>发起 ACP 对话、刷新状态、触发护栏或报错后会自动记录在这里（纯内存脱敏，零轮询）</small>
+                    </div>
                 </template>
-                <div v-else class="empty-state">
-                    <svg fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M4 19V9m5 10V5m5 14v-7m5 7V3M3 21h18"></path>
-                    </svg>
-                    <p>{{ historyLength > 0 ? '当前筛选范围还没有记录' : '还没有 Token 用量记录' }}</p>
-                    <small>{{ historyLength > 0 ? '可以切换其他分类或时间范围查看' : '完成一次 API 请求后会显示在这里' }}</small>
-                </div>
             </div>`
     };
 

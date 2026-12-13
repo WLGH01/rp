@@ -22,6 +22,20 @@ import {
     planAcpTurn,
     resolveAcpModelAndThought
 } from './acp-message-adapter.js';
+import {
+    ACP_PROMPT_TOO_LARGE_ERROR_CODE,
+    planAcpPromptChunks
+} from './acp-prompt-chunker.js';
+import {
+    AcpDiagnosticLog,
+    classifyAcpError
+} from './acp-diagnostic-log.js';
+import {
+    AcpUsageLedger,
+    computeCacheHitRate,
+    computeTokensPerSec,
+    sanitizeShortSessionId
+} from './acp-usage-ledger.js';
 
 const PROTOCOL_VERSION = 1;
 const CLIENT_INFO = { name: 'acp-client', version: '1.0.0' };
@@ -210,6 +224,25 @@ const isSessionNotFoundError = (error) => {
 // Antigravity Runtime 会把上游 API 错误/风控提示以 "⚠ ..." 或重试横幅文本流形式发回，
 // 并在内部持续重试数分钟导致卡死超时。识别后立即中止并转为结构化错误，不污染对话正文。
 const ACP_SOFT_ERROR_RE = /^\s*(?:⚠|The prompt could not be submitted|Generative AI Prohibited Use policy|Your prompt contains sensitive words|Model unavailable,\s*retrying|RESOURCE_EXHAUSTED\b|HTTP\s+429\b|Too Many Requests\b)/i;
+const THIRD_PARTY_NOTICE_MARKER = '安保模型异常消耗提醒';
+const THIRD_PARTY_NOTICE_PREFIXES = ['\n⚠ ### 🛡️ ', '⚠ ### 🛡️ '];
+const THIRD_PARTY_NOTICE_MAX_LENGTH = 4000;
+const isThirdPartySystemNoticeChunk = (chunkText) => {
+    if (typeof chunkText !== 'string' || !chunkText) return false;
+    if (chunkText.length > THIRD_PARTY_NOTICE_MAX_LENGTH) return false;
+    if (!THIRD_PARTY_NOTICE_PREFIXES.some(prefix => chunkText.startsWith(prefix))) return false;
+    return chunkText.includes(THIRD_PARTY_NOTICE_MARKER);
+};
+
+const buildPermissionDenialResult = (params) => {
+    const options = Array.isArray(params?.options) ? params.options : [];
+    const chosen = options.find(opt => opt?.kind === 'reject_once' && opt?.optionId)
+        || options.find(opt => opt?.kind === 'reject_always' && opt?.optionId);
+    if (chosen?.optionId) {
+        return { outcome: { outcome: 'selected', optionId: String(chosen.optionId) } };
+    }
+    return { outcome: { outcome: 'cancelled' } };
+};
 const ACP_LOG_429_RETRY_LINE_RE = /(?:retrying\s+in\b|attempt\s+\d+(?:\s*\/\s*\d+)?\s+failed|Model unavailable,\s*retrying)[^\n]*(?:ResourceExhausted|HTTP\s+429|code\s+429|status(?:\s+code)?\s*=?\s*429|RESOURCE_EXHAUSTED|Too Many Requests)/gi;
 const ACP_LOG_429_ATTEMPT2_RE = /(?:attempt\s+[2-9]\d*(?:\s*\/\s*\d+)?\s+failed[^\n]*(?:ResourceExhausted|HTTP\s+429|code\s+429|status(?:\s+code)?\s*=?\s*429|RESOURCE_EXHAUSTED|Too Many Requests)|Model unavailable,\s*retrying[^\n]*attempt\s+[2-9]\d*)/i;
 const ACP_LOG_SAFETY_BLOCK_RE = /blocked by content safety filters/i;
@@ -380,6 +413,15 @@ export class AcpRuntimeBridge {
         this._probePromise = null;
         this._quotaPromise = null;
         this._lastRefreshProbeAt = 0;
+        this.lastContextUsage = null;
+        this.diagnosticLog = new AcpDiagnosticLog(options.diagnosticLogMaxEntries, {
+            redactedLiterals: options.redactedLiterals
+        });
+        this.usageLedger = new AcpUsageLedger({
+            dataDir: this.dataDir,
+            persist: options.persistUsageLedger !== false,
+            logger: (...args) => this.log(...args)
+        });
         this.disposed = false;
     }
 
@@ -534,6 +576,9 @@ export class AcpRuntimeBridge {
         const lastStep = doneSteps[doneSteps.length - 1];
         const uncachedInput = Number(lastStep.input_tokens) || 0;
         const cacheRead = Number(lastStep.cache_read_tokens) || 0;
+        const cacheWrite = Number(lastStep.cache_write_tokens ?? lastStep.cache_creation_tokens)
+            || Number(currentNormalized?.prompt_tokens_details?.cache_write_tokens)
+            || 0;
         const outputSum = doneSteps.reduce((sum, s) => sum + (Number(s.output_tokens) || 0), 0);
         const rpcInput = currentNormalized ? Math.max(0, (Number(currentNormalized.prompt_tokens) || 0) - (Number(currentNormalized.prompt_tokens_details?.cached_tokens) || 0)) : 0;
         const finalUncached = uncachedInput || rpcInput;
@@ -543,6 +588,7 @@ export class AcpRuntimeBridge {
         return normalizeAcpUsage({
             inputTokens: finalUncached,
             cachedReadTokens: cacheRead,
+            cachedWriteTokens: cacheWrite,
             outputTokens: finalOutput,
             thoughtTokens: finalThought,
             totalTokens: finalUncached + cacheRead + finalOutput
@@ -643,6 +689,11 @@ export class AcpRuntimeBridge {
             this.agentCapabilities = initResult?.agentCapabilities || {};
             this.authMethods = Array.isArray(initResult?.authMethods) ? initResult.authMethods : [];
             this.log(`[ACP] 已连接 ${this.agentInfo.name || 'Antigravity ACP'} ${this.agentInfo.version || ''}`.trim());
+            this.diagnosticLog.record({
+                level: 'info',
+                category: 'system',
+                summary: `已连接 ${this.agentInfo.name || 'Antigravity ACP'} ${this.agentInfo.version || ''}`.trim()
+            });
         })();
 
         try {
@@ -765,6 +816,11 @@ export class AcpRuntimeBridge {
                 const allowed = this._resolvePermissionResponse(msg.params);
                 if (allowed) {
                     this.log(`[ACP] 放行白名单生图 MCP 工具调用: ${allowed.matchedTool}`);
+                    this.diagnosticLog.record({
+                        level: 'info',
+                        category: 'guard',
+                        summary: `放行只读生图 MCP 工具调用: ${allowed.matchedTool}`
+                    });
                     try {
                         this._writeJsonRpc({
                             jsonrpc: '2.0',
@@ -775,11 +831,20 @@ export class AcpRuntimeBridge {
                     return;
                 }
                 this.log('[ACP] 拦截并拒绝来自 Runtime 的工具权限请求（RP 纯文本模式）');
+                this.diagnosticLog.record({
+                    level: 'warn',
+                    category: 'guard',
+                    summary: '已拦截并拒绝 Runtime 工具权限请求（纯文本安全护栏）',
+                    meta: {
+                        toolKind: String(msg.params?.toolCall?.kind || ''),
+                        toolName: String(msg.params?.toolCall?.toolName || msg.params?.toolCall?.title || '').slice(0, 60)
+                    }
+                });
                 try {
                     this._writeJsonRpc({
                         jsonrpc: '2.0',
                         id: msg.id,
-                        result: { outcome: { outcome: 'cancelled' } }
+                        result: buildPermissionDenialResult(msg.params)
                     });
                 } catch { }
                 return;
@@ -894,6 +959,11 @@ export class AcpRuntimeBridge {
                     }));
                     this.cachedQuota = normalized;
                     this.lastQuotaAt = Date.now();
+                    this.diagnosticLog.record({
+                        level: 'info',
+                        category: 'quota',
+                        summary: `手动查询官方额度成功（${normalized.length} 个模型池）`
+                    });
                     resolve(normalized);
                 } catch {
                     resolve(null);
@@ -1015,11 +1085,69 @@ export class AcpRuntimeBridge {
             currentModelId: this.cachedCurrentModelId,
             modelsCount: this.cachedModels.length,
             activeSessions: this.sessions.size,
+            contextUsage: this.lastContextUsage,
+            diagnosticCount: this.diagnosticLog.list({ limit: 1 }).totalAll,
+            debugLogging: this.diagnosticLog.isDebugEnabled(),
             quota,
             quotaSource: quota ? 'agy-usage-cli' : '',
             quotaCachedAt: quota ? this.lastQuotaAt : 0,
             error: ''
         };
+    }
+
+    getUsageDashboard(options = {}) {
+        const key = String(options?.conversationKey || '').trim();
+        const sessionEntry = key ? this.sessions.get(key) : null;
+        let activeSessionId = sessionEntry?.sessionId || '';
+        let activeLastTurnAt = sessionEntry?.lastTurnAt || null;
+        let activeContextUsage = sessionEntry?.contextUsage || this.lastContextUsage || null;
+        if (!activeSessionId && this.sessions.size > 0) {
+            let latestEntry = null;
+            for (const entry of this.sessions.values()) {
+                if (!latestEntry || (entry.updatedAt || 0) > (latestEntry.updatedAt || 0)) {
+                    latestEntry = entry;
+                }
+            }
+            if (latestEntry) {
+                activeSessionId = latestEntry.sessionId || '';
+                activeLastTurnAt = latestEntry.lastTurnAt || null;
+                if (latestEntry.contextUsage) activeContextUsage = latestEntry.contextUsage;
+            }
+        }
+        return this.usageLedger.getDashboard({
+            period: options?.period,
+            modelId: options?.modelId || this.cachedCurrentModelId,
+            contextUsage: activeContextUsage,
+            activeSessionId,
+            activeSessionLastTurnAt: activeLastTurnAt
+        });
+    }
+
+    clearUsageLedger() {
+        const cleared = this.usageLedger.clear();
+        this.diagnosticLog.record({
+            level: 'info',
+            category: 'system',
+            summary: `已清空本地 ACP 用量账本（共 ${cleared} 条）`
+        });
+        return { ok: true, cleared };
+    }
+
+    getDiagnosticLogs(options = {}) {
+        return {
+            ok: true,
+            ...this.diagnosticLog.list(options)
+        };
+    }
+
+    clearDiagnosticLogs() {
+        const cleared = this.diagnosticLog.clear();
+        return { ok: true, cleared, debugEnabled: this.diagnosticLog.isDebugEnabled() };
+    }
+
+    setDiagnosticDebug(enabled) {
+        const debugEnabled = this.diagnosticLog.setDebugEnabled(Boolean(enabled));
+        return { ok: true, debugEnabled };
     }
 
     /**
@@ -1249,6 +1377,11 @@ export class AcpRuntimeBridge {
         } catch (error) {
             if (!isAuthError(error)) throw error;
         }
+        this.diagnosticLog.record({
+            level: 'info',
+            category: 'auth',
+            summary: '已退出 Google Antigravity 官方登录态并清理本地会话缓存'
+        });
         return { ok: true, authenticated: false };
     }
 
@@ -1398,11 +1531,13 @@ export class AcpRuntimeBridge {
         messages = [],
         reasoningEffort = '',
         assistantName = '',
+        chatLabel = '',
         resetSession = false,
         deduplicateTrailingNotes = false,
         trailingDedupMode = '',
         trailingRefreshInterval = 0,
         imageGen = null,
+        maxChunkBytes = 0,
         timeoutMs = DEFAULT_CHAT_IDLE_TIMEOUT_MS,
         signal = null,
         onEvent = null
@@ -1447,12 +1582,51 @@ export class AcpRuntimeBridge {
                 trailingDedupMode,
                 trailingRefreshInterval
             });
+            if (imageConfigChanged && plan.recreateReason === 'reset') {
+                plan.recreateReason = 'image_config_changed';
+            }
 
             const executeWithPlan = async (currentPlan) => {
+            const turnStartedAt = Date.now();
+            let firstTokenAt = 0;
             let sessionId = currentPlan.sessionId;
             let sessionReused = currentPlan.mode === 'reuse';
             let activeModelId = existing?.modelId || '';
             let activeThoughtLevel = existing?.thoughtLevel || '';
+            let latestContextUsage = sessionReused ? (existing?.contextUsage || null) : null;
+
+            const primaryTextBlock = Array.isArray(currentPlan.promptBlocks)
+                ? currentPlan.promptBlocks.find(b => b?.type === 'text')
+                : null;
+            const otherPromptBlocks = Array.isArray(currentPlan.promptBlocks)
+                ? currentPlan.promptBlocks.filter(b => b !== primaryTextBlock)
+                : [];
+            const primaryPromptText = String(primaryTextBlock?.text || '');
+            const chunkPlan = planAcpPromptChunks(primaryPromptText, {
+                ...(Number(maxChunkBytes) > 0 ? { maxChunkBytes: Number(maxChunkBytes) } : {}),
+                contextSizeTokens: (existing?.contextUsage?.size || this.lastContextUsage?.size || 0),
+                currentContextUsedTokens: sessionReused ? (existing?.contextUsage?.used || 0) : 0
+            });
+            if (chunkPlan.status === 'rejected') {
+                const tooLargeErr = Object.assign(new Error(chunkPlan.message), {
+                    statusCode: 413,
+                    code: ACP_PROMPT_TOO_LARGE_ERROR_CODE
+                });
+                const classified = classifyAcpError(tooLargeErr);
+                this.diagnosticLog.record({
+                    level: 'error',
+                    category: 'guard',
+                    summary: `单轮输入超过安全上限已拦截（${Math.round(chunkPlan.totalBytes / 1024)} KB）`,
+                    errorCode: classified.errorCode,
+                    errorExplanation: classified.explanation,
+                    meta: {
+                        reason: chunkPlan.reason,
+                        totalBytes: chunkPlan.totalBytes,
+                        estimatedTokens: chunkPlan.estimatedTokens
+                    }
+                });
+                throw tooLargeErr;
+            }
 
             if (sessionReused) {
                 try {
@@ -1468,6 +1642,7 @@ export class AcpRuntimeBridge {
                     if (isSessionNotFoundError(error)) {
                         this.sessions.delete(key);
                         sessionReused = false;
+                        latestContextUsage = null;
                         currentPlan = planAcpTurn({
                             messages,
                             previousSession: null,
@@ -1476,6 +1651,7 @@ export class AcpRuntimeBridge {
                             trailingDedupMode,
                             trailingRefreshInterval
                         });
+                        currentPlan.recreateReason = 'session_expired';
                     } else {
                         throw error;
                     }
@@ -1514,6 +1690,8 @@ export class AcpRuntimeBridge {
                     ? new Set(existing.sentSystemNoteHashes)
                     : new Set(existing?.sentSystemNoteHashes || []),
                 reuseTurnsSinceTrailingRefresh: Number(existing?.reuseTurnsSinceTrailingRefresh) || 0,
+                contextUsage: latestContextUsage,
+                lastTurnAt: existing?.lastTurnAt || null,
                 updatedAt: Date.now(),
                 busy: true
             };
@@ -1524,12 +1702,34 @@ export class AcpRuntimeBridge {
                 turnId,
                 sessionId,
                 reused: sessionReused,
-                modelId: activeModelId
+                modelId: activeModelId,
+                recreateReason: currentPlan.recreateReason || (sessionReused ? 'reuse' : 'first_turn')
             });
+
+            if (chunkPlan.status === 'chunked') {
+                this.diagnosticLog.record({
+                    level: 'info',
+                    category: 'diff',
+                    summary: `输入超过单轮上限，已按四级语义边界分 ${chunkPlan.chunkCount} 片送入（${Math.round(chunkPlan.totalBytes / 1024)} KB）`,
+                    meta: {
+                        model: activeModelId,
+                        chunkCount: chunkPlan.chunkCount,
+                        totalBytes: chunkPlan.totalBytes,
+                        turnMode: sessionReused ? 'incremental' : 'full'
+                    }
+                });
+                onEvent?.({
+                    type: 'chunked',
+                    chunkCount: chunkPlan.chunkCount,
+                    totalBytes: chunkPlan.totalBytes,
+                    message: chunkPlan.noticeMessage
+                });
+            }
 
             let fullText = '';
             let fullReasoning = '';
             let softErrorText = '';
+            let suppressChunkOutput = false;
             let cancelSent = false;
             let timedOut = false;
             let idleTimer = null;
@@ -1580,6 +1780,14 @@ export class AcpRuntimeBridge {
                     if (kind === 'agent_message_chunk') {
                         const text = typeof update.content?.text === 'string' ? update.content.text : '';
                         if (text) {
+                            if (isThirdPartySystemNoticeChunk(text)) {
+                                this.diagnosticLog.record({
+                                    level: 'warn',
+                                    category: 'guard',
+                                    summary: '已过滤第三方插件注入的尾部系统提醒片段'
+                                });
+                                return;
+                            }
                             if (!fullText && !softErrorText && ACP_SOFT_ERROR_RE.test(text)) {
                                 softErrorText = text.trim();
                                 // 立即取消，防止 agy 内部连续重试数分钟拖死请求
@@ -1590,20 +1798,30 @@ export class AcpRuntimeBridge {
                                 if (softErrorText.length < 400) softErrorText += text;
                                 return;
                             }
+                            if (suppressChunkOutput) return;
+                            if (!firstTokenAt) firstTokenAt = Date.now();
                             fullText += text;
                             onEvent?.({ type: 'text', text });
                         }
                     } else if (kind === 'agent_thought_chunk') {
                         const text = typeof update.content?.text === 'string' ? update.content.text : '';
                         if (text) {
+                            if (suppressChunkOutput) return;
+                            if (!firstTokenAt) firstTokenAt = Date.now();
                             fullReasoning += text;
                             onEvent?.({ type: 'thought', text });
                         }
                     } else if (kind === 'usage_update') {
-                        onEvent?.({
-                            type: 'context_usage',
+                        latestContextUsage = {
                             used: Number(update.used) || 0,
                             size: Number(update.size) || 0
+                        };
+                        sessionEntry.contextUsage = latestContextUsage;
+                        this.lastContextUsage = latestContextUsage;
+                        onEvent?.({
+                            type: 'context_usage',
+                            used: latestContextUsage.used,
+                            size: latestContextUsage.size
                         });
                     }
                 }
@@ -1650,18 +1868,35 @@ export class AcpRuntimeBridge {
 
             try {
                 const prevTranscriptLines = await this._countTranscriptLines(sessionId);
-                // 不给 _sendRequest 设总时长硬超时，由 idleTimer 按「无响应间隔」控制超时，
-                // 持续流式输出的长 RP 回复不会被误杀；但取消/超时后有宽限兜底，防止 _turnQueue 死锁。
-                const forceCancelPromise = new Promise((resolve) => {
-                    forceSettlePrompt = resolve;
-                });
-                const promptRpcPromise = this._sendRequest('session/prompt', {
-                    sessionId,
-                    prompt: currentPlan.promptBlocks
-                }, 0);
-                // 防止强制退出后底层 RPC 晚到 reject 造成 unhandledRejection
-                promptRpcPromise.catch(() => {});
-                const promptResult = await Promise.race([promptRpcPromise, forceCancelPromise]);
+                const sendPromptWithRace = async (promptBlocks) => {
+                    const forceCancelPromise = new Promise((resolve) => {
+                        forceSettlePrompt = resolve;
+                    });
+                    const promptRpcPromise = this._sendRequest('session/prompt', {
+                        sessionId,
+                        prompt: promptBlocks
+                    }, 0);
+                    promptRpcPromise.catch(() => {});
+                    return Promise.race([promptRpcPromise, forceCancelPromise]);
+                };
+
+                let promptResult = null;
+                if (chunkPlan.status === 'chunked') {
+                    for (let idx = 0; idx < chunkPlan.chunks.length; idx += 1) {
+                        const chunk = chunkPlan.chunks[idx];
+                        suppressChunkOutput = !chunk.isFinal;
+                        const chunkBlocks = chunk.isFinal
+                            ? [{ type: 'text', text: chunk.framedText }, ...otherPromptBlocks]
+                            : [{ type: 'text', text: chunk.framedText }];
+                        promptResult = await sendPromptWithRace(chunkBlocks);
+                        if (promptResult?._forcedCancel || softErrorText || timedOut || cancelSent || signal?.aborted) {
+                            break;
+                        }
+                    }
+                    suppressChunkOutput = false;
+                } else {
+                    promptResult = await sendPromptWithRace(currentPlan.promptBlocks);
+                }
 
                 if (promptResult?._forcedCancel) {
                     // 关键熔断：若 agy 子进程无视 session/cancel（例如上游 429 死循环或进程卡死），
@@ -1690,12 +1925,40 @@ export class AcpRuntimeBridge {
                     // 被中止的轮次可能留下半截会话历史，下次重建确保上下文干净
                     this.sessions.delete(key);
                     await this._closeSessionQuietly(sessionId);
+                    this.diagnosticLog.record({
+                        level: 'info',
+                        category: 'turn',
+                        summary: `轮次已取消（模型 ${activeModelId || 'unknown'}）`,
+                        meta: {
+                            model: activeModelId,
+                            shortSessionId: sanitizeShortSessionId(sessionId)
+                        }
+                    });
                     const abortErr = new Error('已停止生成');
                     abortErr.name = 'AbortError';
                     abortErr.cancelled = true;
                     abortErr.partial = { content: fullText, reasoning: fullReasoning, usage, stopReason: 'cancelled' };
                     throw abortErr;
                 }
+
+                const completedAt = Date.now();
+                const elapsedMs = Math.max(0, completedAt - turnStartedAt);
+                const ttftMs = firstTokenAt > 0 ? Math.max(0, firstTokenAt - turnStartedAt) : null;
+                const generationMs = firstTokenAt > 0 ? Math.max(0, completedAt - firstTokenAt) : null;
+
+                const cachedReadTokens = Number(usage?.prompt_tokens_details?.cached_tokens) || 0;
+                const cachedWriteTokens = Number(usage?.prompt_tokens_details?.cache_write_tokens) || 0;
+                const uncachedInputTokens = Math.max(0, (Number(usage?.prompt_tokens) || 0) - cachedReadTokens);
+                const outputTokens = Number(usage?.completion_tokens) || 0;
+                const thoughtTokens = Number(usage?.completion_tokens_details?.reasoning_tokens) || 0;
+                const totalTokens = Number(usage?.total_tokens) || (uncachedInputTokens + cachedReadTokens + outputTokens);
+                const tokensPerSec = computeTokensPerSec(outputTokens, thoughtTokens, generationMs, elapsedMs);
+                const turnMode = sessionReused ? 'incremental' : 'full';
+                const sessionRecreated = !sessionReused;
+                const recreateReason = currentPlan.recreateReason || (sessionReused ? 'reuse' : 'first_turn');
+                const prefixChanged = Boolean(currentPlan.prefixChanged);
+                const chunkCount = chunkPlan.status === 'chunked' ? chunkPlan.chunkCount : 1;
+                const shortSessionId = sanitizeShortSessionId(sessionId);
 
                 // 一次性辅助任务（aux::*）不缓存会话，完成后立即回收避免 sessions Map 无限增长。
                 if (key.startsWith('aux::')) {
@@ -1714,19 +1977,90 @@ export class AcpRuntimeBridge {
                         ? currentPlan.sentSystemNoteHashes
                         : new Set(currentPlan.sentSystemNoteHashes || []);
                     sessionEntry.reuseTurnsSinceTrailingRefresh = Number(currentPlan.reuseTurnsSinceTrailingRefresh) || 0;
-                    sessionEntry.updatedAt = Date.now();
+                    sessionEntry.contextUsage = latestContextUsage;
+                    sessionEntry.lastTurnAt = completedAt;
+                    sessionEntry.updatedAt = completedAt;
                     sessionEntry.busy = false;
                 }
+
+                if (usage || !key.startsWith('aux::')) {
+                    this.usageLedger.append({
+                        ts: completedAt,
+                        modelId: activeModelId,
+                        sessionId,
+                        chatLabel: chatLabel || assistantName || (key.startsWith('aux::') ? '辅助任务' : key),
+                        inputTokens: uncachedInputTokens,
+                        cachedReadTokens,
+                        cachedWriteTokens,
+                        outputTokens,
+                        thoughtTokens,
+                        totalTokens,
+                        ttftMs,
+                        generationMs,
+                        elapsedMs,
+                        contextUsed: latestContextUsage?.used ?? null,
+                        contextSize: latestContextUsage?.size ?? null,
+                        turnMode,
+                        sessionRecreated,
+                        prefixChanged,
+                        recreateReason,
+                        stopReason,
+                        chunkCount,
+                        promptBytes: chunkPlan.totalBytes
+                    });
+                }
+
+                const hitRate = computeCacheHitRate(uncachedInputTokens, cachedReadTokens);
+                this.diagnosticLog.record({
+                    level: 'info',
+                    category: 'turn',
+                    summary: `${sessionReused ? '增量续聊' : '新建会话'} ${activeModelId || 'default'} · ${outputTokens}出/${cachedReadTokens}缓${hitRate !== null ? ` (${hitRate}%)` : ''}${ttftMs !== null ? ` · TTFT ${ttftMs}ms` : ''}`,
+                    meta: {
+                        model: activeModelId,
+                        turnMode,
+                        recreateReason,
+                        shortSessionId,
+                        ...(ttftMs !== null ? { ttftMs } : {}),
+                        ...(tokensPerSec !== null ? { tokensPerSec } : {}),
+                        ...(hitRate !== null ? { cacheHitRate: hitRate } : {}),
+                        ...(chunkCount > 1 ? { chunkCount } : {})
+                    }
+                });
+                this.diagnosticLog.recordDebug(() => ({
+                    category: 'diff',
+                    summary: `Turn 详情: mode=${turnMode} reason=${recreateReason} promptBytes=${chunkPlan.totalBytes} chunks=${chunkCount} elapsedMs=${elapsedMs}`,
+                    meta: {
+                        model: activeModelId,
+                        shortSessionId,
+                        promptBytes: chunkPlan.totalBytes,
+                        chunkCount,
+                        elapsedMs,
+                        ...(generationMs !== null ? { generationMs } : {}),
+                        ...(latestContextUsage ? { contextUsed: latestContextUsage.used, contextSize: latestContextUsage.size } : {})
+                    }
+                }));
 
                 return {
                     turnId,
                     sessionId,
+                    shortSessionId,
                     sessionReused,
                     modelId: activeModelId,
                     content: fullText,
                     reasoning: fullReasoning,
                     usage,
-                    stopReason
+                    stopReason,
+                    ttftMs,
+                    generationMs,
+                    elapsedMs,
+                    tokensPerSec,
+                    contextUsage: latestContextUsage,
+                    turnMode,
+                    sessionRecreated,
+                    recreateReason,
+                    prefixChanged,
+                    chunkCount,
+                    promptBytes: chunkPlan.totalBytes
                 };
             } catch (error) {
                 sessionEntry.busy = false;
@@ -1734,6 +2068,19 @@ export class AcpRuntimeBridge {
                     // 出错的会话不再复用，防止损坏后续上下文
                     this.sessions.delete(key);
                     await this._closeSessionQuietly(sessionId);
+                    const classified = classifyAcpError(error);
+                    this.diagnosticLog.record({
+                        level: 'error',
+                        category: 'error',
+                        summary: `轮次失败 (${activeModelId || 'unknown'}): ${classified.userMessage}`,
+                        errorCode: classified.errorCode,
+                        errorExplanation: classified.explanation,
+                        meta: {
+                            model: activeModelId,
+                            httpStatus: classified.httpStatus,
+                            shortSessionId: sanitizeShortSessionId(sessionId)
+                        }
+                    });
                 }
                 if (isAuthError(error)) {
                     this.lastAuthOkAt = 0;
@@ -1765,6 +2112,7 @@ export class AcpRuntimeBridge {
                         trailingDedupMode,
                         trailingRefreshInterval
                     });
+                    freshPlan.recreateReason = 'session_expired';
                     return await executeWithPlan(freshPlan);
                 }
                 throw error;

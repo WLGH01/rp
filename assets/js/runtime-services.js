@@ -610,7 +610,7 @@
                 if (Number.isFinite(record?.inputTokens)) {
                     acc.promptTokens += record.inputTokens;
                 }
-                ['outputTokens', 'cacheReadTokens', 'reasoningTokens'].forEach(key => {
+                ['outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens'].forEach(key => {
                     if (!Number.isFinite(record?.[key])) return;
                     acc[key] += record[key];
                     acc[`${key}Reports`]++;
@@ -623,6 +623,19 @@
                     acc.cacheEligiblePromptTokens += uncached + record.cacheReadTokens;
                     acc.cacheEligibleReadTokens += record.cacheReadTokens;
                 }
+                if (Number.isFinite(record?.ttftMs) && record.ttftMs >= 0) {
+                    acc.ttftSum += record.ttftMs;
+                    acc.ttftReports++;
+                }
+                const speedVal = Number(record?.tokensPerSec);
+                if (Number.isFinite(speedVal) && speedVal > 0) {
+                    acc.speedSum += speedVal;
+                    acc.speedReports++;
+                }
+                if (safeClassifyUsageProvider(record) === 'acp') {
+                    acc.acpCalls++;
+                    if (record?.turnMode === 'incremental') acc.acpReusedCalls++;
+                }
                 return acc;
             }, {
                 requests: 0,
@@ -633,12 +646,20 @@
                 outputTokensReports: 0,
                 cacheReadTokens: 0,
                 cacheReadTokensReports: 0,
+                cacheWriteTokens: 0,
+                cacheWriteTokensReports: 0,
                 reasoningTokens: 0,
                 reasoningTokensReports: 0,
                 actualQuota: 0,
                 actualQuotaReports: 0,
                 cacheEligiblePromptTokens: 0,
-                cacheEligibleReadTokens: 0
+                cacheEligibleReadTokens: 0,
+                ttftSum: 0,
+                ttftReports: 0,
+                speedSum: 0,
+                speedReports: 0,
+                acpCalls: 0,
+                acpReusedCalls: 0
             });
             stats.totalTokens = stats.inputTokens + stats.cacheReadTokens + stats.outputTokens;
             // 若存在显式上报缓存字段的请求，按可统计缓存的总输入计算命中率；否则若总输入 > 0 且存在缓存，按总输入计算
@@ -647,9 +668,105 @@
                 : (stats.inputTokens + stats.cacheReadTokens > 0 && stats.cacheReadTokensReports > 0
                     ? safeComputeCacheHitRate(stats.inputTokens + stats.cacheReadTokens, stats.cacheReadTokens)
                     : null);
+            stats.avgTtftMs = stats.ttftReports > 0 ? Math.round(stats.ttftSum / stats.ttftReports) : null;
+            stats.avgTokensPerSec = stats.speedReports > 0 ? Math.round((stats.speedSum / stats.speedReports) * 10) / 10 : null;
+            stats.acpReuseRate = stats.acpCalls > 0 ? Math.round((stats.acpReusedCalls / stats.acpCalls) * 1000) / 10 : null;
             return stats;
         };
         const tokenUsageStats = computed(() => summarizeUsageRecords(filteredTokenUsageHistory.value));
+        const tokenUsageTrend = computed(() => {
+            const list = filteredTokenUsageHistory.value;
+            const range = tokenUsageTimeFilter.value || 'all';
+            const granularity = range === '24h' ? 'hour' : 'day';
+            const pad2 = (n) => String(n).padStart(2, '0');
+            const toDayKey = (ms) => {
+                const d = new Date(ms);
+                return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+            };
+            const toDayLabel = (ms) => {
+                const d = new Date(ms);
+                return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+            };
+            const toHourKey = (ms) => {
+                const d = new Date(ms);
+                return `${toDayKey(ms)} ${pad2(d.getHours())}`;
+            };
+            const toHourLabel = (ms) => `${pad2(new Date(ms).getHours())}时`;
+
+            const bucketsMap = new Map();
+            const now = Date.now();
+            if (granularity === 'hour') {
+                for (let i = 23; i >= 0; i -= 1) {
+                    const t = now - i * 3600_000;
+                    const key = toHourKey(t);
+                    bucketsMap.set(key, { key, label: toHourLabel(t), totalTokens: 0, calls: 0 });
+                }
+            } else if (range === '7d' || range === '30d') {
+                const days = range === '7d' ? 7 : 30;
+                const today = new Date(now);
+                today.setHours(0, 0, 0, 0);
+                for (let i = days - 1; i >= 0; i -= 1) {
+                    const t = today.getTime() - i * 86_400_000;
+                    const key = toDayKey(t);
+                    bucketsMap.set(key, { key, label: toDayLabel(t), totalTokens: 0, calls: 0 });
+                }
+            }
+
+            list.forEach(record => {
+                const ts = Number(record?.timestamp);
+                if (!Number.isFinite(ts) || ts <= 0) return;
+                const key = granularity === 'hour' ? toHourKey(ts) : toDayKey(ts);
+                let bucket = bucketsMap.get(key);
+                if (!bucket) {
+                    if (range === 'all') {
+                        bucket = { key, label: toDayLabel(ts), totalTokens: 0, calls: 0 };
+                        bucketsMap.set(key, bucket);
+                    } else {
+                        return;
+                    }
+                }
+                const uncached = getUncachedInputTokens(record) || 0;
+                const cached = Number.isFinite(record?.cacheReadTokens) ? record.cacheReadTokens : 0;
+                const out = Number.isFinite(record?.outputTokens) ? record.outputTokens : 0;
+                bucket.totalTokens += uncached + cached + out;
+                bucket.calls += 1;
+            });
+
+            const buckets = Array.from(bucketsMap.values());
+            if (range === 'all') {
+                buckets.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+                if (buckets.length > 30) buckets.splice(0, buckets.length - 30);
+            }
+            let peakBucket = null;
+            for (const b of buckets) {
+                if (b.totalTokens > 0 && (!peakBucket || b.totalTokens > peakBucket.totalTokens)) {
+                    peakBucket = { ...b };
+                }
+            }
+            return { granularity, buckets, peakBucket };
+        });
+        const tokenUsageChatBreakdown = computed(() => {
+            const groups = new Map();
+            baseFilteredTokenUsageHistory.value.forEach(record => {
+                const label = String(record?.chatLabel || '').trim()
+                    || (record?.storyScopeId ? `对话 ${String(record.storyScopeId).slice(0, 8)}` : '未命名会话');
+                const key = String(record?.storyScopeId || '').trim() || label;
+                if (!groups.has(key)) groups.set(key, { key, label, records: [] });
+                groups.get(key).records.push(record);
+            });
+            const items = Array.from(groups.values()).map(({ key, label, records }) => ({
+                key,
+                label,
+                stats: summarizeUsageRecords(records),
+                latestTimestamp: Number(records[0]?.timestamp) || 0
+            }));
+            const grandTotal = items.reduce((sum, item) => sum + (item.stats.totalTokens || 0), 0);
+            items.forEach(item => {
+                item.sharePercent = grandTotal > 0 ? Math.min(100, Math.max(0, (item.stats.totalTokens / grandTotal) * 100)) : 0;
+            });
+            items.sort((a, b) => (b.stats.totalTokens - a.stats.totalTokens) || (b.stats.requests - a.stats.requests));
+            return items;
+        });
         const tokenUsageModelBreakdown = computed(() => {
             const activeModel = String(getCurrentModel?.() || '').trim();
             const activePid = String(getCurrentProviderId?.() || '').trim();
@@ -796,6 +913,7 @@
             }
         };
         const recordApiUsage = (usage, meta = {}) => {
+            const normalized = normalizeApiUsage(usage);
             const record = reactive({
                 id: generateUUID(),
                 timestamp: Date.now(),
@@ -807,11 +925,34 @@
                 providerName: String(meta.providerName || ''),
                 characterId: String(meta.characterId || ''),
                 storyScopeId: String(meta.storyScopeId || ''),
+                chatLabel: String(meta.chatLabel || ''),
                 isStream: meta.isStream === true,
                 durationMs: Number.isFinite(meta.durationMs) ? Math.max(0, meta.durationMs) : null,
                 outputCharacters: Number.isFinite(meta.outputCharacters) ? Math.max(0, meta.outputCharacters) : null,
-                ...normalizeApiUsage(usage)
+                ttftMs: Number.isFinite(meta.ttftMs) ? Math.max(0, Math.round(meta.ttftMs)) : null,
+                generationMs: Number.isFinite(meta.generationMs) ? Math.max(0, Math.round(meta.generationMs)) : null,
+                tokensPerSec: Number.isFinite(meta.tokensPerSec) && meta.tokensPerSec > 0 ? meta.tokensPerSec : null,
+                contextUsed: Number.isFinite(meta.contextUsed) ? Math.max(0, Math.round(meta.contextUsed)) : null,
+                contextSize: Number.isFinite(meta.contextSize) && meta.contextSize > 0 ? Math.round(meta.contextSize) : null,
+                turnMode: String(meta.turnMode || ''),
+                sessionRecreated: Boolean(meta.sessionRecreated),
+                recreateReason: String(meta.recreateReason || ''),
+                prefixChanged: Boolean(meta.prefixChanged),
+                chunkCount: Number.isFinite(meta.chunkCount) && meta.chunkCount > 1 ? Math.round(meta.chunkCount) : 1,
+                promptBytes: Number.isFinite(meta.promptBytes) && meta.promptBytes > 0 ? Math.round(meta.promptBytes) : null,
+                shortSessionId: String(meta.shortSessionId || ''),
+                stopReason: String(meta.stopReason || ''),
+                ...normalized
             });
+            if (record.tokensPerSec === null && record.outputTokens > 0) {
+                const denom = (record.generationMs && record.generationMs >= 50)
+                    ? record.generationMs
+                    : (record.durationMs && record.durationMs >= 50 ? record.durationMs : 0);
+                if (denom > 0) {
+                    const totalOut = record.outputTokens + (Number.isFinite(record.reasoningTokens) ? record.reasoningTokens : 0);
+                    record.tokensPerSec = Math.round((totalOut / (denom / 1000)) * 10) / 10;
+                }
+            }
             tokenUsageHistory.value.unshift(record);
             const apiKey = String(meta.apiKey ?? getApiKey?.() ?? '').trim();
             if (record.apiUrl && apiKey) fetchLatestQuota(record, apiKey);
@@ -859,6 +1000,7 @@
             showTokenUsageModelFilter,
             showTokenUsageTimeFilter,
             summarizeUsageRecords,
+            tokenUsageChatBreakdown,
             tokenUsageChatScope,
             tokenUsageFilter,
             tokenUsageHistory,
@@ -871,7 +1013,8 @@
             tokenUsageStats,
             tokenUsageTimeFilter,
             tokenUsageTimeFilterLabel,
-            tokenUsageTimeFilterOptions
+            tokenUsageTimeFilterOptions,
+            tokenUsageTrend
         };
     };
 

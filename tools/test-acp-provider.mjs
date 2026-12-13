@@ -29,6 +29,20 @@ import {
     splitRphubMessages
 } from '../sync-server/acp-message-adapter.js';
 import { AcpRuntimeBridge, detectAcpLogAbortSignal, sanitizeLogText } from '../sync-server/acp-runtime.js';
+import {
+    ACP_PROMPT_TOO_LARGE_ERROR_CODE,
+    planAcpPromptChunks,
+    verifyAcpPromptChunkPlan
+} from '../sync-server/acp-prompt-chunker.js';
+import { AcpDiagnosticLog, classifyAcpError } from '../sync-server/acp-diagnostic-log.js';
+import {
+    AcpUsageLedger,
+    UNNAMED_CHAT_LABEL,
+    computeModelCacheFreshness,
+    sanitizeChatLabel,
+    summarizeAcpUsageLedger
+} from '../sync-server/acp-usage-ledger.js';
+import { createAcpHttpHandler } from '../sync-server/acp-http-handler.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -1822,6 +1836,296 @@ await checkAsync('前端 app.js / index.html / Dockerfile 对 ACP 生图 MCP 与
     assert.ok(appJs.includes('acpAutoTagTool'));
     assert.ok(indexHtml.includes("latestMainTokenUsage.providerKind === 'acp'"));
     assert.ok(dockerfile.includes('sync-server/acp-image-mcp.mjs'));
+});
+
+// =========================================================================
+// 7. ACP 分片防截断、诊断日志脱敏、用量账本与缓存保鲜估算（方案 C）
+// =========================================================================
+console.log('\n[7] ACP 分片防截断、诊断日志脱敏与用量账本/缓存保鲜估算');
+
+check('planAcpPromptChunks 保持单字节直通、四级语义分片无损还原与超限拦截', () => {
+    const small = planAcpPromptChunks('你好世界');
+    assert.equal(small.status, 'single');
+    assert.equal(small.text, '你好世界');
+
+    const blockA = '[Story Guidelines & World Settings]\n' + '<rule>规则段落一：保持人物性格。</rule>\n'.repeat(40);
+    const blockB = '\n\n[Conversation History]\n' + '[User]\n你好😀这是多字节测试内容。\n'.repeat(40);
+    const largeText = blockA + blockB;
+    const plan = planAcpPromptChunks(largeText, { maxChunkBytes: 2200, maxChunks: 6 });
+    assert.equal(plan.status, 'chunked');
+    assert.ok(plan.chunkCount >= 2 && plan.chunkCount <= 6);
+    assert.deepEqual(verifyAcpPromptChunkPlan(plan, largeText, 2200), []);
+
+    const rejected = planAcpPromptChunks(largeText, { maxChunkBytes: 1200, maxChunks: 2 });
+    assert.equal(rejected.status, 'rejected');
+    assert.equal(rejected.reason, 'too_many_chunks');
+
+    const ctxRejected = planAcpPromptChunks('hello world '.repeat(500), {
+        contextSizeTokens: 1000,
+        currentContextUsedTokens: 800
+    });
+    assert.equal(ctxRejected.status, 'rejected');
+    assert.equal(ctxRejected.reason, 'context_window_exceeded');
+});
+
+check('AcpDiagnosticLog 严格脱敏、Debug 默认关闭零开销且错误码分类清晰', () => {
+    const log = new AcpDiagnosticLog(25, { redactedLiterals: ['my-super-secret-bridge-token'] });
+    assert.equal(log.isDebugEnabled(), false);
+
+    let factoryCalled = false;
+    assert.equal(log.recordDebug(() => {
+        factoryCalled = true;
+        return { category: 'diff', summary: 'should not run' };
+    }), null);
+    assert.equal(factoryCalled, false, 'Debug 关闭时不得调用工厂函数');
+
+    log.record({
+        level: 'error',
+        category: 'error',
+        summary: 'Token ya29.abcdef1234567890 leaked with my-super-secret-bridge-token',
+        errorCode: '429 RESOURCE_EXHAUSTED',
+        meta: {
+            model: 'gemini-4-neon-high',
+            prompt: '绝不能落入诊断日志的正文',
+            apiKey: 'sk-1234567890abcdef',
+            httpStatus: 429
+        }
+    });
+
+    log.setDebugEnabled(true);
+    log.recordDebug(() => {
+        factoryCalled = true;
+        return { category: 'diff', summary: 'Debug 分片耗时 12ms' };
+    });
+    assert.equal(factoryCalled, true);
+
+    const list = log.list();
+    assert.equal(list.debugEnabled, true);
+    assert.equal(list.errorCount, 1);
+    const errEntry = list.entries.find(e => e.level === 'error');
+    assert.ok(errEntry);
+    assert.ok(!errEntry.summary.includes('ya29.abcdef'));
+    assert.ok(!errEntry.summary.includes('my-super-secret-bridge-token'));
+    assert.ok(errEntry.errorExplanation.includes('5 小时或每周剩余额度'));
+    assert.equal(errEntry.meta.model, 'gemini-4-neon-high');
+    assert.equal(errEntry.meta.httpStatus, 429);
+    assert.equal(errEntry.meta.prompt, undefined);
+    assert.equal(errEntry.meta.apiKey, undefined);
+
+    const c429 = classifyAcpError(Object.assign(new Error('HTTP 429'), { statusCode: 429, code: 'RESOURCE_EXHAUSTED' }));
+    assert.equal(c429.httpStatus, 429);
+    assert.ok(c429.explanation.includes('额度'));
+    const c413 = classifyAcpError(Object.assign(new Error('too big'), { statusCode: 413, code: ACP_PROMPT_TOO_LARGE_ERROR_CODE }));
+    assert.equal(c413.httpStatus, 413);
+});
+
+await checkAsync('AcpUsageLedger 原子持久化、脱敏、周期聚合与方案 C 缓存保鲜估算', async () => {
+    const ledgerTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'rphub-ledger-'));
+    try {
+        assert.equal(sanitizeChatLabel('sk-1234567890abcdef'), UNNAMED_CHAT_LABEL);
+        assert.equal(sanitizeChatLabel('角色A · 主线'), '角色A · 主线');
+
+        const baseTs = Date.now() - 3600_000;
+        const ledger = new AcpUsageLedger({ dataDir: ledgerTmp, maxRecords: 50 });
+        ledger.append({
+            ts: baseTs,
+            modelId: 'gemini-4-neon-high',
+            sessionId: 'sess-alpha-12345',
+            chatLabel: '星际迷航',
+            inputTokens: 8000,
+            cachedReadTokens: 0,
+            outputTokens: 200,
+            thoughtTokens: 50,
+            ttftMs: 420,
+            generationMs: 2500,
+            elapsedMs: 2920,
+            turnMode: 'full',
+            sessionRecreated: true
+        });
+        ledger.append({
+            ts: baseTs + 600_000,
+            modelId: 'gemini-4-neon-high',
+            sessionId: 'sess-alpha-12345',
+            chatLabel: '星际迷航',
+            inputTokens: 1000,
+            cachedReadTokens: 9000,
+            outputTokens: 300,
+            ttftMs: 310,
+            generationMs: 3000,
+            elapsedMs: 3310,
+            turnMode: 'incremental'
+        });
+        ledger.append({
+            ts: baseTs + 1200_000,
+            modelId: 'gemini-4-neon-high',
+            sessionId: 'sess-alpha-12345',
+            chatLabel: '星际迷航',
+            inputTokens: 1200,
+            cachedReadTokens: 9800,
+            outputTokens: 350,
+            ttftMs: 280,
+            generationMs: 3500,
+            elapsedMs: 3780,
+            turnMode: 'incremental'
+        });
+        ledger.append({
+            ts: baseTs + 1800_000,
+            modelId: 'gemini-4-neon-high',
+            sessionId: 'sess-alpha-12345',
+            chatLabel: '星际迷航',
+            inputTokens: 1100,
+            cachedReadTokens: 10900,
+            outputTokens: 400,
+            ttftMs: 260,
+            generationMs: 4000,
+            elapsedMs: 4260,
+            turnMode: 'incremental'
+        });
+
+        const reloaded = new AcpUsageLedger({ dataDir: ledgerTmp, maxRecords: 50 });
+        assert.equal(reloaded.getRecords().length, 4);
+
+        const summary = summarizeAcpUsageLedger(reloaded.getRecords(), 'today');
+        assert.equal(summary.calls, 4);
+        assert.equal(summary.reuseRate, 75);
+        assert.ok(summary.avgTtftMs > 0);
+        assert.ok(summary.avgTokensPerSec > 0);
+        assert.equal(summary.modelRanking[0].key, 'gemini-4-neon-high');
+        assert.equal(summary.chatRanking[0].key, '星际迷航');
+
+        const freshness = computeModelCacheFreshness(reloaded.getRecords(), 'gemini-4-neon-high', baseTs + 1800_000);
+        assert.equal(freshness.ttlSource, 'measured');
+        assert.ok(freshness.estimatedTtlSec >= 1800);
+    } finally {
+        await fs.rm(ledgerTmp, { recursive: true, force: true }).catch(() => {});
+    }
+});
+
+await checkAsync('AcpRuntimeBridge + HTTP + acp-provider.js 端到端分片、第三方公告过滤、用量看板与诊断日志接口', async () => {
+    const chunkTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'rphub-acp-console-'));
+    const mockScript = path.join(chunkTmp, 'mock-acp-console.mjs');
+    await fs.writeFile(mockScript, [
+        'import readline from "node:readline";',
+        'const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });',
+        'const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");',
+        'let seq = 0;',
+        'rl.on("line", (line) => {',
+        '  if (!line.trim()) return;',
+        '  const msg = JSON.parse(line);',
+        '  if (msg.method === "initialize") {',
+        '    return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "MockACP", version: "2.0" }, authMethods: [{ id: "oauth-personal", name: "OAuth" }] } });',
+        '  }',
+        '  if (msg.method === "session/new") {',
+        '    seq += 1;',
+        '    return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-console-" + seq, models: { currentModelId: "gemini-4-neon-high", availableModels: [{ modelId: "gemini-4-neon-high", name: "Gemini 4 Neon" }] } } });',
+        '  }',
+        '  if (msg.method === "session/set_model" || msg.method === "session/close") {',
+        '    return send({ jsonrpc: "2.0", id: msg.id, result: {} });',
+        '  }',
+        '  if (msg.method === "session/prompt") {',
+        '    const sid = msg.params.sessionId;',
+        '    const text = (msg.params.prompt || []).filter(b => b.type === "text").map(b => b.text).join("\\n");',
+        '    if (text.includes("请先记住全部内容，仅回复「已收到」")) {',
+        '      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "已收到" } } } });',
+        '      return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 2, totalTokens: 102 } } });',
+        '    }',
+        '    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "usage_update", used: 12000, size: 1000000 } } });',
+        '    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "思考中" } } } });',
+        '    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⚠ ### 🛡️ 安保模型异常消耗提醒：测试过滤" } } } });',
+        '    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "正式回复内容" } } } });',
+        '    return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 300, cachedReadTokens: 4700, cachedWriteTokens: 120, outputTokens: 60, thoughtTokens: 15, totalTokens: 5060 } } });',
+        '  }',
+        '});'
+    ].join('\n'), 'utf8');
+
+    const bridge = new AcpRuntimeBridge({
+        binary: process.execPath,
+        args: [mockScript],
+        dataDir: chunkTmp,
+        workspaceDir: path.join(chunkTmp, 'ws'),
+        enableUsageCli: false,
+        log: () => {}
+    });
+
+    const handler = createAcpHttpHandler({ acpBridge: bridge, log: () => {}, mode: 'local' });
+    const server = http.createServer((req, res) => {
+        const url = new URL(req.url || '/', 'http://127.0.0.1');
+        Promise.resolve(handler(req, res, url));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const endpoint = `http://127.0.0.1:${port}/v1/acp`;
+
+    try {
+        const acpProviderSrc = await fs.readFile(path.join(ROOT, 'assets/js/acp-provider.js'), 'utf8');
+        const pSandbox = { window: {}, fetch, AbortController, TextDecoder, URL, URLSearchParams, console, setTimeout, clearTimeout, setInterval, clearInterval, DOMException };
+        pSandbox.window = pSandbox;
+        vm.runInNewContext(acpProviderSrc, pSandbox);
+        const client = pSandbox.window.RPHubAcpProvider;
+
+        // 1) 超大分片测试（maxChunkBytes 设为 1400 触发分片）
+        let chunkEventCount = 0;
+        const bigPrompt = '段落一内容测试。\n\n'.repeat(140);
+        const chunkRes = await bridge.runChatTurn({
+            conversationKey: 'chunk-conv',
+            model: 'gemini-4-neon-high',
+            chatLabel: '长文测试角色',
+            messages: [{ role: 'user', content: bigPrompt }],
+            maxChunkBytes: 1400,
+            onEvent: (ev) => {
+                if (ev.type === 'chunked') chunkEventCount += 1;
+            }
+        });
+        assert.equal(chunkEventCount, 1);
+        assert.ok(chunkRes.chunkCount >= 2);
+        assert.equal(chunkRes.content, '正式回复内容', '前置分片的「已收到」与第三方安全公告均不得混入最终正文');
+        assert.equal(chunkRes.reasoning, '思考中');
+        assert.equal(chunkRes.contextUsage?.used, 12000);
+        assert.equal(chunkRes.contextUsage?.size, 1000000);
+
+        // 2) 通过前端 acp-provider.js 走 HTTP SSE + 用量看板 + 诊断日志接口
+        let usageMeta = null;
+        const sseRes = await client.requestChatCompletion({
+            endpoint,
+            model: 'gemini-4-neon-high',
+            conversationKey: 'http-conv',
+            chatLabel: '控制台联调',
+            messages: [{ role: 'user', content: '你好' }],
+            stream: true,
+            onUsage: (_u, m) => { usageMeta = m; }
+        });
+        assert.equal(sseRes.content, '正式回复内容');
+        assert.equal(sseRes.turnMode, 'full');
+        assert.ok(usageMeta && Number.isFinite(usageMeta.ttftMs));
+        assert.equal(usageMeta.contextSize, 1000000);
+
+        const dash = await client.fetchUsageDashboard({ endpoint, period: 'today' });
+        assert.equal(dash.ok, true);
+        assert.ok(dash.summary.calls >= 2);
+        assert.equal(dash.cacheFreshness.estimatedTtlSec, 1800);
+
+        const debugOn = await client.setDiagnosticDebug({ endpoint, enabled: true });
+        assert.equal(debugOn.debugEnabled, true);
+
+        const logs = await client.fetchDiagnosticLogs({ endpoint });
+        assert.equal(logs.ok, true);
+        assert.ok(logs.entries.length >= 2);
+        assert.ok(logs.entries.some(e => e.category === 'guard' && e.summary.includes('第三方插件')));
+
+        const clearedLogs = await client.clearDiagnosticLogs({ endpoint });
+        assert.equal(clearedLogs.ok, true);
+        const afterClearLogs = await client.fetchDiagnosticLogs({ endpoint });
+        assert.equal(afterClearLogs.entries.length, 0);
+
+        const clearedUsage = await client.clearUsageLedger({ endpoint });
+        assert.equal(clearedUsage.ok, true);
+        const dashAfter = await client.fetchUsageDashboard({ endpoint, period: 'today' });
+        assert.equal(dashAfter.summary.calls, 0);
+    } finally {
+        server.close();
+        await bridge.dispose();
+        await fs.rm(chunkTmp, { recursive: true, force: true }).catch(() => {});
+    }
 });
 
 await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});

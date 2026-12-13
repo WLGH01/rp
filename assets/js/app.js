@@ -1582,9 +1582,30 @@ let removedProviderConfigCleared = false;
             pendingAuthMessage: '',
             lastSessionId: '',
             lastSessionReused: false,
+            lastContextUsage: null,
+            lastTurnMeta: null,
+            cacheFreshness: null,
+            usageDashboard: null,
+            diagnosticLogs: [],
+            diagnosticErrorCount: 0,
+            diagnosticDebug: false,
+            diagnosticLoading: false,
+            diagnosticLevelFilter: 'all',
+            diagnosticCategoryFilter: 'all',
             loading: false,
             authBusy: false,
             error: ''
+        });
+        const acpConsoleTab = ref((() => {
+            try {
+                const saved = localStorage.getItem('rphub_usage_console_tab');
+                return ['overview', 'details', 'logs'].includes(saved) ? saved : 'overview';
+            } catch (_) {
+                return 'overview';
+            }
+        })());
+        watch(acpConsoleTab, (tab) => {
+            try { localStorage.setItem('rphub_usage_console_tab', tab); } catch (_) { }
         });
         const clearPendingAcpLogin = () => {
             acpState.pendingAuthUrl = '';
@@ -1617,6 +1638,12 @@ let removedProviderConfigCleared = false;
             }
             if (Number.isFinite(Number(payload.quotaCachedAt)) && Number(payload.quotaCachedAt) > 0) {
                 acpState.quotaUpdatedAt = Number(payload.quotaCachedAt);
+            }
+            if (payload.contextUsage && Number(payload.contextUsage.size) > 0) {
+                acpState.lastContextUsage = payload.contextUsage;
+            }
+            if (typeof payload.debugLogging === 'boolean') {
+                acpState.diagnosticDebug = payload.debugLogging;
             }
             acpState.error = String(payload.error || '');
             if (acpState.authenticated) clearPendingAcpLogin();
@@ -1857,6 +1884,118 @@ let removedProviderConfigCleared = false;
                 if (!silent) showToast('已重置当前对话的 Antigravity ACP 会话，下一条消息将重新同步完整上下文', 'success');
             } catch (error) {
                 if (!silent) showToast(error?.message || '重置 ACP 会话失败', 'error');
+            }
+        };
+        const refreshAcpUsageDashboard = async ({ period = 'today', silent = true } = {}) => {
+            const conn = resolveAcpConnectionConfig();
+            if (!conn.endpoint || !acpProvider.fetchUsageDashboard) return null;
+            try {
+                const data = await acpProvider.fetchUsageDashboard({
+                    endpoint: conn.endpoint,
+                    bridgeToken: conn.bridgeToken,
+                    period,
+                    model: String(settings.model || ''),
+                    conversationKey: getCurrentAcpConversationKey()
+                });
+                if (data && data.ok !== false) {
+                    acpState.usageDashboard = data;
+                    if (data.cacheFreshness) acpState.cacheFreshness = data.cacheFreshness;
+                    if (data.contextUsage && Number(data.contextUsage.size) > 0) {
+                        acpState.lastContextUsage = data.contextUsage;
+                    }
+                }
+                return data;
+            } catch (error) {
+                if (!silent) showToast(error?.message || '读取 ACP 用量详情失败', 'warning');
+                return null;
+            }
+        };
+        const refreshAcpDiagnosticLogs = async ({ level, category, silent = true } = {}) => {
+            const conn = resolveAcpConnectionConfig();
+            if (!conn.endpoint || !acpProvider.fetchDiagnosticLogs) return null;
+            acpState.diagnosticLoading = true;
+            try {
+                const data = await acpProvider.fetchDiagnosticLogs({
+                    endpoint: conn.endpoint,
+                    bridgeToken: conn.bridgeToken,
+                    level: level ?? acpState.diagnosticLevelFilter,
+                    category: category ?? acpState.diagnosticCategoryFilter,
+                    limit: 200
+                });
+                if (data && data.ok !== false) {
+                    acpState.diagnosticLogs = Array.isArray(data.entries) ? data.entries : [];
+                    acpState.diagnosticErrorCount = Number(data.errorCount) || 0;
+                    acpState.diagnosticDebug = Boolean(data.debugEnabled);
+                }
+                return data;
+            } catch (error) {
+                if (!silent) showToast(error?.message || '读取 ACP 诊断日志失败', 'warning');
+                return null;
+            } finally {
+                acpState.diagnosticLoading = false;
+            }
+        };
+        const clearAcpDiagnosticLogs = async () => {
+            const conn = resolveAcpConnectionConfig();
+            if (!conn.endpoint || !acpProvider.clearDiagnosticLogs) return;
+            try {
+                const res = await acpProvider.clearDiagnosticLogs({
+                    endpoint: conn.endpoint,
+                    bridgeToken: conn.bridgeToken
+                });
+                acpState.diagnosticLogs = [];
+                acpState.diagnosticErrorCount = 0;
+                if (typeof res?.debugEnabled === 'boolean') acpState.diagnosticDebug = res.debugEnabled;
+                showToast('已清空 ACP 诊断日志', 'success');
+            } catch (error) {
+                showToast(error?.message || '清空诊断日志失败', 'error');
+            }
+        };
+        const toggleAcpDiagnosticDebug = async (enabled) => {
+            const conn = resolveAcpConnectionConfig();
+            if (!conn.endpoint || !acpProvider.setDiagnosticDebug) return;
+            const prev = acpState.diagnosticDebug;
+            acpState.diagnosticDebug = Boolean(enabled);
+            try {
+                const res = await acpProvider.setDiagnosticDebug({
+                    endpoint: conn.endpoint,
+                    bridgeToken: conn.bridgeToken,
+                    enabled: Boolean(enabled)
+                });
+                acpState.diagnosticDebug = Boolean(res?.debugEnabled);
+                await refreshAcpDiagnosticLogs({ silent: true });
+                showToast(acpState.diagnosticDebug ? '已开启 Debug 详细诊断日志' : '已关闭 Debug 详细诊断日志', 'info');
+            } catch (error) {
+                acpState.diagnosticDebug = prev;
+                showToast(error?.message || '切换 Debug 日志开关失败', 'error');
+            }
+        };
+        const copyAcpDiagnosticReport = async () => {
+            const lines = [
+                '=== RPHub ACP 诊断报告 ===',
+                `时间: ${new Date().toLocaleString('zh-CN', { hour12: false })}`,
+                `状态: ${acpState.status} | 已登录: ${acpState.authenticated ? '是' : '否'} | 套餐: ${acpState.tierName || '未知'}`,
+                `Runtime: ${acpState.runtimeName || 'agy'} ${acpState.runtimeVersion || ''} | 连接方式: ${settings.acpConnectionMode || 'local'}`,
+                `当前模型: ${settings.model || '未选择'} | Debug日志: ${acpState.diagnosticDebug ? '开启' : '关闭'}`,
+                `当前会话: ${acpState.lastSessionId ? acpState.lastSessionId.slice(0, 12) : '无'} (${acpState.lastSessionReused ? '复用' : '新建'})`,
+                `上下文占用: ${acpState.lastContextUsage ? `${acpState.lastContextUsage.used}/${acpState.lastContextUsage.size}` : '未知'}`,
+                '',
+                `--- 诊断日志 (${acpState.diagnosticLogs.length} 条) ---`
+            ];
+            for (const entry of acpState.diagnosticLogs) {
+                const t = new Date(entry.ts).toLocaleTimeString('zh-CN', { hour12: false });
+                const codePart = entry.errorCode ? ` [${entry.errorCode}]` : '';
+                const metaPart = entry.meta ? ` ${JSON.stringify(entry.meta)}` : '';
+                lines.push(`[${t}] [${String(entry.level || 'info').toUpperCase()}] [${entry.category || 'system'}]${codePart} ${entry.summary}${metaPart}`);
+                if (entry.errorExplanation) {
+                    lines.push(`  排查建议: ${entry.errorExplanation}`);
+                }
+            }
+            try {
+                await navigator.clipboard.writeText(lines.join('\n'));
+                showToast('已复制 ACP 诊断报告到剪贴板', 'success');
+            } catch (_) {
+                showToast('复制诊断报告失败，请检查浏览器剪贴板权限', 'warning');
             }
         };
         const acpRolloverBusy = ref(false);
@@ -3583,6 +3722,8 @@ let removedProviderConfigCleared = false;
             tokenUsageTimeFilter,
             tokenUsageTimeFilterLabel,
             tokenUsageTimeFilterOptions,
+            tokenUsageTrend,
+            tokenUsageChatBreakdown,
             latestMainTokenUsage
         } = useTokenUsage({
             pageSize: LIST_PAGE_SIZE,
@@ -3628,6 +3769,7 @@ let removedProviderConfigCleared = false;
                     reasoningEffort: String(rest.reasoningEffort || '').trim(),
                     conversationKey,
                     assistantName: isMainChat ? String(currentCharacter.value?.name || '') : '',
+                    chatLabel: isMainChat ? String(currentCharacter.value?.name || '') : '',
                     resetSession: Boolean(rest.resetSession) || !isMainChat,
                     deduplicateTrailingNotes: isMainChat && settings.acpTrailingDedupMode !== 'off',
                     trailingDedupMode: isMainChat ? String(settings.acpTrailingDedupMode || 'off') : 'off',
@@ -3643,18 +3785,38 @@ let removedProviderConfigCleared = false;
                         acpState.lastSessionId = String(info?.sessionId || '');
                         acpState.lastSessionReused = Boolean(info?.reused);
                     },
-                    onUsage: (usage, metrics) => recordApiUsage(usage, {
-                        type,
-                        model: rest.model,
-                        apiUrl: target.url,
-                        apiKey: '',
-                        providerId: target.providerId || acpProvider.ACP_PROVIDER_ID,
-                        providerKind: 'acp',
-                        providerName: getApiProviderLabel(target.providerId || acpProvider.ACP_PROVIDER_ID) || 'Google Antigravity ACP',
-                        characterId: reqCharacterId,
-                        storyScopeId: reqStoryScopeId,
-                        ...metrics
-                    })
+                    onContextUsage: (ctx) => {
+                        if (!isMainChat || !ctx || !(ctx.size > 0)) return;
+                        acpState.lastContextUsage = ctx;
+                    },
+                    onChunked: (info) => {
+                        if (!isMainChat || !info?.chunkCount) return;
+                        showToast(`输入较大，已按语义分 ${info.chunkCount} 片送入以防止规则截断`, 'info');
+                    },
+                    onUsage: (usage, metrics) => {
+                        if (isMainChat) {
+                            acpState.lastTurnMeta = {
+                                timestamp: Date.now(),
+                                ...(metrics || {})
+                            };
+                            if (metrics?.contextSize > 0) {
+                                acpState.lastContextUsage = { used: metrics.contextUsed || 0, size: metrics.contextSize };
+                            }
+                        }
+                        recordApiUsage(usage, {
+                            type,
+                            model: rest.model,
+                            apiUrl: target.url,
+                            apiKey: '',
+                            providerId: target.providerId || acpProvider.ACP_PROVIDER_ID,
+                            providerKind: 'acp',
+                            providerName: getApiProviderLabel(target.providerId || acpProvider.ACP_PROVIDER_ID) || 'Google Antigravity ACP',
+                            characterId: reqCharacterId,
+                            storyScopeId: reqStoryScopeId,
+                            chatLabel: isMainChat ? String(currentCharacter.value?.name || '') : '辅助任务',
+                            ...metrics
+                        });
+                    }
                 });
             }
             // 「默认」这一档对 Gemini 补 medium：缺省时该网关不回传思考（见 core-utils 的
@@ -3681,6 +3843,7 @@ let removedProviderConfigCleared = false;
                 providerName: getApiProviderLabel(target.providerId) || '',
                 characterId: reqCharacterId,
                 storyScopeId: reqStoryScopeId,
+                chatLabel: currentCharacter.value?.name || '',
                 ...metrics
             }) });
         };
@@ -15634,11 +15797,94 @@ let removedProviderConfigCleared = false;
             return parts.join(' · ');
         });
 
+        const acpCacheFreshnessDisplay = computed(() => {
+            const info = activeChatProviderInfo.value;
+            const modelLower = String(info?.model || settings.model || '').toLowerCase();
+            const cf = acpState.cacheFreshness;
+            let estimatedTtlSec = Number(cf?.estimatedTtlSec) > 0 ? Number(cf.estimatedTtlSec) : null;
+            let ttlSource = cf?.ttlSource || 'unknown';
+            const sampleCount = Number(cf?.sampleCount) || 0;
+            if (!estimatedTtlSec && modelLower) {
+                if (modelLower.includes('hydrogen') || modelLower.includes('claude')) {
+                    estimatedTtlSec = 300;
+                    ttlSource = 'reference';
+                } else if (modelLower.includes('neon')) {
+                    estimatedTtlSec = 1800;
+                    ttlSource = 'reference';
+                }
+            }
+            const latestAcp = tokenUsageHistory.value.find(r => classifyUsageProvider(r) === 'acp');
+            const lastTurnAt = Number(cf?.lastTurnAt) || Number(acpState.lastTurnMeta?.timestamp) || Number(latestAcp?.timestamp) || null;
+            const formatDur = (sec) => {
+                if (!Number.isFinite(sec) || sec <= 0) return '0s';
+                if (sec < 60) return `${Math.round(sec)}s`;
+                const m = Math.floor(sec / 60);
+                const s = Math.round(sec % 60);
+                return s > 0 && m < 10 ? `${m}m${s}s` : `${m}m`;
+            };
+            const sourceLabel = ttlSource === 'measured'
+                ? `本机实测 (${sampleCount}样本)`
+                : (ttlSource === 'reference' ? '模型族参考' : '未标定');
+            if (!lastTurnAt || !estimatedTtlSec) {
+                return {
+                    hasData: Boolean(estimatedTtlSec || lastTurnAt),
+                    state: 'unknown',
+                    stateText: estimatedTtlSec ? `参考窗口 ${formatDur(estimatedTtlSec)}` : '冷启动 / 待标定',
+                    remainingSec: estimatedTtlSec,
+                    estimatedTtlSec,
+                    ttlSource,
+                    sourceLabel,
+                    percent: 0
+                };
+            }
+            const elapsedSec = Math.max(0, (Date.now() - lastTurnAt) / 1000);
+            const remainingSec = Math.max(0, estimatedTtlSec - elapsedSec);
+            const ratio = Math.max(0, Math.min(1, remainingSec / estimatedTtlSec));
+            let state = 'safe';
+            let stateText = `缓存安全 · 余 ${formatDur(remainingSec)}`;
+            if (remainingSec <= 0) {
+                state = 'expired';
+                stateText = `已空闲 ${formatDur(elapsedSec)} · 可能已过期`;
+            } else if (ratio <= 0.25 || remainingSec <= 90) {
+                state = 'expiring';
+                stateText = `即将过期 · 余 ${formatDur(remainingSec)}`;
+            }
+            return {
+                hasData: true,
+                state,
+                stateText,
+                elapsedSec: Math.round(elapsedSec),
+                remainingSec: Math.round(remainingSec),
+                estimatedTtlSec,
+                ttlSource,
+                sourceLabel,
+                percent: Math.round(ratio * 100)
+            };
+        });
+
         const toggleChatUsagePanel = () => {
             showChatModelSelector.value = false;
             showChatPresetCardPanel.value = false;
             showChatUsagePanel.value = !showChatUsagePanel.value;
+            if (showChatUsagePanel.value && activeChatProviderInfo.value.category === 'acp') {
+                refreshAcpUsageDashboard({ silent: true });
+            }
         };
+
+        const openUsageConsoleTab = (tab = 'overview') => {
+            showChatUsagePanel.value = false;
+            acpConsoleTab.value = ['overview', 'details', 'logs'].includes(tab) ? tab : 'overview';
+            currentView.value = 'usage';
+        };
+
+        watch([currentView, acpConsoleTab], ([view, tab]) => {
+            if (view !== 'usage') return;
+            if (tab === 'logs') {
+                refreshAcpDiagnosticLogs({ silent: true });
+            } else if (isAcpApiProvider.value || acpState.authenticated || acpState.lastSessionId) {
+                refreshAcpUsageDashboard({ silent: true });
+            }
+        });
 
         let tavernHelperRuntime = null;
 
@@ -16971,6 +17217,9 @@ let removedProviderConfigCleared = false;
             tokenUsageTimeFilter,
             showTokenUsageTimeFilter, tokenUsageTimeFilterOptions, tokenUsageTimeFilterLabel,
             filteredTokenUsageHistory, tokenUsageStats, displayedTokenUsageHistory,
+            tokenUsageTrend, tokenUsageChatBreakdown, acpConsoleTab, openUsageConsoleTab,
+            acpCacheFreshnessDisplay, refreshAcpUsageDashboard, refreshAcpDiagnosticLogs,
+            clearAcpDiagnosticLogs, toggleAcpDiagnosticDebug, copyAcpDiagnosticReport,
             latestMainTokenUsage, formatLatestTokenCount,
             classifyUsageProvider, formatCacheHitRate, getRecordCacheHitRate,
             getUncachedInputTokens, formatTokenCount, formatTokenAggregate, formatTokenUsageTime, getTokenUsageCategory, clearTokenUsageHistory,

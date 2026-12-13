@@ -921,9 +921,21 @@
                                             </span>
                                         </div>
                                         <div class="flex items-center gap-1 flex-none">
-                                            <button type="button" @click="showChatUsagePanel = false; currentView = 'usage'"
+                                            <button type="button" @click="openUsageConsoleTab('overview')"
                                                 class="px-2 py-1 rounded-lg text-[11px] font-semibold text-gray-500 hover:text-primary-600 hover:bg-gray-100 transition-colors"
-                                                title="前往完整用量统计页">详情</button>
+                                                title="前往完整用量概览">概览</button>
+                                            <button type="button" @click="openUsageConsoleTab('details')"
+                                                class="px-2 py-1 rounded-lg text-[11px] font-semibold text-gray-500 hover:text-primary-600 hover:bg-gray-100 transition-colors"
+                                                title="前往调用明细表">明细</button>
+                                            <button v-if="activeChatProviderInfo.category === 'acp'" type="button" @click="openUsageConsoleTab('logs')"
+                                                class="px-2 py-1 rounded-lg text-[11px] font-semibold text-gray-500 hover:text-primary-600 hover:bg-gray-100 transition-colors relative"
+                                                title="查看 ACP 诊断日志">
+                                                日志
+                                                <span v-if="acpState.diagnosticErrorCount > 0"
+                                                    class="ml-0.5 inline-flex items-center justify-center min-w-[14px] h-[14px] px-1 rounded-full bg-red-500 text-white text-[9px] font-bold">
+                                                    {{ acpState.diagnosticErrorCount }}
+                                                </span>
+                                            </button>
                                             <button type="button" @click="showChatUsagePanel = false" aria-label="关闭额度与用量"
                                                 class="w-7 h-7 flex items-center justify-center rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors">
                                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -960,6 +972,37 @@
                                         </div>
                                         <div v-if="acpState.quotaError" class="rounded-lg bg-amber-50 border border-amber-200/80 px-2.5 py-1.5 text-[11px] text-amber-800">
                                             {{ acpState.quotaError }}
+                                        </div>
+                                        <!-- ACP 缓存保鲜估算 & 上下文窗口占用 -->
+                                        <div v-if="acpCacheFreshnessDisplay.hasData || (acpState.lastContextUsage && acpState.lastContextUsage.size > 0)"
+                                            class="rounded-lg bg-white px-2.5 py-1.5 space-y-1.5 border border-gray-100">
+                                            <div v-if="acpCacheFreshnessDisplay.hasData" class="space-y-0.5">
+                                                <div class="flex items-center justify-between text-[10.5px] gap-1">
+                                                    <span class="text-gray-500">缓存保鲜 · {{ acpCacheFreshnessDisplay.sourceLabel }}</span>
+                                                    <span class="font-semibold tabular-nums"
+                                                        :class="acpCacheFreshnessDisplay.state === 'expired' ? 'text-red-500' : (acpCacheFreshnessDisplay.state === 'expiring' ? 'text-amber-600' : 'text-teal-700')">
+                                                        {{ acpCacheFreshnessDisplay.stateText }}
+                                                    </span>
+                                                </div>
+                                                <div class="h-1 w-full rounded-full bg-gray-100 overflow-hidden">
+                                                    <div class="h-full rounded-full transition-all"
+                                                        :class="acpCacheFreshnessDisplay.state === 'expired' ? 'bg-red-400' : (acpCacheFreshnessDisplay.state === 'expiring' ? 'bg-amber-400' : 'bg-teal-500')"
+                                                        :style="{ width: acpCacheFreshnessDisplay.percent + '%' }"></div>
+                                                </div>
+                                            </div>
+                                            <div v-if="acpState.lastContextUsage && acpState.lastContextUsage.size > 0" class="space-y-0.5">
+                                                <div class="flex items-center justify-between text-[10.5px] gap-1">
+                                                    <span class="text-gray-500">上下文窗口</span>
+                                                    <span class="font-mono font-semibold text-gray-700 tabular-nums">
+                                                        {{ formatTokenCount(acpState.lastContextUsage.used) }} / {{ formatTokenCount(acpState.lastContextUsage.size) }}
+                                                        ({{ Math.round((acpState.lastContextUsage.used / acpState.lastContextUsage.size) * 100) }}%)
+                                                    </span>
+                                                </div>
+                                                <div class="h-1 w-full rounded-full bg-gray-100 overflow-hidden">
+                                                    <div class="h-full rounded-full bg-primary-500 transition-all"
+                                                        :style="{ width: Math.min(100, Math.round((acpState.lastContextUsage.used / acpState.lastContextUsage.size) * 100)) + '%' }"></div>
+                                                </div>
+                                            </div>
                                         </div>
                                         <div v-if="acpState.quota && acpState.quota.length" class="space-y-1.5">
                                             <div v-for="group in acpState.quota" :key="'chat-acp-' + group.name"
@@ -1146,8 +1189,8 @@
                                             </template>
                                         </div>
                                         <!-- Latest Turn Footer -->
-                                        <div v-if="chatUsageSummary.latestRecord" class="border-t border-gray-200/70 pt-2 space-y-0.5">
-                                            <div class="flex items-center justify-between text-[10px] text-gray-400">
+                                        <div v-if="chatUsageSummary.latestRecord" class="border-t border-gray-200/70 pt-2 space-y-1">
+                                            <div class="flex items-center justify-between text-[10px] text-gray-400 gap-1">
                                                 <span class="truncate">最近一轮 · {{ chatUsageSummary.latestRecord.model || '未知模型' }}</span>
                                                 <span class="font-mono tabular-nums flex-none">{{ formatShortClockTime(chatUsageSummary.latestRecord.timestamp) }}</span>
                                             </div>
@@ -1156,6 +1199,16 @@
                                                 <span>缓 {{ formatTokenCount(chatUsageSummary.latestRecord.cacheReadTokens || 0) }}</span>
                                                 <span>出 {{ formatTokenCount(chatUsageSummary.latestRecord.outputTokens || 0) }}</span>
                                                 <span class="font-semibold text-primary-600">命中 {{ formatCacheHitRate(chatUsageSummary.latestCacheHitRate) }}</span>
+                                            </div>
+                                            <div v-if="Number.isFinite(chatUsageSummary.latestRecord.ttftMs) || Number.isFinite(chatUsageSummary.latestRecord.tokensPerSec) || chatUsageSummary.latestRecord.reasoningTokens > 0 || chatUsageSummary.latestRecord.turnMode"
+                                                class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-gray-400 font-mono tabular-nums">
+                                                <span v-if="chatUsageSummary.latestRecord.turnMode"
+                                                    class="font-sans px-1 py-0.2 rounded bg-gray-100 text-gray-600">
+                                                    {{ chatUsageSummary.latestRecord.turnMode === 'incremental' ? '增量复用' : '新建会话' }}
+                                                </span>
+                                                <span v-if="Number.isFinite(chatUsageSummary.latestRecord.ttftMs)">首字 {{ chatUsageSummary.latestRecord.ttftMs < 1000 ? chatUsageSummary.latestRecord.ttftMs + 'ms' : (chatUsageSummary.latestRecord.ttftMs / 1000).toFixed(1) + 's' }}</span>
+                                                <span v-if="Number.isFinite(chatUsageSummary.latestRecord.tokensPerSec)">{{ chatUsageSummary.latestRecord.tokensPerSec.toFixed(1) }} tok/s</span>
+                                                <span v-if="chatUsageSummary.latestRecord.reasoningTokens > 0">思考 {{ formatTokenCount(chatUsageSummary.latestRecord.reasoningTokens) }}</span>
                                             </div>
                                         </div>
                                     </div>
@@ -5229,10 +5282,12 @@
             </div>
 
             <token-usage-view :show="currentView === 'usage'" :history-length="tokenUsageHistory.length"
+                :console-tab="acpConsoleTab" :acp-state="acpState" :acp-cache-freshness="acpCacheFreshnessDisplay"
+                :is-acp-active="isAcpApiProvider"
                 :filter="tokenUsageFilter" :chat-scope="tokenUsageChatScope" :has-current-chat="Boolean(currentCharacter?.uuid)"
                 :model-filter="tokenUsageModelFilter" :show-model-filter="showTokenUsageModelFilter"
                 :model-filter-label="tokenUsageModelFilterLabel" :model-filter-options="tokenUsageModelOptions"
-                :model-breakdown="tokenUsageModelBreakdown"
+                :model-breakdown="tokenUsageModelBreakdown" :chat-breakdown="tokenUsageChatBreakdown" :trend="tokenUsageTrend"
                 :time-filter="tokenUsageTimeFilter"
                 :show-time-filter="showTokenUsageTimeFilter" :time-filter-label="tokenUsageTimeFilterLabel"
                 :time-filter-options="tokenUsageTimeFilterOptions" :stats="tokenUsageStats"
@@ -5242,14 +5297,24 @@
                 :format-time="formatTokenUsageTime" :get-category="getTokenUsageCategory"
                 :get-uncached-input="getUncachedInputTokens" :get-cache-hit-rate="getRecordCacheHitRate"
                 :format-cache-hit-rate="formatCacheHitRate" :classify-provider="classifyUsageProvider"
+                :format-quota-reset="formatAcpQuotaResetTime" :format-short-clock="formatShortClockTime"
                 @menu="toggleNavigation"
                 @clear="clearTokenUsageHistory" @update:filter="tokenUsageFilter = $event"
+                @update:console-tab="acpConsoleTab = $event"
                 @update:chat-scope="tokenUsageChatScope = $event"
                 @update:model-filter="tokenUsageModelFilter = $event"
                 @update:show-model-filter="showTokenUsageModelFilter = $event"
                 @update:time-filter="tokenUsageTimeFilter = $event"
                 @update:show-time-filter="showTokenUsageTimeFilter = $event"
-                @update:page="tokenUsagePage = $event" @update:help-topic="settingsHelpTopic = $event">
+                @update:page="tokenUsagePage = $event" @update:help-topic="settingsHelpTopic = $event"
+                @refresh-acp-quota="refreshAcpQuota()"
+                @refresh-acp-usage="refreshAcpUsageDashboard({ silent: false })"
+                @refresh-acp-logs="refreshAcpDiagnosticLogs({ silent: false })"
+                @clear-acp-logs="clearAcpDiagnosticLogs()"
+                @toggle-acp-debug="toggleAcpDiagnosticDebug($event)"
+                @copy-acp-report="copyAcpDiagnosticReport()"
+                @update:acp-log-level="acpState.diagnosticLevelFilter = $event; refreshAcpDiagnosticLogs({ level: $event })"
+                @update:acp-log-category="acpState.diagnosticCategoryFilter = $event; refreshAcpDiagnosticLogs({ category: $event })">
             </token-usage-view>
 
             <!-- Memory View -->

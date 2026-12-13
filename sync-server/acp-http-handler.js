@@ -152,6 +152,71 @@ export const createAcpHttpHandler = ({
             }
         }
 
+        if (req.method === 'GET' && subPath === '/usage') {
+            try {
+                const period = url.searchParams.get('period') || 'today';
+                const modelId = url.searchParams.get('model') || '';
+                const conversationKey = url.searchParams.get('conversationKey') || '';
+                const dashboard = acpBridge.getUsageDashboard({ period, modelId, conversationKey });
+                return respondJson(req, res, 200, dashboard);
+            } catch (error) {
+                return respondJson(req, res, error?.statusCode || 502, {
+                    ok: false,
+                    error: sanitizeLogText(error?.message || '获取 ACP 用量看板失败')
+                });
+            }
+        }
+
+        if (req.method === 'POST' && subPath === '/usage/clear') {
+            try {
+                const result = acpBridge.clearUsageLedger();
+                return respondJson(req, res, 200, result);
+            } catch (error) {
+                return respondJson(req, res, error?.statusCode || 502, {
+                    ok: false,
+                    error: sanitizeLogText(error?.message || '清空 ACP 用量账本失败')
+                });
+            }
+        }
+
+        if (req.method === 'GET' && subPath === '/logs') {
+            try {
+                const level = url.searchParams.get('level') || 'all';
+                const category = url.searchParams.get('category') || 'all';
+                const limit = Number(url.searchParams.get('limit')) || 200;
+                const result = acpBridge.getDiagnosticLogs({ level, category, limit });
+                return respondJson(req, res, 200, result);
+            } catch (error) {
+                return respondJson(req, res, error?.statusCode || 502, {
+                    ok: false,
+                    error: sanitizeLogText(error?.message || '获取 ACP 诊断日志失败')
+                });
+            }
+        }
+
+        if (req.method === 'POST' && subPath === '/logs/clear') {
+            try {
+                const result = acpBridge.clearDiagnosticLogs();
+                return respondJson(req, res, 200, result);
+            } catch (error) {
+                return respondJson(req, res, error?.statusCode || 502, {
+                    ok: false,
+                    error: sanitizeLogText(error?.message || '清空 ACP 诊断日志失败')
+                });
+            }
+        }
+
+        if (req.method === 'POST' && subPath === '/logs/debug') {
+            let body = {};
+            try {
+                body = await readJsonBody(req, ACP_CONTROL_BODY_LIMIT);
+            } catch (error) {
+                return respondJson(req, res, error.statusCode || 400, { ok: false, error: error.message });
+            }
+            const result = acpBridge.setDiagnosticDebug(Boolean(body?.enabled));
+            return respondJson(req, res, 200, result);
+        }
+
         if (req.method === 'POST' && subPath === '/auth/login') {
             let body = {};
             try {
@@ -278,6 +343,7 @@ export const createAcpHttpHandler = ({
                         messages: body.messages,
                         reasoningEffort: body.reasoningEffort,
                         assistantName: body.assistantName,
+                        chatLabel: body.chatLabel,
                         resetSession: Boolean(body.resetSession),
                         deduplicateTrailingNotes: Boolean(body.deduplicateTrailingNotes),
                         trailingDedupMode: String(body.trailingDedupMode || ''),
@@ -287,6 +353,7 @@ export const createAcpHttpHandler = ({
                         signal: controller.signal,
                         onEvent: (event) => {
                             if (event.type === 'session') writeSseEvent(res, 'session', event);
+                            else if (event.type === 'chunked') writeSseEvent(res, 'chunked', event);
                             else if (event.type === 'thought') writeSseEvent(res, 'thought', { text: event.text });
                             else if (event.type === 'text') writeSseEvent(res, 'text', { text: event.text });
                             else if (event.type === 'usage') writeSseEvent(res, 'usage', { usage: event.usage });
@@ -297,10 +364,22 @@ export const createAcpHttpHandler = ({
                     writeSseEvent(res, 'done', {
                         turnId: result.turnId,
                         sessionId: result.sessionId,
+                        shortSessionId: result.shortSessionId,
                         sessionReused: result.sessionReused,
                         modelId: result.modelId,
                         stopReason: result.stopReason,
-                        usage: result.usage
+                        usage: result.usage,
+                        ttftMs: result.ttftMs,
+                        generationMs: result.generationMs,
+                        elapsedMs: result.elapsedMs,
+                        tokensPerSec: result.tokensPerSec,
+                        contextUsage: result.contextUsage,
+                        turnMode: result.turnMode,
+                        sessionRecreated: result.sessionRecreated,
+                        recreateReason: result.recreateReason,
+                        prefixChanged: result.prefixChanged,
+                        chunkCount: result.chunkCount,
+                        promptBytes: result.promptBytes
                     });
                 } catch (error) {
                     if (error?.cancelled || controller.signal.aborted) {
@@ -333,6 +412,7 @@ export const createAcpHttpHandler = ({
                     messages: body.messages,
                     reasoningEffort: body.reasoningEffort,
                     assistantName: body.assistantName,
+                    chatLabel: body.chatLabel,
                     resetSession: Boolean(body.resetSession),
                     deduplicateTrailingNotes: Boolean(body.deduplicateTrailingNotes),
                     trailingDedupMode: String(body.trailingDedupMode || ''),
