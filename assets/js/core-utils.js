@@ -2464,10 +2464,6 @@ window.RPHubUtils = {
                 value: count,
                 label: `${count} 张`
             }))),
-            imageWorldbookVersions: Object.freeze([
-                { value: 'modified', label: '修改版（增强硬规则 · 推荐）' },
-                { value: 'original', label: '原版（RP-Hub 原版 · 含自动模型切换）' }
-            ]),
             uiTemplatePlacements: Object.freeze([
                 { value: 'top', label: '对话顶部' },
                 { value: 'bottom', label: '对话底部' }
