@@ -16270,23 +16270,38 @@ let removedProviderConfigCleared = false;
             }
         };
 
+        const acpConsoleExpanded = ref(false);
+
         const openUsageConsoleTab = (tab = 'overview') => {
             showChatUsagePanel.value = false;
-            acpConsoleTab.value = ['overview', 'details', 'control', 'prompts', 'logs'].includes(tab) ? tab : 'overview';
-            currentView.value = 'usage';
+            const targetTab = ['overview', 'details', 'control', 'prompts', 'logs'].includes(tab) ? tab : 'overview';
+            acpConsoleTab.value = targetTab;
+            if (targetTab === 'control' || targetTab === 'prompts' || targetTab === 'logs') {
+                acpConsoleExpanded.value = true;
+                currentView.value = 'tools';
+            } else {
+                currentView.value = 'usage';
+            }
         };
 
-        watch([currentView, acpConsoleTab], ([view, tab]) => {
-            if (view !== 'usage') return;
-            if (tab === 'logs') {
-                refreshAcpDiagnosticLogs({ silent: true });
-            } else if (tab === 'control') {
-                refreshAcpStatus({ includeQuota: false, refresh: false, silent: true });
-                refreshAcpSessions({ silent: true });
-            } else if (tab === 'prompts') {
-                refreshAcpPromptLayers({ silent: true });
-            } else if (isAcpApiProvider.value || acpState.authenticated || acpState.lastSessionId) {
-                refreshAcpUsageDashboard({ silent: true });
+        watch([currentView, acpConsoleTab, acpConsoleExpanded], ([view, tab, consoleOpen]) => {
+            if (view === 'usage') {
+                if (isAcpApiProvider.value || acpState.authenticated || acpState.lastSessionId) {
+                    refreshAcpUsageDashboard({ silent: true });
+                }
+                return;
+            }
+            if (view === 'tools' && consoleOpen) {
+                const effectiveTab = ['control', 'prompts', 'logs'].includes(tab) ? tab : 'control';
+                if (effectiveTab !== tab) acpConsoleTab.value = effectiveTab;
+                if (effectiveTab === 'logs') {
+                    refreshAcpDiagnosticLogs({ silent: true });
+                } else if (effectiveTab === 'prompts') {
+                    refreshAcpPromptLayers({ silent: true });
+                } else {
+                    refreshAcpStatus({ includeQuota: false, refresh: false, silent: true });
+                    refreshAcpSessions({ silent: true });
+                }
             }
         });
 
@@ -17621,7 +17636,7 @@ let removedProviderConfigCleared = false;
             tokenUsageTimeFilter,
             showTokenUsageTimeFilter, tokenUsageTimeFilterOptions, tokenUsageTimeFilterLabel,
             filteredTokenUsageHistory, tokenUsageStats, displayedTokenUsageHistory,
-            tokenUsageTrend, tokenUsageChatBreakdown, acpConsoleTab, openUsageConsoleTab,
+            tokenUsageTrend, tokenUsageChatBreakdown, acpConsoleTab, acpConsoleExpanded, openUsageConsoleTab,
             acpCacheFreshnessDisplay, refreshAcpUsageDashboard, refreshAcpDiagnosticLogs,
             clearAcpDiagnosticLogs, toggleAcpDiagnosticDebug, copyAcpDiagnosticReport,
             setAcpSessionPolicy, refreshAcpSessions, resetAcpSessionByKey, reconnectAcpRuntime,

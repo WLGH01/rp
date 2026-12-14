@@ -2500,6 +2500,8 @@
             pageCount: { type: Number, default: 1 },
             helpTopic: { type: String, default: '' },
             consoleTab: { type: String, default: 'overview' },
+            mode: { type: String, default: 'all' }, // 'all' | 'usage' | 'acp-console'
+            defaultRolloverPrompt: { type: String, default: '' },
             acpState: { type: Object, default: () => ({}) },
             acpCacheFreshness: { type: Object, default: () => ({}) },
             acpSettings: { type: Object, default: () => ({}) },
@@ -2524,7 +2526,8 @@
             'refresh-acp-quota', 'refresh-acp-usage', 'refresh-acp-status', 'refresh-acp-sessions',
             'reconnect-acp', 'reset-acp-session', 'set-acp-session-policy', 'set-acp-trailing-dedup',
             'update:acp-trailing-interval', 'update:acp-compat-prefill', 'toggle-acp-keepalive-now',
-            'update:acp-auto-rollover', 'run-acp-rollover', 'edit-acp-rollover', 'undo-acp-rollover',
+            'update:acp-auto-rollover', 'update:acp-rollover-interval', 'update:acp-rollover-keep', 'update:acp-rollover-prompt',
+            'run-acp-rollover', 'edit-acp-rollover', 'undo-acp-rollover',
             'inspect-acp-prompt', 'close-acp-prompt-inspector',
             'refresh-acp-prompt-layers', 'save-acp-prompt-layers', 'toggle-acp-tail-trigger',
             'refresh-acp-logs', 'clear-acp-logs', 'toggle-acp-debug', 'copy-acp-report',
@@ -2538,6 +2541,15 @@
                 { id: 'prompts', label: '提示词编排' },
                 { id: 'logs', label: '诊断日志' }
             ]);
+            const visibleTabs = computed(() => {
+                if (props.mode === 'usage') return consoleTabs.slice(0, 2);
+                if (props.mode === 'acp-console') return consoleTabs.slice(2);
+                return consoleTabs;
+            });
+            const activeConsoleTab = computed(() => {
+                const list = visibleTabs.value;
+                return list.some(t => t.id === props.consoleTab) ? props.consoleTab : (list[0]?.id || 'overview');
+            });
             const rankingMode = ref('model'); // 'model' | 'chat'
             const rankingSort = ref('tokens'); // 'tokens' | 'speed' | 'calls'
             const expandedRecordId = ref('');
@@ -2868,6 +2880,8 @@
             };
             return {
                 consoleTabs,
+                visibleTabs,
+                activeConsoleTab,
                 rankingMode,
                 rankingSort,
                 sortedModelBreakdown,
@@ -2923,8 +2937,8 @@
             };
         },
         template: `
-            <div v-if="show" class="management-view">
-                <settings-page-header title="用量与控制台" @menu="$emit('menu')">
+            <div v-if="show" :class="mode === 'acp-console' ? 'space-y-4' : 'management-view'">
+                <settings-page-header v-if="mode !== 'acp-console'" :title="mode === 'usage' ? '用量统计' : '用量与控制台'" @menu="$emit('menu')">
                     <template #icon>
                         <svg class="w-6 h-6 md:w-7 md:h-7 mr-2 text-primary-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 19V9m5 10V5m5 14v-7m5 7V3M3 21h18"></path>
@@ -2938,12 +2952,12 @@
                     </button>
                 </settings-page-header>
 
-                <!-- 控制台顶栏 Tab 切换 -->
-                <div class="usage-console-tabs" role="tablist" aria-label="控制台视图">
-                    <button v-for="tab in consoleTabs" :key="tab.id" type="button" role="tab"
-                        :aria-selected="consoleTab === tab.id"
+                <!-- 顶栏 Tab 切换 -->
+                <div class="usage-console-tabs" role="tablist" :aria-label="mode === 'acp-console' ? 'ACP 控制台视图' : '用量统计视图'">
+                    <button v-for="tab in visibleTabs" :key="tab.id" type="button" role="tab"
+                        :aria-selected="activeConsoleTab === tab.id"
                         class="usage-console-tab"
-                        :class="{ 'is-active': consoleTab === tab.id }"
+                        :class="{ 'is-active': activeConsoleTab === tab.id }"
                         @click="$emit('update:console-tab', tab.id)">
                         <span>{{ tab.label }}</span>
                         <span v-if="tab.id === 'details' && filteredCount > 0" class="usage-console-tab__badge">{{ filteredCount }}</span>
@@ -2952,7 +2966,7 @@
                 </div>
 
                 <!-- 通用筛选工具栏（概览与明细共用） -->
-                <div v-if="consoleTab === 'overview' || consoleTab === 'details'" class="usage-toolbar">
+                <div v-if="activeConsoleTab === 'overview' || activeConsoleTab === 'details'" class="usage-toolbar">
                     <div class="segmented-switch segmented-switch--compact segmented-switch--four min-w-0 flex-1">
                         <div class="segmented-switch__indicator" :class="filterOptions.find(option => option.value === filter)?.position"></div>
                         <button v-for="option in filterOptions" :key="option.value" type="button"
@@ -3026,7 +3040,7 @@
                 </div>
 
                 <!-- ==================== Tab 1: 用量概览 ==================== -->
-                <template v-if="consoleTab === 'overview'">
+                <template v-if="activeConsoleTab === 'overview'">
                     <section class="summary-card" aria-label="用量概览">
                         <dl class="summary-facts">
                             <div>
@@ -3266,7 +3280,7 @@
                 </template>
 
                 <!-- ==================== Tab 2: 调用明细 ==================== -->
-                <template v-if="consoleTab === 'details'">
+                <template v-if="activeConsoleTab === 'details'">
                     <div class="list-heading">
                         <h3>调用明细（点击单条可展开完整技术参数）</h3>
                         <span>共 {{ filteredCount }} 条</span>
@@ -3347,7 +3361,7 @@
                 </template>
 
                 <!-- ==================== Tab 3: 控制中心 ==================== -->
-                <template v-if="consoleTab === 'control'">
+                <template v-if="activeConsoleTab === 'control'">
                     <section class="usage-acp-card" aria-label="ACP 运行态与连接控制">
                         <div class="usage-acp-card__head">
                             <div class="usage-acp-card__title">
@@ -3475,6 +3489,30 @@
                                 当前活跃未归档：{{ acpRolloverStats.unarchivedVisibleFloors || 0 }} 楼
                             </span>
                         </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs pt-2">
+                            <label v-if="acpSettings.acpAutoRolloverEnabled" class="flex items-center justify-between gap-2 rounded-lg bg-gray-50/80 border border-gray-200/80 px-3 py-1.5">
+                                <span class="text-gray-600 font-medium">自动触发条数</span>
+                                <input type="number" min="4" max="500" step="1"
+                                    :value="acpSettings.acpRolloverFloorInterval || 30"
+                                    @change="$emit('update:acp-rollover-interval', Number($event.target.value))"
+                                    class="w-20 h-7 bg-white border border-gray-200 rounded-md px-2 text-center font-mono text-xs text-gray-800 focus:border-teal-500 focus:outline-none">
+                            </label>
+                            <label class="flex items-center justify-between gap-2 rounded-lg bg-gray-50/80 border border-gray-200/80 px-3 py-1.5">
+                                <span class="text-gray-600 font-medium">归档时保留最近（条）</span>
+                                <input type="number" min="0" max="20" step="1"
+                                    :value="acpSettings.acpRolloverKeepFloors ?? 4"
+                                    @change="$emit('update:acp-rollover-keep', Number($event.target.value))"
+                                    class="w-20 h-7 bg-white border border-gray-200 rounded-md px-2 text-center font-mono text-xs text-gray-800 focus:border-teal-500 focus:outline-none">
+                            </label>
+                        </div>
+                        <details class="text-[11px] text-gray-500 pt-1">
+                            <summary class="cursor-pointer font-medium select-none">自定义总结提示词</summary>
+                            <textarea rows="4"
+                                :value="acpSettings.acpRolloverSummaryPrompt || ''"
+                                :placeholder="defaultRolloverPrompt"
+                                @input="$emit('update:acp-rollover-prompt', $event.target.value)"
+                                class="mt-2 w-full bg-gray-50/70 border border-gray-200 rounded-lg p-2.5 text-gray-700 text-xs leading-relaxed focus:bg-white focus:border-teal-500 focus:outline-none"></textarea>
+                        </details>
                     </section>
 
                     <!-- 活跃 / 持久化会话管理 -->
@@ -3526,7 +3564,7 @@
                 </template>
 
                 <!-- ==================== Tab 4: 三层提示词编排 ==================== -->
-                <template v-if="consoleTab === 'prompts'">
+                <template v-if="activeConsoleTab === 'prompts'">
                     <!-- Layer 0: AGENTS.md -->
                     <section class="usage-acp-card" aria-label="Layer 0 AGENTS.md">
                         <div class="usage-acp-card__head">
@@ -3688,7 +3726,7 @@
                 </template>
 
                 <!-- ==================== Tab 5: ACP 诊断日志 ==================== -->
-                <template v-if="consoleTab === 'logs'">
+                <template v-if="activeConsoleTab === 'logs'">
                     <section class="usage-logs-toolbar">
                         <div class="usage-logs-levels">
                             <button v-for="lv in logLevelOptions" :key="lv.value" type="button"

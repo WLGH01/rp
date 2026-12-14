@@ -2286,17 +2286,10 @@
                                                 title="仅检测连接与模型列表">
                                                 {{ acpState.loading ? '检测中...' : '刷新状态' }}
                                             </button>
-                                            <button type="button" @click="refreshAcpQuota()"
-                                                :disabled="acpState.quotaLoading || acpState.authBusy"
-                                                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-teal-200 text-teal-700 hover:bg-teal-50 transition-all disabled:opacity-50"
-                                                title="手动查询一次剩余额度">
-                                                {{ acpState.quotaLoading ? '查询中...' : '查询额度' }}
-                                            </button>
-                                            <button type="button" @click="resetCurrentAcpSession(false)"
-                                                :disabled="acpState.loading || acpState.authBusy"
-                                                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-gray-200 text-gray-700 hover:border-teal-300 hover:text-teal-700 transition-all disabled:opacity-50"
-                                                title="清空当前对话缓存的 ACP 会话">
-                                                重置会话
+                                            <button type="button" @click="openUsageConsoleTab('control')"
+                                                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-teal-200 text-teal-700 hover:bg-teal-50 transition-all"
+                                                title="前往「工具 → ACP 控制台」管理会话、尾注去重、长会话总结、提示词编排与诊断日志">
+                                                ACP 控制台 →
                                             </button>
                                         </div>
                                     </div>
@@ -2357,26 +2350,6 @@
                                         {{ acpState.error }}
                                     </div>
 
-                                    <div v-if="acpState.quotaError" class="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
-                                        {{ acpState.quotaError }}
-                                    </div>
-
-                                    <div v-if="acpState.quota && acpState.quota.length" class="space-y-1.5">
-                                        <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
-                                            <div v-for="group in acpState.quota" :key="group.name"
-                                                class="rounded-xl bg-white/90 border border-teal-100 px-3 py-2 text-xs space-y-1">
-                                                <div class="font-bold text-gray-700">{{ group.name }}</div>
-                                                <div v-for="bucket in group.buckets" :key="bucket.id" class="flex items-center justify-between text-gray-500">
-                                                    <span>{{ bucket.window === 'weekly' ? '每周剩余' : (bucket.window === '5h' ? '5 小时剩余' : bucket.name) }}</span>
-                                                    <span class="font-mono font-semibold text-teal-700">{{ Math.round((Number(bucket.remainingFraction) || 0) * 100) }}%</span>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <p v-if="acpState.quotaUpdatedAt" class="text-[11px] text-gray-400 text-right tabular-nums">
-                                            更新于 {{ formatShortClockTime(acpState.quotaUpdatedAt) }}
-                                        </p>
-                                    </div>
-
                                     <label class="flex items-center justify-between gap-3 rounded-xl bg-white/85 border border-teal-100 px-3 py-2.5 cursor-pointer select-none"
                                         title="关闭时记忆总结、Tag 查询、UI 模板提取、TTS 助手等辅助任务不走 ACP，可降低风控风险">
                                         <div class="flex items-center gap-2 min-w-0">
@@ -2389,86 +2362,10 @@
                                         </div>
                                     </label>
 
-                                    <div class="rounded-xl bg-white/90 border border-teal-100 p-3 space-y-2.5">
-                                        <div class="flex flex-wrap items-center justify-between gap-2">
-                                            <div class="text-xs font-bold text-gray-700">尾注去重</div>
-                                            <span v-if="chatUsageSummary.latestCacheHitRate !== null" class="text-[11px] font-semibold text-teal-700 tabular-nums">
-                                                命中率 {{ formatCacheHitRate(chatUsageSummary.latestCacheHitRate) }}
-                                            </span>
-                                        </div>
-                                        <div class="grid grid-cols-3 gap-1.5 rounded-lg bg-gray-100/80 p-1">
-                                            <button type="button" @click="setAcpTrailingDedupMode('off')"
-                                                title="每轮全发静态尾注，最稳过审"
-                                                :class="['h-8 rounded-md text-xs font-semibold transition-all', settings.acpTrailingDedupMode === 'off' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500 hover:text-gray-700']">
-                                                关闭
-                                            </button>
-                                            <button type="button" @click="setAcpTrailingDedupMode('balanced')"
-                                                title="跳过长规则，保留短格式与破限锚点"
-                                                :class="['h-8 rounded-md text-xs font-semibold transition-all', settings.acpTrailingDedupMode === 'balanced' ? 'bg-white text-teal-700 shadow-sm' : 'text-gray-500 hover:text-gray-700']">
-                                                均衡 · 推荐
-                                            </button>
-                                            <button type="button" @click="setAcpTrailingDedupMode('full')"
-                                                title="仅发动态项，最高命中率"
-                                                :class="['h-8 rounded-md text-xs font-semibold transition-all', settings.acpTrailingDedupMode === 'full' ? 'bg-white text-teal-700 shadow-sm' : 'text-gray-500 hover:text-gray-700']">
-                                                极限
-                                            </button>
-                                        </div>
-                                        <div v-if="settings.acpTrailingDedupMode !== 'off'" class="flex items-center justify-between gap-3 pt-0.5 text-xs">
-                                            <span class="text-[11px] font-medium text-gray-600">每几轮重申完整尾注（0=不重申）</span>
-                                            <input v-model.number="settings.acpTrailingRefreshInterval" @change="sanitizeAcpNumberSettings" type="number" min="0" max="50" step="1"
-                                                class="w-20 h-8 bg-gray-50/70 border border-gray-200 rounded-lg px-2.5 text-center text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none">
-                                        </div>
-                                    </div>
-
-                                    <div class="rounded-xl bg-white/90 border border-teal-100 p-3 space-y-2.5">
-                                        <div class="flex flex-wrap items-center justify-between gap-2">
-                                            <div class="text-xs font-bold text-gray-700">长会话总结</div>
-                                            <span class="text-[11px] font-medium text-teal-700 tabular-nums">
-                                                <template v-if="currentAcpRolloverStats.hasSummary">已归档 {{ currentAcpRolloverStats.archivedFloors }} · 待归档 {{ currentAcpRolloverStats.unarchivedVisibleFloors }} 条</template>
-                                                <template v-else>待归档 {{ currentAcpRolloverStats.unarchivedVisibleFloors }} 条</template>
-                                            </span>
-                                        </div>
-                                        <div class="flex flex-wrap items-center justify-between gap-2">
-                                            <div class="flex flex-wrap gap-2">
-                                                <button type="button" @click="runManualAcpRollover()"
-                                                    :disabled="acpRolloverBusy || isConversationBusy"
-                                                    class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white transition-all disabled:opacity-50">
-                                                    {{ acpRolloverBusy ? '总结中...' : '立即总结开新会话' }}
-                                                </button>
-                                                <button type="button" @click="openAcpRolloverSummaryEditor()"
-                                                    :disabled="acpRolloverBusy"
-                                                    class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 transition-all disabled:opacity-50">
-                                                    前情总结
-                                                </button>
-                                            </div>
-                                            <label class="inline-flex items-center gap-2 cursor-pointer select-none"
-                                                title="达到触发条数时自动静默总结并开启新 ACP 会话（聊天框仍保留全文）">
-                                                <span class="text-xs font-semibold text-gray-700">自动总结</span>
-                                                <div class="relative inline-flex flex-none items-center">
-                                                    <input v-model="settings.acpAutoRolloverEnabled" type="checkbox" class="settings-toggle-input sr-only">
-                                                    <div class="settings-toggle settings-toggle--teal"></div>
-                                                </div>
-                                            </label>
-                                        </div>
-                                        <div :class="['grid gap-2.5 text-xs', settings.acpAutoRolloverEnabled ? 'grid-cols-2' : 'grid-cols-1']">
-                                            <div v-if="settings.acpAutoRolloverEnabled">
-                                                <label class="block text-[11px] font-medium text-gray-600 mb-1">触发条数</label>
-                                                <input v-model.number="settings.acpRolloverFloorInterval" @change="sanitizeAcpNumberSettings" type="number" min="4" max="500" step="1"
-                                                    class="w-full h-8 bg-gray-50/70 border border-gray-200 rounded-lg px-2.5 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none">
-                                            </div>
-                                            <div>
-                                                <label class="block text-[11px] font-medium text-gray-600 mb-1">保留最近（条）</label>
-                                                <input v-model.number="settings.acpRolloverKeepFloors" @change="sanitizeAcpNumberSettings" type="number" min="0" max="20" step="1"
-                                                    class="w-full h-8 bg-gray-50/70 border border-gray-200 rounded-lg px-2.5 text-gray-800 font-mono text-xs focus:bg-white focus:border-teal-500 focus:outline-none">
-                                            </div>
-                                        </div>
-                                        <details class="text-[11px] text-gray-500">
-                                            <summary class="cursor-pointer font-medium select-none">自定义总结提示词</summary>
-                                            <textarea v-model="settings.acpRolloverSummaryPrompt" rows="4"
-                                                :placeholder="DEFAULT_ACP_ROLLOVER_PROMPT"
-                                                class="mt-2 w-full bg-gray-50/70 border border-gray-200 rounded-lg p-2.5 text-gray-700 text-xs leading-relaxed focus:bg-white focus:border-teal-500 focus:outline-none"></textarea>
-                                        </details>
-                                    </div>
+                                    <p class="text-[11px] text-gray-500 leading-relaxed">
+                                        会话保鲜策略、尾注语义去重、长会话归档、三层提示词编排、官方额度与诊断日志已统一整合至
+                                        <button type="button" @click="openUsageConsoleTab('control')" class="font-semibold text-teal-700 hover:underline">工具 → ACP 控制台</button>。
+                                    </p>
 
                                     <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2 sm:items-center min-w-0">
                                         <select v-model="acpState.selectedAuthMethod"
@@ -5241,6 +5138,90 @@
                     </div>
                 </div>
 
+                <!-- ACP 控制台（控制中心 / 三层提示词编排 / 诊断日志） -->
+                <div class="bg-white/80 backdrop-blur-sm p-1 rounded-2xl border border-gray-200 shadow-sm mb-4 overflow-hidden">
+                    <div class="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl"
+                        :class="acpConsoleExpanded ? 'bg-teal-50/70 text-teal-900' : 'text-gray-700 hover:bg-gray-50'">
+                        <button type="button" @click="acpConsoleExpanded = !acpConsoleExpanded"
+                            class="flex items-center min-w-0 flex-1 text-left gap-2.5">
+                            <div :class="['p-1.5 rounded-lg transition-colors flex-none', acpConsoleExpanded ? 'bg-teal-100 text-teal-700' : 'bg-gray-100 text-gray-500']">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                        d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
+                                </svg>
+                            </div>
+                            <div class="min-w-0 flex-1">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="text-sm font-bold truncate">ACP 控制台（控制中心 · 提示词编排 · 诊断日志）</span>
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border"
+                                        :class="acpState.authenticated ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-gray-100 text-gray-500 border-gray-200'">
+                                        {{ acpState.authenticated ? '已就绪' : '未授权' }}
+                                    </span>
+                                    <span v-if="acpState.diagnosticErrorCount > 0"
+                                        class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-50 text-red-700 border border-red-200">
+                                        异常 {{ acpState.diagnosticErrorCount }}
+                                    </span>
+                                </div>
+                                <p class="text-[11px] text-gray-500 truncate mt-0.5">
+                                    统一管理 ACP 进程重连、会话保鲜策略、尾注语义去重、长会话总结、三层提示词编排与诊断日志
+                                </p>
+                            </div>
+                        </button>
+                        <button type="button" @click="acpConsoleExpanded = !acpConsoleExpanded"
+                            class="p-1 text-gray-400 hover:text-gray-700 transition-colors flex-none">
+                            <svg :class="{'transform rotate-180': acpConsoleExpanded}"
+                                class="settings-collapse-chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+                            </svg>
+                        </button>
+                    </div>
+                    <div v-if="acpConsoleExpanded" class="px-3 pb-3 pt-2 border-t border-gray-100">
+                        <token-usage-view mode="acp-console" :show="acpConsoleExpanded"
+                            :default-rollover-prompt="DEFAULT_ACP_ROLLOVER_PROMPT"
+                            :history-length="tokenUsageHistory.length"
+                            :console-tab="acpConsoleTab" :acp-state="acpState" :acp-cache-freshness="acpCacheFreshnessDisplay"
+                            :acp-settings="settings" :acp-rollover-stats="currentAcpRolloverStats" :acp-rollover-busy="acpRolloverBusy"
+                            :is-acp-active="isAcpApiProvider"
+                            :has-current-chat="Boolean(currentCharacter?.uuid)"
+                            :format-aggregate="formatTokenAggregate" :format-count="formatTokenCount"
+                            :format-time="formatTokenUsageTime" :get-category="getTokenUsageCategory"
+                            :get-uncached-input="getUncachedInputTokens" :get-cache-hit-rate="getRecordCacheHitRate"
+                            :format-cache-hit-rate="formatCacheHitRate" :classify-provider="classifyUsageProvider"
+                            :format-quota-reset="formatAcpQuotaResetTime" :format-short-clock="formatShortClockTime"
+                            @update:console-tab="acpConsoleTab = $event"
+                            @refresh-acp-quota="refreshAcpQuota()"
+                            @refresh-acp-usage="refreshAcpUsageDashboard({ silent: false })"
+                            @refresh-acp-status="refreshAcpStatus({ includeQuota: false, refresh: true, silent: false })"
+                            @refresh-acp-sessions="refreshAcpSessions({ silent: false })"
+                            @reconnect-acp="reconnectAcpRuntime()"
+                            @reset-acp-session="resetAcpSessionByKey($event)"
+                            @set-acp-session-policy="setAcpSessionPolicy($event)"
+                            @set-acp-trailing-dedup="setAcpTrailingDedupMode($event)"
+                            @update:acp-trailing-interval="settings.acpTrailingRefreshInterval = $event; sanitizeAcpNumberSettings()"
+                            @update:acp-compat-prefill="settings.acpCompatAssistantPrefill = $event"
+                            @toggle-acp-keepalive-now="toggleAcpKeepAliveNow()"
+                            @update:acp-auto-rollover="settings.acpAutoRolloverEnabled = $event"
+                            @update:acp-rollover-interval="settings.acpRolloverFloorInterval = $event; sanitizeAcpNumberSettings()"
+                            @update:acp-rollover-keep="settings.acpRolloverKeepFloors = $event; sanitizeAcpNumberSettings()"
+                            @update:acp-rollover-prompt="settings.acpRolloverSummaryPrompt = $event"
+                            @run-acp-rollover="runManualAcpRollover()"
+                            @edit-acp-rollover="openAcpRolloverSummaryEditor()"
+                            @undo-acp-rollover="undoLastAcpRollover()"
+                            @inspect-acp-prompt="openAcpPromptInspector($event)"
+                            @close-acp-prompt-inspector="closeAcpPromptInspector()"
+                            @refresh-acp-prompt-layers="refreshAcpPromptLayers({ silent: false })"
+                            @save-acp-prompt-layers="saveAcpPromptLayers($event)"
+                            @toggle-acp-tail-trigger="toggleAcpPromptLayerTailTrigger()"
+                            @refresh-acp-logs="refreshAcpDiagnosticLogs({ silent: false })"
+                            @clear-acp-logs="clearAcpDiagnosticLogs()"
+                            @toggle-acp-debug="toggleAcpDiagnosticDebug($event)"
+                            @copy-acp-report="copyAcpDiagnosticReport()"
+                            @update:acp-log-level="acpState.diagnosticLevelFilter = $event; refreshAcpDiagnosticLogs({ level: $event })"
+                            @update:acp-log-category="acpState.diagnosticCategoryFilter = $event; refreshAcpDiagnosticLogs({ category: $event })">
+                        </token-usage-view>
+                    </div>
+                </div>
+
                 <div
                     class="bg-white/70 backdrop-blur-sm p-1 rounded-2xl border border-gray-200 shadow-sm mb-4 overflow-hidden">
                     <button @click="showActiveToolSettings = !showActiveToolSettings"
@@ -5344,7 +5325,7 @@
                 </div>
             </div>
 
-            <token-usage-view :show="currentView === 'usage'" :history-length="tokenUsageHistory.length"
+            <token-usage-view mode="usage" :show="currentView === 'usage'" :history-length="tokenUsageHistory.length"
                 :console-tab="acpConsoleTab" :acp-state="acpState" :acp-cache-freshness="acpCacheFreshnessDisplay"
                 :acp-settings="settings" :acp-rollover-stats="currentAcpRolloverStats" :acp-rollover-busy="acpRolloverBusy"
                 :is-acp-active="isAcpApiProvider"
