@@ -266,6 +266,85 @@
         });
     };
 
+    const reconnect = ({ endpoint = '', bridgeToken = '', signal } = {}) => {
+        const base = resolveAcpBaseUrl(endpoint);
+        return fetchControlJson(`${base}/reconnect`, {
+            method: 'POST',
+            bridgeToken,
+            body: {},
+            timeoutMs: 35000,
+            signal
+        });
+    };
+
+    const fetchSessions = ({ endpoint = '', bridgeToken = '', signal } = {}) => {
+        const base = resolveAcpBaseUrl(endpoint);
+        return fetchControlJson(`${base}/sessions`, {
+            method: 'GET',
+            bridgeToken,
+            timeoutMs: 10000,
+            signal
+        });
+    };
+
+    const fetchPromptInspect = ({ endpoint = '', bridgeToken = '', sessionId = '', conversationKey = '', turnId = '', signal } = {}) => {
+        const base = resolveAcpBaseUrl(endpoint);
+        const params = new URLSearchParams();
+        if (sessionId) params.set('sessionId', String(sessionId));
+        if (conversationKey) params.set('conversationKey', String(conversationKey));
+        if (turnId) params.set('turnId', String(turnId));
+        const qs = params.toString();
+        return fetchControlJson(`${base}/prompts${qs ? `?${qs}` : ''}`, {
+            method: 'GET',
+            bridgeToken,
+            timeoutMs: 15000,
+            signal
+        });
+    };
+
+    const fetchPromptLayers = ({ endpoint = '', bridgeToken = '', signal } = {}) => {
+        const base = resolveAcpBaseUrl(endpoint);
+        return fetchControlJson(`${base}/prompt-layers`, {
+            method: 'GET',
+            bridgeToken,
+            timeoutMs: 10000,
+            signal
+        });
+    };
+
+    const savePromptLayers = ({ endpoint = '', bridgeToken = '', config, signal } = {}) => {
+        const base = resolveAcpBaseUrl(endpoint);
+        return fetchControlJson(`${base}/prompt-layers`, {
+            method: 'POST',
+            bridgeToken,
+            body: { config },
+            timeoutMs: 15000,
+            signal
+        });
+    };
+
+    const triggerPromptLayerTail = ({ endpoint = '', bridgeToken = '', enabled = true, signal } = {}) => {
+        const base = resolveAcpBaseUrl(endpoint);
+        return fetchControlJson(`${base}/prompt-layers/trigger`, {
+            method: 'POST',
+            bridgeToken,
+            body: { enabled: Boolean(enabled) },
+            timeoutMs: 10000,
+            signal
+        });
+    };
+
+    const setKeepAliveNow = ({ endpoint = '', bridgeToken = '', enabled = true, signal } = {}) => {
+        const base = resolveAcpBaseUrl(endpoint);
+        return fetchControlJson(`${base}/keepalive-now`, {
+            method: 'POST',
+            bridgeToken,
+            body: { enabled: Boolean(enabled) },
+            timeoutMs: 10000,
+            signal
+        });
+    };
+
     const fetchUsageDashboard = ({ endpoint = '', bridgeToken = '', period = 'today', model = '', conversationKey = '', signal } = {}) => {
         const base = resolveAcpBaseUrl(endpoint);
         const params = new URLSearchParams();
@@ -366,10 +445,12 @@
             acpSessionId: '',
             shortSessionId: '',
             acpSessionReused: false,
+            acpSessionResumed: false,
             ttftMs: null,
             generationMs: null,
             tokensPerSec: null,
             contextUsage: null,
+            freshnessHint: null,
             turnMode: '',
             sessionRecreated: false,
             recreateReason: '',
@@ -423,9 +504,11 @@
                     assistantName: String(options.assistantName || ''),
                     chatLabel: String(options.chatLabel || ''),
                     resetSession: Boolean(options.resetSession),
+                    sessionPolicy: String(options.sessionPolicy || ''),
                     deduplicateTrailingNotes: Boolean(options.deduplicateTrailingNotes),
                     trailingDedupMode: String(options.trailingDedupMode || ''),
                     trailingRefreshInterval: Number(options.trailingRefreshInterval) || 0,
+                    compatAssistantPrefill: Boolean(options.compatAssistantPrefill),
                     stream,
                     timeoutMs: idleTimeoutMs
                 }),
@@ -456,10 +539,12 @@
                 result.acpSessionId = String(data.sessionId || '');
                 result.shortSessionId = String(data.shortSessionId || '');
                 result.acpSessionReused = Boolean(data.sessionReused);
+                result.acpSessionResumed = Boolean(data.sessionResumed);
                 result.ttftMs = Number.isFinite(Number(data.ttftMs)) ? Number(data.ttftMs) : null;
                 result.generationMs = Number.isFinite(Number(data.generationMs)) ? Number(data.generationMs) : null;
                 result.tokensPerSec = Number.isFinite(Number(data.tokensPerSec)) ? Number(data.tokensPerSec) : null;
                 result.contextUsage = data.contextUsage || null;
+                result.freshnessHint = data.freshnessHint || null;
                 result.turnMode = String(data.turnMode || '');
                 result.sessionRecreated = Boolean(data.sessionRecreated);
                 result.recreateReason = String(data.recreateReason || '');
@@ -567,12 +652,17 @@
                     if (payload.sessionId) result.acpSessionId = String(payload.sessionId);
                     if (payload.shortSessionId) result.shortSessionId = String(payload.shortSessionId);
                     if (typeof payload.sessionReused === 'boolean') result.acpSessionReused = payload.sessionReused;
+                    if (typeof payload.sessionResumed === 'boolean') result.acpSessionResumed = payload.sessionResumed;
                     if (Number.isFinite(Number(payload.ttftMs))) result.ttftMs = Number(payload.ttftMs);
                     if (Number.isFinite(Number(payload.generationMs))) result.generationMs = Number(payload.generationMs);
                     if (Number.isFinite(Number(payload.tokensPerSec))) result.tokensPerSec = Number(payload.tokensPerSec);
                     if (payload.contextUsage && Number(payload.contextUsage.size) > 0) {
                         result.contextUsage = payload.contextUsage;
                         options.onContextUsage?.(payload.contextUsage);
+                    }
+                    if (payload.freshnessHint) {
+                        result.freshnessHint = payload.freshnessHint;
+                        options.onFreshnessHint?.(payload.freshnessHint);
                     }
                     if (payload.turnMode) result.turnMode = String(payload.turnMode);
                     if (typeof payload.sessionRecreated === 'boolean') result.sessionRecreated = payload.sessionRecreated;
@@ -672,6 +762,9 @@
                     chunkCount: result.chunkCount,
                     promptBytes: result.promptBytes,
                     shortSessionId: result.shortSessionId || (result.acpSessionId ? result.acpSessionId.slice(0, 12) : ''),
+                    acpSessionId: result.acpSessionId || '',
+                    acpSessionResumed: result.acpSessionResumed,
+                    turnId,
                     stopReason: result.finishReason || ''
                 });
             }
@@ -695,6 +788,13 @@
         cancelLogin,
         logout,
         resetSession,
+        reconnect,
+        fetchSessions,
+        fetchPromptInspect,
+        fetchPromptLayers,
+        savePromptLayers,
+        triggerPromptLayerTail,
+        setKeepAliveNow,
         fetchUsageDashboard,
         clearUsageLedger,
         fetchDiagnosticLogs,

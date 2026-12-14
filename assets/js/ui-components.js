@@ -2502,6 +2502,9 @@
             consoleTab: { type: String, default: 'overview' },
             acpState: { type: Object, default: () => ({}) },
             acpCacheFreshness: { type: Object, default: () => ({}) },
+            acpSettings: { type: Object, default: () => ({}) },
+            acpRolloverStats: { type: Object, default: () => ({}) },
+            acpRolloverBusy: { type: Boolean, default: false },
             isAcpActive: { type: Boolean, default: false },
             formatAggregate: { type: Function, required: true },
             formatCount: { type: Function, required: true },
@@ -2518,19 +2521,201 @@
             'menu', 'clear', 'update:filter', 'update:chat-scope', 'update:model-filter', 'update:show-model-filter',
             'update:time-filter', 'update:show-time-filter',
             'update:page', 'update:help-topic', 'update:console-tab',
-            'refresh-acp-quota', 'refresh-acp-usage',
+            'refresh-acp-quota', 'refresh-acp-usage', 'refresh-acp-status', 'refresh-acp-sessions',
+            'reconnect-acp', 'reset-acp-session', 'set-acp-session-policy', 'set-acp-trailing-dedup',
+            'update:acp-trailing-interval', 'update:acp-compat-prefill', 'toggle-acp-keepalive-now',
+            'update:acp-auto-rollover', 'run-acp-rollover', 'edit-acp-rollover', 'undo-acp-rollover',
+            'inspect-acp-prompt', 'close-acp-prompt-inspector',
+            'refresh-acp-prompt-layers', 'save-acp-prompt-layers', 'toggle-acp-tail-trigger',
             'refresh-acp-logs', 'clear-acp-logs', 'toggle-acp-debug', 'copy-acp-report',
             'update:acp-log-level', 'update:acp-log-category'
         ],
-        setup(props) {
+        setup(props, { emit }) {
             const consoleTabs = Object.freeze([
                 { id: 'overview', label: '用量概览' },
                 { id: 'details', label: '调用明细' },
-                { id: 'logs', label: 'ACP 诊断日志' }
+                { id: 'control', label: '控制中心' },
+                { id: 'prompts', label: '提示词编排' },
+                { id: 'logs', label: '诊断日志' }
             ]);
             const rankingMode = ref('model'); // 'model' | 'chat'
+            const rankingSort = ref('tokens'); // 'tokens' | 'speed' | 'calls'
             const expandedRecordId = ref('');
             const expandedLogId = ref('');
+            // 5 秒原地二次点击确认器（零 window.confirm）
+            const armedAction = ref('');
+            let armedTimer = null;
+            const armOrExecute = (actionKey, fn) => {
+                if (armedAction.value === actionKey) {
+                    clearTimeout(armedTimer);
+                    armedAction.value = '';
+                    fn();
+                    return;
+                }
+                clearTimeout(armedTimer);
+                armedAction.value = actionKey;
+                armedTimer = setTimeout(() => {
+                    if (armedAction.value === actionKey) armedAction.value = '';
+                }, 5000);
+            };
+            const sortBreakdownList = (list) => {
+                const arr = Array.isArray(list) ? list.slice() : [];
+                if (rankingSort.value === 'speed') {
+                    return arr.sort((a, b) => (b.stats?.avgTokensPerSec || 0) - (a.stats?.avgTokensPerSec || 0));
+                }
+                if (rankingSort.value === 'calls') {
+                    return arr.sort((a, b) => (b.stats?.requests || 0) - (a.stats?.requests || 0));
+                }
+                return arr.sort((a, b) => (b.stats?.totalTokens || 0) - (a.stats?.totalTokens || 0));
+            };
+            const sortedModelBreakdown = computed(() => sortBreakdownList(props.modelBreakdown));
+            const sortedChatBreakdown = computed(() => sortBreakdownList(props.chatBreakdown));
+
+            // 提示词检视器当前选中的回合索引
+            const inspectorTurnIndex = ref(0);
+            const inspectorTurns = computed(() => Array.isArray(props.acpState?.promptInspector?.data?.turns) ? props.acpState.promptInspector.data.turns : []);
+            const activeInspectorTurn = computed(() => {
+                const turns = inspectorTurns.value;
+                if (!turns.length) return null;
+                const idx = Math.max(0, Math.min(turns.length - 1, inspectorTurnIndex.value));
+                return turns[idx];
+            });
+            watch(() => props.acpState?.promptInspector?.data, (data) => {
+                const len = Array.isArray(data?.turns) ? data.turns.length : 0;
+                inspectorTurnIndex.value = len > 0 ? len - 1 : 0;
+            });
+            const copyPlainText = async (text) => {
+                try {
+                    await navigator.clipboard.writeText(String(text || ''));
+                } catch (_) { }
+            };
+
+            // 三层提示词编排添加/编辑弹窗状态
+            const promptEditor = reactive({
+                open: false,
+                section: 'agents', // 'agents' | 'systemPrompt' | 'tail'
+                editId: '',
+                name: '',
+                content: ''
+            });
+            const clonePromptLayersConfig = () => {
+                const src = props.acpState?.promptLayers?.config || {};
+                return {
+                    version: 1,
+                    agents: Array.isArray(src.agents) ? src.agents.map(i => ({ ...i })) : [],
+                    systemPrompt: Array.isArray(src.systemPrompt) ? src.systemPrompt.map(i => ({ ...i })) : [],
+                    tail: {
+                        mode: src.tail?.mode || 'off',
+                        intervalTurns: Number(src.tail?.intervalTurns) || 5,
+                        refs: Array.isArray(src.tail?.refs) ? src.tail.refs.map(r => ({ ...r })) : [],
+                        ownItems: Array.isArray(src.tail?.ownItems) ? src.tail.ownItems.map(i => ({ ...i })) : []
+                    }
+                };
+            };
+            const getSectionList = (cfg, section) => (section === 'tail' ? cfg.tail.ownItems : cfg[section]);
+            const openPromptItemEditor = (section, item = null) => {
+                promptEditor.section = section;
+                promptEditor.editId = item?.id || '';
+                promptEditor.name = item?.name || '';
+                promptEditor.content = item?.content || '';
+                promptEditor.open = true;
+            };
+            const savePromptItemEditor = () => {
+                const name = String(promptEditor.name || '').trim();
+                const content = String(promptEditor.content || '').trim();
+                if (!name || !content) return;
+                const cfg = clonePromptLayersConfig();
+                const list = getSectionList(cfg, promptEditor.section);
+                if (promptEditor.editId) {
+                    const target = list.find(i => i.id === promptEditor.editId);
+                    if (target) {
+                        target.name = name;
+                        target.content = content;
+                    }
+                } else {
+                    list.push({ id: `pl_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 6)}`, name, content, enabled: true });
+                }
+                promptEditor.open = false;
+                emit('save-acp-prompt-layers', cfg);
+            };
+            const togglePromptLayerItem = (section, id) => {
+                const cfg = clonePromptLayersConfig();
+                const item = getSectionList(cfg, section).find(i => i.id === id);
+                if (!item) return;
+                item.enabled = !item.enabled;
+                emit('save-acp-prompt-layers', cfg);
+            };
+            const deletePromptLayerItem = (section, id) => {
+                const cfg = clonePromptLayersConfig();
+                const list = getSectionList(cfg, section);
+                const idx = list.findIndex(i => i.id === id);
+                if (idx >= 0) list.splice(idx, 1);
+                if (section !== 'tail') {
+                    cfg.tail.refs = cfg.tail.refs.filter(r => !(r.source === section && r.itemId === id));
+                }
+                emit('save-acp-prompt-layers', cfg);
+            };
+            const movePromptLayerItem = (section, id, delta) => {
+                const cfg = clonePromptLayersConfig();
+                const list = getSectionList(cfg, section);
+                const idx = list.findIndex(i => i.id === id);
+                const next = idx + delta;
+                if (idx < 0 || next < 0 || next >= list.length) return;
+                const [item] = list.splice(idx, 1);
+                list.splice(next, 0, item);
+                emit('save-acp-prompt-layers', cfg);
+            };
+            const isPromptItemReferenced = (source, itemId) => {
+                const refs = props.acpState?.promptLayers?.config?.tail?.refs || [];
+                return refs.some(r => r.source === source && r.itemId === itemId);
+            };
+            const togglePromptItemRef = (source, itemId) => {
+                const cfg = clonePromptLayersConfig();
+                const idx = cfg.tail.refs.findIndex(r => r.source === source && r.itemId === itemId);
+                if (idx >= 0) cfg.tail.refs.splice(idx, 1);
+                else cfg.tail.refs.push({ source, itemId, style: 'anchor' });
+                emit('save-acp-prompt-layers', cfg);
+            };
+            const toggleTailRefStyle = (source, itemId) => {
+                const cfg = clonePromptLayersConfig();
+                const refItem = cfg.tail.refs.find(r => r.source === source && r.itemId === itemId);
+                if (!refItem) return;
+                refItem.style = refItem.style === 'full' ? 'anchor' : 'full';
+                emit('save-acp-prompt-layers', cfg);
+            };
+            const setTailTriggerMode = (mode) => {
+                const cfg = clonePromptLayersConfig();
+                cfg.tail.mode = mode;
+                emit('save-acp-prompt-layers', cfg);
+            };
+            const setTailIntervalTurns = (val) => {
+                const cfg = clonePromptLayersConfig();
+                const n = Math.max(2, Math.min(50, Math.round(Number(val) || 5)));
+                cfg.tail.intervalTurns = n;
+                emit('save-acp-prompt-layers', cfg);
+            };
+            const resolveRefTitle = (refItem) => {
+                const cfg = props.acpState?.promptLayers?.config || {};
+                const list = refItem.source === 'systemPrompt' ? (cfg.systemPrompt || []) : (cfg.agents || []);
+                const found = list.find(i => i.id === refItem.itemId);
+                return found ? `${found.name}${found.enabled ? '' : '（已停用）'}` : '已删除条目';
+            };
+            const sessionPolicyOptions = Object.freeze([
+                { value: 'sticky', label: '常规增量（推荐）', desc: '同一个聊天一直续写，最省额度、响应最快；上下文接近上限时温和提醒，不擅自重开。' },
+                { value: 'auto_clean', label: '大改自动洗白', desc: '平时照常增量续写；遇到预设/设定大改或历史分叉时自动重开干净会话。' },
+                { value: 'stateless', label: '每轮无状态（实验）', desc: '每发一条消息都重开新会话并重发全部历史，零记忆错乱但无法复用缓存，额度消耗显著增加。' }
+            ]);
+            const trailingDedupOptions = Object.freeze([
+                { value: 'off', label: '关闭' },
+                { value: 'balanced', label: '平衡（推荐）' },
+                { value: 'full', label: '完全去重' }
+            ]);
+            const tailModeOptions = Object.freeze([
+                { value: 'off', label: '关闭' },
+                { value: 'every', label: '每轮' },
+                { value: 'interval', label: '隔 N 轮' },
+                { value: 'manual', label: '仅手动' }
+            ]);
             const filterOptions = Object.freeze([
                 { value: 'all', label: '全部', position: '' },
                 { value: 'chat', label: '主对话', position: 'is-position-2' },
@@ -2608,6 +2793,7 @@
                     reuse: '前缀一致 · 增量复用',
                     first_turn: '首轮对话 · 新建会话',
                     reset: '手动重置 / 换新会话',
+                    stateless: '每轮无状态 · 新建会话',
                     system_changed: '系统设定变更 · 重建会话',
                     history_diverged: '历史编辑/重抽分叉 · 重建会话',
                     image_config_changed: '生图配置变更 · 重建会话',
@@ -2683,8 +2869,32 @@
             return {
                 consoleTabs,
                 rankingMode,
+                rankingSort,
+                sortedModelBreakdown,
+                sortedChatBreakdown,
                 expandedRecordId,
                 expandedLogId,
+                armedAction,
+                armOrExecute,
+                inspectorTurnIndex,
+                inspectorTurns,
+                activeInspectorTurn,
+                copyPlainText,
+                promptEditor,
+                openPromptItemEditor,
+                savePromptItemEditor,
+                togglePromptLayerItem,
+                deletePromptLayerItem,
+                movePromptLayerItem,
+                isPromptItemReferenced,
+                togglePromptItemRef,
+                toggleTailRefStyle,
+                setTailTriggerMode,
+                setTailIntervalTurns,
+                resolveRefTitle,
+                sessionPolicyOptions,
+                trailingDedupOptions,
+                tailModeOptions,
                 filterOptions,
                 logLevelOptions,
                 logCategoryOptions,
@@ -2742,7 +2952,7 @@
                 </div>
 
                 <!-- 通用筛选工具栏（概览与明细共用） -->
-                <div v-if="consoleTab !== 'logs'" class="usage-toolbar">
+                <div v-if="consoleTab === 'overview' || consoleTab === 'details'" class="usage-toolbar">
                     <div class="segmented-switch segmented-switch--compact segmented-switch--four min-w-0 flex-1">
                         <div class="segmented-switch__indicator" :class="filterOptions.find(option => option.value === filter)?.position"></div>
                         <button v-for="option in filterOptions" :key="option.value" type="button"
@@ -2878,11 +3088,16 @@
                                 <button type="button" class="usage-range-button" @click="$emit('refresh-acp-usage')" title="刷新缓存保鲜与上下文统计">
                                     刷新缓存状态
                                 </button>
+                                <span v-if="acpState.quotaCooldownNotice" class="usage-acp-pill">{{ acpState.quotaCooldownNotice }}</span>
                                 <button type="button" class="usage-range-button" :disabled="acpState.quotaLoading || acpState.authBusy"
                                     @click="$emit('refresh-acp-quota')" title="手动调用一次 agy usage 查询官方剩余额度">
                                     {{ acpState.quotaLoading ? '查询中...' : (acpState.quota && acpState.quota.length ? '刷新额度' : '查询官方额度') }}
                                 </button>
                             </div>
+                        </div>
+
+                        <div v-if="acpState.freshnessHint && acpState.freshnessHint.message" class="usage-acp-freshness-banner">
+                            <span>⚠ {{ acpState.freshnessHint.message }}</span>
                         </div>
 
                         <div class="usage-acp-meters">
@@ -2976,18 +3191,23 @@
                     <!-- 模型 / 对话排行切换 -->
                     <template v-if="modelBreakdown.length > 0 || chatBreakdown.length > 0">
                         <div class="list-heading">
-                            <div class="flex items-center gap-2">
+                            <div class="flex items-center gap-2 flex-wrap">
                                 <h3>{{ rankingMode === 'model' ? '按模型统计' : '按对话统计' }}</h3>
                                 <div class="usage-rank-switch">
                                     <button type="button" :class="{ 'is-active': rankingMode === 'model' }" @click="rankingMode = 'model'">模型</button>
                                     <button type="button" :class="{ 'is-active': rankingMode === 'chat' }" @click="rankingMode = 'chat'">对话</button>
                                 </div>
+                                <div class="usage-rank-switch">
+                                    <button type="button" :class="{ 'is-active': rankingSort === 'tokens' }" @click="rankingSort = 'tokens'">Token</button>
+                                    <button type="button" :class="{ 'is-active': rankingSort === 'speed' }" @click="rankingSort = 'speed'">均速</button>
+                                    <button type="button" :class="{ 'is-active': rankingSort === 'calls' }" @click="rankingSort = 'calls'">次数</button>
+                                </div>
                             </div>
-                            <span v-if="rankingMode === 'model'">共 {{ modelBreakdown.length }} 个模型 · 点击可筛选</span>
-                            <span v-else>共 {{ chatBreakdown.length }} 个对话</span>
+                            <span v-if="rankingMode === 'model'">共 {{ sortedModelBreakdown.length }} 个模型 · 点击可筛选</span>
+                            <span v-else>共 {{ sortedChatBreakdown.length }} 个对话</span>
                         </div>
                         <div v-if="rankingMode === 'model'" class="usage-model-grid">
-                            <button v-for="item in modelBreakdown" :key="item.key" type="button"
+                            <button v-for="item in sortedModelBreakdown" :key="item.key" type="button"
                                 class="usage-model-card"
                                 :class="{ 'is-active': modelFilter === item.key || (modelFilter === '__current__' && item.isCurrent) }"
                                 @click="$emit('update:model-filter', toggleModelBreakdownFilter(item))">
@@ -3018,7 +3238,7 @@
                             </button>
                         </div>
                         <div v-else class="usage-model-grid">
-                            <div v-for="item in chatBreakdown" :key="item.key" class="usage-model-card">
+                            <div v-for="item in sortedChatBreakdown" :key="item.key" class="usage-model-card">
                                 <div class="usage-model-card__head">
                                     <div class="usage-model-card__title-wrap">
                                         <span class="usage-model-card__name" :title="item.label">{{ item.label }}</span>
@@ -3105,6 +3325,12 @@
                                         <div v-if="item.record.reasoningTokens > 0"><span>思考 Token</span><b>{{ formatCount(item.record.reasoningTokens) }}</b></div>
                                         <div v-if="Number.isFinite(item.record.generationMs)"><span>生成耗时</span><b>{{ formatDuration(item.record.generationMs) }}</b></div>
                                         <div v-if="item.record.stopReason"><span>停止原因</span><b class="font-mono">{{ item.record.stopReason }}</b></div>
+                                        <div v-if="classifyProvider(item.record) === 'acp'" class="usage-row__drawer-action">
+                                            <button type="button" class="usage-range-button is-filtered"
+                                                @click.stop="$emit('inspect-acp-prompt', item.record)">
+                                                检视本轮提示词
+                                            </button>
+                                        </div>
                                     </div>
                                 </li>
                             </template>
@@ -3120,7 +3346,348 @@
                     </div>
                 </template>
 
-                <!-- ==================== Tab 3: ACP 诊断日志 ==================== -->
+                <!-- ==================== Tab 3: 控制中心 ==================== -->
+                <template v-if="consoleTab === 'control'">
+                    <section class="usage-acp-card" aria-label="ACP 运行态与连接控制">
+                        <div class="usage-acp-card__head">
+                            <div class="usage-acp-card__title">
+                                <span class="usage-provider-tag usage-provider-tag--acp">控制中心</span>
+                                <strong>ACP 进程与连接状态</strong>
+                                <span v-if="acpState.connectionEpoch > 0" class="usage-acp-pill">代际 #{{ acpState.connectionEpoch }}</span>
+                                <span v-if="acpState.tierName" class="usage-acp-pill">{{ acpState.tierName }}</span>
+                            </div>
+                            <div class="usage-acp-card__actions">
+                                <button type="button" class="usage-range-button" :disabled="acpState.loading"
+                                    @click="$emit('refresh-acp-status'); $emit('refresh-acp-sessions')">
+                                    {{ acpState.loading ? '刷新中...' : '刷新状态' }}
+                                </button>
+                                <button type="button" class="usage-range-button" :class="{ 'text-red-600': armedAction === 'reconnect' }"
+                                    :disabled="acpState.reconnecting"
+                                    @click="armOrExecute('reconnect', () => $emit('reconnect-acp'))">
+                                    {{ acpState.reconnecting ? '重连中...' : (armedAction === 'reconnect' ? '确认重连？（5秒内再点）' : '重连 ACP 进程') }}
+                                </button>
+                            </div>
+                        </div>
+                        <div class="usage-control-grid">
+                            <div class="usage-control-stat"><span>连接状态</span><b>{{ acpState.authenticated ? '已就绪' : (acpState.status || '未连接') }}</b></div>
+                            <div class="usage-control-stat"><span>Runtime</span><b>{{ acpState.runtimeName || 'agy' }} {{ acpState.runtimeVersion || '' }}</b></div>
+                            <div class="usage-control-stat"><span>持久化会话</span><b>{{ (acpState.sessions && acpState.sessions.length) || acpState.activeSessions || 0 }} 个</b></div>
+                            <div class="usage-control-stat"><span>跨重启恢复</span><b>支持 session/resume + 模型还原</b></div>
+                        </div>
+                    </section>
+
+                    <!-- 会话保鲜策略与预填兼容 -->
+                    <section class="usage-acp-card" aria-label="会话保鲜策略">
+                        <div class="usage-acp-card__head">
+                            <div class="usage-acp-card__title"><strong>会话保鲜策略</strong></div>
+                        </div>
+                        <div class="usage-control-segment">
+                            <button v-for="opt in sessionPolicyOptions" :key="opt.value" type="button"
+                                class="usage-range-button"
+                                :class="{
+                                    'is-filtered': (acpSettings.acpSessionPolicy || 'sticky') === opt.value,
+                                    'text-red-600': opt.value === 'stateless' && armedAction === 'policy_stateless'
+                                }"
+                                @click="opt.value === 'stateless' && (acpSettings.acpSessionPolicy || 'sticky') !== 'stateless'
+                                    ? armOrExecute('policy_stateless', () => $emit('set-acp-session-policy', 'stateless'))
+                                    : $emit('set-acp-session-policy', opt.value)">
+                                {{ opt.value === 'stateless' && armedAction === 'policy_stateless' ? '再次点击确认开启每轮无状态' : opt.label }}
+                            </button>
+                        </div>
+                        <p class="usage-control-desc">
+                            {{ (sessionPolicyOptions.find(o => o.value === (acpSettings.acpSessionPolicy || 'sticky')) || sessionPolicyOptions[0]).desc }}
+                        </p>
+                        <label class="usage-debug-switch mt-2">
+                            <input type="checkbox" :checked="Boolean(acpSettings.acpCompatAssistantPrefill)"
+                                @change="$emit('update:acp-compat-prefill', $event.target.checked)">
+                            <span>兼容末尾 assistant 预填（自动剥离预设尾部预填楼层，避免增量引擎误判历史分叉）</span>
+                        </label>
+                    </section>
+
+                    <!-- 尾注段落级语义去重与立刻保活 -->
+                    <section class="usage-acp-card" aria-label="尾注去重与保活">
+                        <div class="usage-acp-card__head">
+                            <div class="usage-acp-card__title">
+                                <strong>尾注语义去重与长对话保活</strong>
+                            </div>
+                            <div class="usage-acp-card__actions">
+                                <button type="button" class="usage-range-button"
+                                    :class="{ 'is-filtered': acpState.pendingKeepAliveNow }"
+                                    @click="$emit('toggle-acp-keepalive-now')">
+                                    {{ acpState.pendingKeepAliveNow ? '✓ 已预约下轮立刻保活（点击取消）' : '⚡ 立刻保活（下轮强制刷新）' }}
+                                </button>
+                            </div>
+                        </div>
+                        <div class="usage-control-row">
+                            <div class="usage-control-segment">
+                                <button v-for="opt in trailingDedupOptions" :key="opt.value" type="button"
+                                    class="usage-range-button"
+                                    :class="{ 'is-filtered': (acpSettings.acpTrailingDedupMode || 'off') === opt.value }"
+                                    @click="$emit('set-acp-trailing-dedup', opt.value)">
+                                    {{ opt.label }}
+                                </button>
+                            </div>
+                            <label v-if="(acpSettings.acpTrailingDedupMode || 'off') !== 'off'" class="usage-control-inline-input">
+                                <span>定期刷新间隔</span>
+                                <input type="number" min="0" max="50" :value="acpSettings.acpTrailingRefreshInterval || 0"
+                                    @change="$emit('update:acp-trailing-interval', Number($event.target.value))">
+                                <span>轮（0=关闭）</span>
+                            </label>
+                        </div>
+                        <p class="usage-control-desc">
+                            已升级为段落级语义增量去重：动态注记/世界书中仅发送新增或变化的段落，重复段落自动剔除；「平衡」模式保留短格式锚点，点「⚡ 立刻保活」可在下一轮强制刷新一次完整尾注而不破坏前缀缓存。
+                        </p>
+                    </section>
+
+                    <!-- 长会话总结与归档 -->
+                    <section class="usage-acp-card" aria-label="长会话总结与归档">
+                        <div class="usage-acp-card__head">
+                            <div class="usage-acp-card__title">
+                                <strong>长会话分代总结与归档</strong>
+                                <span v-if="acpRolloverStats.archivedFloors > 0" class="usage-acp-pill is-reused">
+                                    已归档 {{ acpRolloverStats.archivedFloors }} 楼
+                                </span>
+                            </div>
+                            <div class="usage-acp-card__actions">
+                                <button type="button" class="usage-range-button" :disabled="acpRolloverBusy || !hasCurrentChat"
+                                    @click="$emit('run-acp-rollover')">
+                                    {{ acpRolloverBusy ? '总结中...' : '立即总结归档' }}
+                                </button>
+                                <button v-if="acpRolloverStats.hasSummary" type="button" class="usage-range-button"
+                                    @click="$emit('edit-acp-rollover')">
+                                    编辑摘要
+                                </button>
+                                <button v-if="acpRolloverStats.hasUndoSnapshot" type="button" class="usage-range-button"
+                                    :class="{ 'text-red-600': armedAction === 'undo_rollover' }"
+                                    :disabled="acpRolloverBusy"
+                                    @click="armOrExecute('undo_rollover', () => $emit('undo-acp-rollover'))">
+                                    {{ armedAction === 'undo_rollover' ? '确认撤销上次总结？' : '撤销上次总结' }}
+                                </button>
+                            </div>
+                        </div>
+                        <div class="usage-control-row">
+                            <label class="usage-debug-switch">
+                                <input type="checkbox" :checked="Boolean(acpSettings.acpAutoRolloverEnabled)"
+                                    @change="$emit('update:acp-auto-rollover', $event.target.checked)">
+                                <span>开启自动长会话归档（楼层达 {{ acpSettings.acpRolloverFloorInterval || 30 }} 楼 或 上下文占用达 75% / 380K 时自动触发）</span>
+                            </label>
+                            <span v-if="hasCurrentChat" class="text-xs text-gray-500">
+                                当前活跃未归档：{{ acpRolloverStats.unarchivedVisibleFloors || 0 }} 楼
+                            </span>
+                        </div>
+                    </section>
+
+                    <!-- 活跃 / 持久化会话管理 -->
+                    <section class="usage-acp-card" aria-label="活跃会话列表">
+                        <div class="usage-acp-card__head">
+                            <div class="usage-acp-card__title">
+                                <strong>活跃 / 持久化 ACP 会话</strong>
+                            </div>
+                            <div class="usage-acp-card__actions">
+                                <button type="button" class="usage-range-button" @click="$emit('refresh-acp-sessions')">刷新列表</button>
+                                <button v-if="acpState.sessions && acpState.sessions.length > 0" type="button"
+                                    class="usage-range-button text-red-600"
+                                    @click="armOrExecute('reset_all_sessions', () => $emit('reset-acp-session', ''))">
+                                    {{ armedAction === 'reset_all_sessions' ? '确认重置全部？' : '重置全部空闲会话' }}
+                                </button>
+                            </div>
+                        </div>
+                        <div v-if="acpState.sessions && acpState.sessions.length > 0" class="usage-sessions-list">
+                            <div v-for="s in acpState.sessions" :key="s.conversationKey" class="usage-session-row">
+                                <div class="usage-session-row__info">
+                                    <div class="usage-session-row__title">
+                                        <span class="font-mono font-semibold">#{{ s.shortSessionId }}</span>
+                                        <span>{{ s.chatLabel || s.conversationKey }}</span>
+                                        <span class="usage-acp-pill" :class="s.loaded ? 'is-reused' : ''">{{ s.loaded ? '已加载' : '待恢复' }}</span>
+                                        <span v-if="s.busy" class="usage-acp-pill is-fresh">生成中</span>
+                                    </div>
+                                    <div class="usage-session-row__meta">
+                                        <span>模型：{{ s.modelId || 'default' }}</span>
+                                        <span v-if="s.contextUsage && s.contextUsage.size > 0">
+                                            上下文：{{ formatCount(s.contextUsage.used) }} / {{ formatCount(s.contextUsage.size) }}
+                                        </span>
+                                        <span v-if="s.lastTurnAt">活跃：{{ formatClockFull(s.lastTurnAt) }}</span>
+                                    </div>
+                                </div>
+                                <div class="usage-session-row__actions">
+                                    <button type="button" class="usage-range-button"
+                                        @click="$emit('inspect-acp-prompt', { shortSessionId: s.shortSessionId, model: s.modelId })">
+                                        检视提示词
+                                    </button>
+                                    <button type="button" class="usage-range-button text-red-600"
+                                        @click="$emit('reset-acp-session', s.conversationKey)">
+                                        重置
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                        <div v-else class="usage-control-desc">当前没有已建立的 ACP 会话。发起一次 ACP 对话后会自动记录并支持跨重启恢复。</div>
+                    </section>
+                </template>
+
+                <!-- ==================== Tab 4: 三层提示词编排 ==================== -->
+                <template v-if="consoleTab === 'prompts'">
+                    <!-- Layer 0: AGENTS.md -->
+                    <section class="usage-acp-card" aria-label="Layer 0 AGENTS.md">
+                        <div class="usage-acp-card__head">
+                            <div class="usage-acp-card__title">
+                                <span class="usage-provider-tag usage-provider-tag--acp">最高优先级</span>
+                                <strong>AGENTS.md</strong>
+                                <span class="usage-acp-pill font-mono">
+                                    {{ (acpState.promptLayers?.compiled?.agentsBytes || 0).toLocaleString('en-US') }} / {{ (acpState.promptLayers?.compiled?.agentsMaxBytes || 24000).toLocaleString('en-US') }} B
+                                </span>
+                            </div>
+                            <div class="usage-acp-card__actions">
+                                <button type="button" class="usage-range-button" @click="openPromptItemEditor('agents')">+ 添加条目</button>
+                            </div>
+                        </div>
+                        <p class="usage-control-desc">放最看重的核心铁律和绝对禁忌，实时写入隔离工作区 AGENTS.md，每轮最先加载（上限 24 KB，修改下轮生效但会重置缓存）。</p>
+                        <div v-if="(acpState.promptLayers?.config?.agents || []).length > 0" class="usage-prompt-items">
+                            <div v-for="(item, idx) in acpState.promptLayers.config.agents" :key="item.id" class="usage-prompt-item" :class="{ 'is-disabled': !item.enabled }">
+                                <div class="usage-prompt-item__main">
+                                    <input type="checkbox" :checked="item.enabled" @change="togglePromptLayerItem('agents', item.id)">
+                                    <span class="usage-prompt-item__name">{{ item.name }}</span>
+                                    <span class="usage-prompt-item__preview">{{ item.content.slice(0, 60) }}</span>
+                                </div>
+                                <div class="usage-prompt-item__actions">
+                                    <button type="button" class="usage-range-button" :class="{ 'is-filtered': isPromptItemReferenced('agents', item.id) }"
+                                        @click="togglePromptItemRef('agents', item.id)">
+                                        {{ isPromptItemReferenced('agents', item.id) ? '✓ 已引用' : '↗ 引用' }}
+                                    </button>
+                                    <button type="button" class="usage-range-button" :disabled="idx === 0" @click="movePromptLayerItem('agents', item.id, -1)">↑</button>
+                                    <button type="button" class="usage-range-button" :disabled="idx === acpState.promptLayers.config.agents.length - 1" @click="movePromptLayerItem('agents', item.id, 1)">↓</button>
+                                    <button type="button" class="usage-range-button" @click="openPromptItemEditor('agents', item)">编辑</button>
+                                    <button type="button" class="usage-range-button text-red-600" @click="deletePromptLayerItem('agents', item.id)">删</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div v-else class="usage-control-desc">暂无条目</div>
+                    </section>
+
+                    <!-- Layer 0: systemPrompt -->
+                    <section class="usage-acp-card" aria-label="Layer 0 systemPrompt">
+                        <div class="usage-acp-card__head">
+                            <div class="usage-acp-card__title">
+                                <span class="usage-provider-tag usage-provider-tag--deepseek">系统层</span>
+                                <strong>systemPrompt</strong>
+                                <span class="usage-acp-pill font-mono">{{ (acpState.promptLayers?.compiled?.systemPromptBytes || 0).toLocaleString('en-US') }} B</span>
+                            </div>
+                            <div class="usage-acp-card__actions">
+                                <button v-if="acpState.promptLayers?.systemPromptNeedsSessionRefresh" type="button" class="usage-range-button is-filtered"
+                                    @click="$emit('reset-acp-session', '')">
+                                    ↻ 换新会话生效
+                                </button>
+                                <button type="button" class="usage-range-button" @click="openPromptItemEditor('systemPrompt')">+ 添加条目</button>
+                            </div>
+                        </div>
+                        <p class="usage-control-desc">放较长的常驻写作总纲或文风规范，随新建会话注入（修改不破坏当前对话缓存，换新会话或开新聊天后生效）。</p>
+                        <div v-if="(acpState.promptLayers?.config?.systemPrompt || []).length > 0" class="usage-prompt-items">
+                            <div v-for="(item, idx) in acpState.promptLayers.config.systemPrompt" :key="item.id" class="usage-prompt-item" :class="{ 'is-disabled': !item.enabled }">
+                                <div class="usage-prompt-item__main">
+                                    <input type="checkbox" :checked="item.enabled" @change="togglePromptLayerItem('systemPrompt', item.id)">
+                                    <span class="usage-prompt-item__name">{{ item.name }}</span>
+                                    <span class="usage-prompt-item__preview">{{ item.content.slice(0, 60) }}</span>
+                                </div>
+                                <div class="usage-prompt-item__actions">
+                                    <button type="button" class="usage-range-button" :class="{ 'is-filtered': isPromptItemReferenced('systemPrompt', item.id) }"
+                                        @click="togglePromptItemRef('systemPrompt', item.id)">
+                                        {{ isPromptItemReferenced('systemPrompt', item.id) ? '✓ 已引用' : '↗ 引用' }}
+                                    </button>
+                                    <button type="button" class="usage-range-button" :disabled="idx === 0" @click="movePromptLayerItem('systemPrompt', item.id, -1)">↑</button>
+                                    <button type="button" class="usage-range-button" :disabled="idx === acpState.promptLayers.config.systemPrompt.length - 1" @click="movePromptLayerItem('systemPrompt', item.id, 1)">↓</button>
+                                    <button type="button" class="usage-range-button" @click="openPromptItemEditor('systemPrompt', item)">编辑</button>
+                                    <button type="button" class="usage-range-button text-red-600" @click="deletePromptLayerItem('systemPrompt', item.id)">删</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div v-else class="usage-control-desc">暂无条目</div>
+                    </section>
+
+                    <!-- Layer N: 尾部提醒 -->
+                    <section class="usage-acp-card" aria-label="Layer N 尾部提醒">
+                        <div class="usage-acp-card__head">
+                            <div class="usage-acp-card__title">
+                                <span class="usage-provider-tag usage-provider-tag--openai">回复前敲黑板</span>
+                                <strong>尾部提醒</strong>
+                                <span class="usage-acp-pill font-mono">{{ (acpState.promptLayers?.compiled?.tailBytes || 0).toLocaleString('en-US') }} B</span>
+                            </div>
+                            <div class="usage-acp-card__actions">
+                                <button type="button" class="usage-range-button"
+                                    :class="{ 'is-filtered': acpState.promptLayers?.pendingManualTrigger }"
+                                    @click="$emit('toggle-acp-tail-trigger')">
+                                    {{ acpState.promptLayers?.pendingManualTrigger ? '✓ 已预约下轮' : '⚡ 下轮触发' }}
+                                </button>
+                                <button type="button" class="usage-range-button" @click="openPromptItemEditor('tail')">+ 添加独立条目</button>
+                            </div>
+                        </div>
+                        <p class="usage-control-desc">挂在对话最末尾，随时修改或开关都不会破坏前面长历史的缓存，最适合中途纠偏、防走神或重申格式。</p>
+                        <div class="usage-control-row">
+                            <div class="usage-control-segment">
+                                <button v-for="m in tailModeOptions" :key="m.value" type="button"
+                                    class="usage-range-button"
+                                    :class="{ 'is-filtered': (acpState.promptLayers?.config?.tail?.mode || 'off') === m.value }"
+                                    @click="setTailTriggerMode(m.value)">
+                                    {{ m.label }}
+                                </button>
+                            </div>
+                            <label v-if="acpState.promptLayers?.config?.tail?.mode === 'interval'" class="usage-control-inline-input">
+                                <span>每隔</span>
+                                <input type="number" min="2" max="50" :value="acpState.promptLayers?.config?.tail?.intervalTurns || 5"
+                                    @change="setTailIntervalTurns($event.target.value)">
+                                <span>轮触发</span>
+                            </label>
+                        </div>
+                        <div v-if="(acpState.promptLayers?.config?.tail?.refs || []).length > 0" class="usage-prompt-items mt-2">
+                            <div v-for="r in acpState.promptLayers.config.tail.refs" :key="r.source + ':' + r.itemId" class="usage-prompt-item">
+                                <div class="usage-prompt-item__main">
+                                    <span class="usage-acp-pill">{{ r.source === 'systemPrompt' ? 'systemPrompt' : 'AGENTS.md' }}</span>
+                                    <span class="usage-prompt-item__name">{{ resolveRefTitle(r) }}</span>
+                                </div>
+                                <div class="usage-prompt-item__actions">
+                                    <button type="button" class="usage-range-button" @click="toggleTailRefStyle(r.source, r.itemId)">
+                                        {{ r.style === 'full' ? '全文引用' : '锚点引用' }}
+                                    </button>
+                                    <button type="button" class="usage-range-button text-red-600" @click="togglePromptItemRef(r.source, r.itemId)">移除</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div v-if="(acpState.promptLayers?.config?.tail?.ownItems || []).length > 0" class="usage-prompt-items mt-2">
+                            <div v-for="(item, idx) in acpState.promptLayers.config.tail.ownItems" :key="item.id" class="usage-prompt-item" :class="{ 'is-disabled': !item.enabled }">
+                                <div class="usage-prompt-item__main">
+                                    <input type="checkbox" :checked="item.enabled" @change="togglePromptLayerItem('tail', item.id)">
+                                    <span class="usage-prompt-item__name">{{ item.name }}</span>
+                                    <span class="usage-prompt-item__preview">{{ item.content.slice(0, 60) }}</span>
+                                </div>
+                                <div class="usage-prompt-item__actions">
+                                    <button type="button" class="usage-range-button" :disabled="idx === 0" @click="movePromptLayerItem('tail', item.id, -1)">↑</button>
+                                    <button type="button" class="usage-range-button" :disabled="idx === acpState.promptLayers.config.tail.ownItems.length - 1" @click="movePromptLayerItem('tail', item.id, 1)">↓</button>
+                                    <button type="button" class="usage-range-button" @click="openPromptItemEditor('tail', item)">编辑</button>
+                                    <button type="button" class="usage-range-button text-red-600" @click="deletePromptLayerItem('tail', item.id)">删</button>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- 条目添加 / 编辑弹窗 -->
+                    <div v-if="promptEditor.open" class="usage-inspector-backdrop" @click.self="promptEditor.open = false">
+                        <div class="usage-inspector-modal" style="max-width: 560px;">
+                            <div class="usage-inspector-modal__head">
+                                <strong>{{ promptEditor.editId ? '编辑提示词条目' : '添加提示词条目' }}</strong>
+                                <button type="button" class="usage-range-button" @click="promptEditor.open = false">关闭</button>
+                            </div>
+                            <div class="usage-inspector-modal__body">
+                                <input type="text" v-model="promptEditor.name" placeholder="条目标题（必填）" class="usage-prompt-input">
+                                <textarea v-model="promptEditor.content" rows="8" placeholder="提示词正文（必填）..." class="usage-prompt-textarea"></textarea>
+                                <div class="flex justify-end gap-2 mt-2">
+                                    <button type="button" class="usage-range-button" @click="promptEditor.open = false">取消</button>
+                                    <button type="button" class="usage-range-button is-filtered" @click="savePromptItemEditor">保存</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </template>
+
+                <!-- ==================== Tab 5: ACP 诊断日志 ==================== -->
                 <template v-if="consoleTab === 'logs'">
                     <section class="usage-logs-toolbar">
                         <div class="usage-logs-levels">
@@ -3146,7 +3713,10 @@
                                 {{ acpState.diagnosticLoading ? '刷新中...' : '刷新' }}
                             </button>
                             <button type="button" class="usage-range-button" @click="$emit('copy-acp-report')">复制报告</button>
-                            <button type="button" class="usage-range-button text-red-600" @click="$emit('clear-acp-logs')">清空</button>
+                            <button type="button" class="usage-range-button text-red-600"
+                                @click="armOrExecute('clear_logs', () => $emit('clear-acp-logs'))">
+                                {{ armedAction === 'clear_logs' ? '确认清空？' : '清空' }}
+                            </button>
                         </div>
                     </section>
 
@@ -3185,6 +3755,72 @@
                         <small>发起 ACP 对话、刷新状态、触发护栏或报错后会自动记录在这里（纯内存脱敏，零轮询）</small>
                     </div>
                 </template>
+
+                <!-- ==================== 提示词检视器弹窗（纯内存按需读取，绝不落盘） ==================== -->
+                <div v-if="acpState.promptInspector && acpState.promptInspector.open" class="usage-inspector-backdrop"
+                    @click.self="$emit('close-acp-prompt-inspector')">
+                    <div class="usage-inspector-modal" role="dialog" aria-label="ACP 提示词检视器">
+                        <div class="usage-inspector-modal__head">
+                            <div>
+                                <strong>ACP 提示词检视器</strong>
+                                <span v-if="acpState.promptInspector.targetLabel" class="usage-acp-pill ml-2">{{ acpState.promptInspector.targetLabel }}</span>
+                                <span v-if="acpState.promptInspector.data?.source" class="usage-acp-pill ml-1">
+                                    {{ acpState.promptInspector.data.source === 'memory' ? '内存实时' : (acpState.promptInspector.data.source === 'transcript' ? '磁盘只读回溯' : '无记录') }}
+                                </span>
+                            </div>
+                            <button type="button" class="usage-range-button" @click="$emit('close-acp-prompt-inspector')">关闭</button>
+                        </div>
+                        <div class="usage-inspector-modal__body">
+                            <div v-if="acpState.promptInspector.loading" class="usage-control-desc">正在读取本轮发送与回复分段...</div>
+                            <div v-else-if="acpState.promptInspector.error" class="usage-acp-alert">{{ acpState.promptInspector.error }}</div>
+                            <template v-else-if="activeInspectorTurn">
+                                <div v-if="inspectorTurns.length > 1" class="usage-inspector-turns">
+                                    <button v-for="(t, idx) in inspectorTurns" :key="t.turnNumber + '-' + idx" type="button"
+                                        class="usage-range-button" :class="{ 'is-filtered': inspectorTurnIndex === idx }"
+                                        @click="inspectorTurnIndex = idx">
+                                        第 {{ t.turnNumber }} 轮 ({{ t.mode === 'full' ? '全量' : '增量' }})
+                                    </button>
+                                </div>
+                                <div class="usage-inspector-summary">
+                                    <span>模式：<b>{{ activeInspectorTurn.mode === 'full' ? '全量发送' : '增量发送' }}</b></span>
+                                    <span v-if="activeInspectorTurn.rawTokens !== null">原始估算：<b>{{ formatCount(activeInspectorTurn.rawTokens) }}</b></span>
+                                    <span>实际发送估算：<b>{{ formatCount(activeInspectorTurn.sentTokens) }}</b></span>
+                                    <span v-if="activeInspectorTurn.savedTokens > 0" class="text-green-600">本轮节省：<b>{{ formatCount(activeInspectorTurn.savedTokens) }}</b></span>
+                                    <span v-if="activeInspectorTurn.cacheReadTokens !== null">官方缓存读：<b>{{ formatCount(activeInspectorTurn.cacheReadTokens) }}</b></span>
+                                </div>
+                                <div class="usage-inspector-section-title">↑ 本轮实际发送给 ACP 的分段</div>
+                                <div v-for="seg in activeInspectorTurn.sentSegments" :key="seg.id" class="usage-inspector-seg">
+                                    <div class="usage-inspector-seg__head">
+                                        <span class="usage-acp-pill">{{ seg.label }}</span>
+                                        <span class="font-mono text-xs">~{{ formatCount(seg.tokens) }} tok</span>
+                                        <button type="button" class="usage-range-button ml-auto" @click="copyPlainText(seg.content)">复制</button>
+                                    </div>
+                                    <pre class="usage-inspector-seg__body">{{ seg.content }}</pre>
+                                </div>
+                                <template v-if="activeInspectorTurn.thought || activeInspectorTurn.reply">
+                                    <div class="usage-inspector-section-title mt-3">↓ 模型回复</div>
+                                    <div v-if="activeInspectorTurn.thought" class="usage-inspector-seg">
+                                        <div class="usage-inspector-seg__head">
+                                            <span class="usage-acp-pill">思考过程</span>
+                                            <span class="font-mono text-xs">~{{ formatCount(activeInspectorTurn.thought.tokens) }} tok</span>
+                                            <button type="button" class="usage-range-button ml-auto" @click="copyPlainText(activeInspectorTurn.thought.content)">复制</button>
+                                        </div>
+                                        <pre class="usage-inspector-seg__body">{{ activeInspectorTurn.thought.content }}</pre>
+                                    </div>
+                                    <div v-if="activeInspectorTurn.reply" class="usage-inspector-seg">
+                                        <div class="usage-inspector-seg__head">
+                                            <span class="usage-acp-pill is-reused">回复正文</span>
+                                            <span class="font-mono text-xs">~{{ formatCount(activeInspectorTurn.reply.tokens) }} tok</span>
+                                            <button type="button" class="usage-range-button ml-auto" @click="copyPlainText(activeInspectorTurn.reply.content)">复制</button>
+                                        </div>
+                                        <pre class="usage-inspector-seg__body">{{ activeInspectorTurn.reply.content }}</pre>
+                                    </div>
+                                </template>
+                            </template>
+                            <div v-else class="usage-control-desc">未找到该会话的提示词追踪记录（检视器仅在进程内存中保留最近 20 轮，重启后仅可回溯磁盘存在的 transcript）。</div>
+                        </div>
+                    </div>
+                </div>
             </div>`
     };
 

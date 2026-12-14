@@ -276,6 +276,120 @@ export const createAcpHttpHandler = ({
             }
         }
 
+        if (req.method === 'GET' && subPath === '/sessions') {
+            try {
+                const sessions = typeof acpBridge.listSessions === 'function' ? acpBridge.listSessions() : [];
+                return respondJson(req, res, 200, {
+                    ok: true,
+                    connectionEpoch: Number(acpBridge.connectionEpoch) || 0,
+                    sessions
+                });
+            } catch (error) {
+                return respondJson(req, res, error?.statusCode || 502, {
+                    ok: false,
+                    error: sanitizeLogText(error?.message || '获取 ACP 会话列表失败')
+                });
+            }
+        }
+
+        if (req.method === 'GET' && subPath === '/prompts') {
+            try {
+                const sessionId = url.searchParams.get('sessionId') || '';
+                const conversationKey = url.searchParams.get('conversationKey') || '';
+                const turnId = url.searchParams.get('turnId') || '';
+                const data = typeof acpBridge.getPromptInspect === 'function'
+                    ? acpBridge.getPromptInspect({ sessionId, conversationKey, turnId })
+                    : { ok: true, sessionId: null, turns: [], source: 'empty', totalSavedTokens: 0 };
+                return respondJson(req, res, 200, data);
+            } catch (error) {
+                return respondJson(req, res, error?.statusCode || 502, {
+                    ok: false,
+                    error: sanitizeLogText(error?.message || '读取 ACP 提示词检视数据失败')
+                });
+            }
+        }
+
+        if (req.method === 'GET' && subPath === '/prompt-layers') {
+            try {
+                const data = typeof acpBridge.getPromptLayers === 'function'
+                    ? acpBridge.getPromptLayers()
+                    : { ok: true, config: null };
+                return respondJson(req, res, 200, data);
+            } catch (error) {
+                return respondJson(req, res, error?.statusCode || 502, {
+                    ok: false,
+                    error: sanitizeLogText(error?.message || '读取三层提示词编排失败')
+                });
+            }
+        }
+
+        if (req.method === 'POST' && subPath === '/prompt-layers') {
+            let body = {};
+            try {
+                body = await readJsonBody(req, 512 * 1024);
+            } catch (error) {
+                return respondJson(req, res, error.statusCode || 400, { ok: false, error: error.message });
+            }
+            try {
+                const data = acpBridge.savePromptLayers(body?.config || body);
+                return respondJson(req, res, 200, data);
+            } catch (error) {
+                return respondJson(req, res, error?.statusCode || 400, {
+                    ok: false,
+                    code: error?.code || '',
+                    error: sanitizeLogText(error?.message || '保存三层提示词编排失败')
+                });
+            }
+        }
+
+        if (req.method === 'POST' && subPath === '/prompt-layers/trigger') {
+            let body = {};
+            try {
+                body = await readJsonBody(req, ACP_CONTROL_BODY_LIMIT);
+            } catch (error) {
+                return respondJson(req, res, error.statusCode || 400, { ok: false, error: error.message });
+            }
+            try {
+                const data = acpBridge.triggerPromptLayerTail(body?.enabled !== false);
+                return respondJson(req, res, 200, data);
+            } catch (error) {
+                return respondJson(req, res, error?.statusCode || 400, {
+                    ok: false,
+                    error: sanitizeLogText(error?.message || '预约下轮尾部提醒失败')
+                });
+            }
+        }
+
+        if (req.method === 'POST' && subPath === '/keepalive-now') {
+            let body = {};
+            try {
+                body = await readJsonBody(req, ACP_CONTROL_BODY_LIMIT);
+            } catch (error) {
+                return respondJson(req, res, error.statusCode || 400, { ok: false, error: error.message });
+            }
+            try {
+                const data = acpBridge.setKeepAliveNow(body?.enabled !== false);
+                return respondJson(req, res, 200, data);
+            } catch (error) {
+                return respondJson(req, res, error?.statusCode || 400, {
+                    ok: false,
+                    error: sanitizeLogText(error?.message || '预约下轮立刻保活失败')
+                });
+            }
+        }
+
+        if (req.method === 'POST' && subPath === '/reconnect') {
+            try {
+                const result = await acpBridge.reconnect();
+                return respondJson(req, res, 200, result);
+            } catch (error) {
+                return respondJson(req, res, error?.statusCode || 502, {
+                    ok: false,
+                    error: sanitizeLogText(error?.message || '重连 ACP 子进程失败')
+                });
+            }
+        }
+
         if (req.method === 'POST' && subPath === '/sessions/reset') {
             let body = {};
             try {
@@ -345,9 +459,11 @@ export const createAcpHttpHandler = ({
                         assistantName: body.assistantName,
                         chatLabel: body.chatLabel,
                         resetSession: Boolean(body.resetSession),
+                        sessionPolicy: String(body.sessionPolicy || ''),
                         deduplicateTrailingNotes: Boolean(body.deduplicateTrailingNotes),
                         trailingDedupMode: String(body.trailingDedupMode || ''),
                         trailingRefreshInterval: Number(body.trailingRefreshInterval) || 0,
+                        compatAssistantPrefill: Boolean(body.compatAssistantPrefill),
                         timeoutMs: body.timeoutMs,
                         signal: controller.signal,
                         onEvent: (event) => {
@@ -365,6 +481,7 @@ export const createAcpHttpHandler = ({
                         sessionId: result.sessionId,
                         shortSessionId: result.shortSessionId,
                         sessionReused: result.sessionReused,
+                        sessionResumed: Boolean(result.sessionResumed),
                         modelId: result.modelId,
                         stopReason: result.stopReason,
                         usage: result.usage,
@@ -373,6 +490,7 @@ export const createAcpHttpHandler = ({
                         elapsedMs: result.elapsedMs,
                         tokensPerSec: result.tokensPerSec,
                         contextUsage: result.contextUsage,
+                        freshnessHint: result.freshnessHint || null,
                         turnMode: result.turnMode,
                         sessionRecreated: result.sessionRecreated,
                         recreateReason: result.recreateReason,
@@ -413,9 +531,11 @@ export const createAcpHttpHandler = ({
                     assistantName: body.assistantName,
                     chatLabel: body.chatLabel,
                     resetSession: Boolean(body.resetSession),
+                    sessionPolicy: String(body.sessionPolicy || ''),
                     deduplicateTrailingNotes: Boolean(body.deduplicateTrailingNotes),
                     trailingDedupMode: String(body.trailingDedupMode || ''),
                     trailingRefreshInterval: Number(body.trailingRefreshInterval) || 0,
+                    compatAssistantPrefill: Boolean(body.compatAssistantPrefill),
                     timeoutMs: body.timeoutMs,
                     signal: controller.signal
                 });

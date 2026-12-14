@@ -28,7 +28,23 @@ import {
     resolveAcpModelAndThought,
     splitRphubMessages
 } from '../sync-server/acp-message-adapter.js';
-import { AcpRuntimeBridge, detectAcpLogAbortSignal, sanitizeLogText } from '../sync-server/acp-runtime.js';
+import {
+    AcpRuntimeBridge,
+    detectAcpLogAbortSignal,
+    evaluateSessionFreshness,
+    extractSanitizedUpstreamCode,
+    sanitizeLogText
+} from '../sync-server/acp-runtime.js';
+import {
+    AcpPromptTraceStore,
+    isValidAcpSessionId,
+    resolveAcpTranscriptFullPath
+} from '../sync-server/acp-prompt-inspector.js';
+import {
+    AGENTS_MD_MAX_BYTES,
+    AcpPromptLayersStore,
+    compilePromptLayers
+} from '../sync-server/acp-prompt-layers.js';
 import {
     ACP_PROMPT_TOO_LARGE_ERROR_CODE,
     planAcpPromptChunks,
@@ -1768,6 +1784,332 @@ await checkAsync('AcpRuntimeBridge + HTTP + acp-provider.js 端到端分片、�
         server.close();
         await bridge.dispose();
         await fs.rm(chunkTmp, { recursive: true, force: true }).catch(() => {});
+    }
+});
+
+// =========================================================================
+// 8. 参照 antigravity-tavern-plugin 全面增强测试（尾注语义去重、预填兼容、三层编排、检视器、跨重启恢复、长会话水位与撤销）
+// =========================================================================
+console.log('\n[8] ACP 全面增强：语义尾注去重、三层提示词编排、检视器、跨重启 session/resume 与长会话总结');
+
+check('extractSanitizedUpstreamCode 与 evaluateSessionFreshness 准确识别上游码与高水位提醒', () => {
+    assert.equal(extractSanitizedUpstreamCode({ code: -32000, message: 'not logged in' }), '-32000 UNAUTHENTICATED');
+    assert.equal(extractSanitizedUpstreamCode({ message: 'HTTP 429 RESOURCE_EXHAUSTED: secret prompt' }), '429 RESOURCE_EXHAUSTED');
+    assert.equal(extractSanitizedUpstreamCode({ data: { reason: 'Account suspended', status: 403 } }), '403 ACCOUNT_SUSPENDED');
+    assert.equal(extractSanitizedUpstreamCode({ message: 'random user text without code' }), '');
+
+    const highHint = evaluateSessionFreshness({
+        policy: 'sticky',
+        contextUsage: { used: 860_000, size: 1_000_000 }
+    });
+    assert.ok(highHint && highHint.reason === 'context_high');
+    assert.equal(evaluateSessionFreshness({ policy: 'sticky', contextUsage: { used: 100_000, size: 1_000_000 } }), null);
+});
+
+check('planAcpTurn 段落级语义尾注去重、compatAssistantPrefill 剥离与 forceKeepAlive 立刻保活', () => {
+    const longStatic = '静态规则段落A：'.repeat(80);
+    const dynamicPart1 = '动态世界书条目1：今天下雨了。';
+    const dynamicPart2 = '动态世界书条目2：主角拿到钥匙。';
+    const turn1Messages = [
+        { role: 'system', content: '基础人设' },
+        { role: 'user', content: '第一句' },
+        { role: 'system', content: `${longStatic}\n\n${dynamicPart1}` }
+    ];
+    const p1 = planAcpTurn({ messages: turn1Messages, trailingDedupMode: 'full' });
+    const nextPrefix = computeNextConfirmedPrefix({
+        dialogueEntries: p1.dialogueEntries,
+        assistantText: '助手第一句回复'
+    });
+    const prevSession = {
+        sessionId: 'sess-semantic-01',
+        systemHash: p1.systemHash,
+        confirmedPrefixCount: nextPrefix.confirmedPrefixCount,
+        confirmedPrefixHash: nextPrefix.confirmedPrefixHash,
+        sentSystemNoteHashes: p1.sentSystemNoteHashes,
+        reuseTurnsSinceTrailingRefresh: 0
+    };
+
+    // 第 2 轮：长静态段完全不变，只新增 dynamicPart2；且附带末尾 assistant 预填
+    const turn2Messages = [
+        { role: 'system', content: '基础人设' },
+        { role: 'user', content: '第一句' },
+        { role: 'assistant', content: '助手第一句回复' },
+        { role: 'user', content: '第二句' },
+        { role: 'assistant', content: '<story>她轻声说道：' },
+        { role: 'system', content: `${longStatic}\n\n${dynamicPart1}\n\n${dynamicPart2}` }
+    ];
+    const p2 = planAcpTurn({
+        messages: turn2Messages,
+        previousSession: prevSession,
+        trailingDedupMode: 'full',
+        compatAssistantPrefill: true
+    });
+    assert.equal(p2.mode, 'reuse', '开启 compatAssistantPrefill 后末尾预填不得破坏增量复用');
+    assert.equal(p2.prefillStripped, true);
+    const p2Text = p2.promptBlocks[0].text;
+    assert.ok(!p2Text.includes('静态规则段落A'), '已发送过的静态段落应被段落级去重剔除');
+    assert.ok(!p2Text.includes(dynamicPart1), '已发送过的旧动态段落应被剔除');
+    assert.ok(p2Text.includes(dynamicPart2), '本轮新增的动态段落必须保留');
+    assert.ok(p2Text.includes('[Prefill Hint]') && p2Text.includes('她轻声说道：'), '预填内容应以 Prefill Hint 追加');
+
+    // forceKeepAlive 立刻保活：不破会话复用，强制重发完整尾注
+    const p3 = planAcpTurn({
+        messages: turn2Messages,
+        previousSession: prevSession,
+        trailingDedupMode: 'full',
+        compatAssistantPrefill: true,
+        forceKeepAlive: true
+    });
+    assert.equal(p3.mode, 'reuse');
+    assert.equal(p3.trailingRefreshed, true);
+    assert.ok(p3.promptBlocks[0].text.includes('静态规则段落A'), '立刻保活应强制刷新完整尾注');
+});
+
+await checkAsync('AcpPromptLayersStore 三层编排、AGENTS.md 同步与 24KB 硬上限拦截', async () => {
+    const plTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'rphub-prompt-layers-'));
+    try {
+        const ws = path.join(plTmp, 'ws');
+        const store = new AcpPromptLayersStore({ dataDir: plTmp, workspaceDir: ws });
+        const saved = store.updateConfig({
+            agents: [{ id: 'a1', name: '核心铁律', content: '禁止 OOC', enabled: true }],
+            systemPrompt: [{ id: 's1', name: '文风总纲', content: '保持电影感描写', enabled: true }],
+            tail: {
+                mode: 'manual',
+                intervalTurns: 5,
+                refs: [
+                    { source: 'agents', itemId: 'a1', style: 'anchor' },
+                    { source: 'systemPrompt', itemId: 's1', style: 'full' }
+                ],
+                ownItems: [{ id: 't1', name: '结尾提醒', content: '保持节奏紧凑', enabled: true }]
+            }
+        });
+        assert.ok(saved.compiled.agentsBytes > 0);
+        const agentsContent = await fs.readFile(path.join(ws, 'AGENTS.md'), 'utf8');
+        assert.ok(agentsContent.includes('核心铁律') && agentsContent.includes('禁止 OOC'));
+
+        const compiled = compilePromptLayers(saved.config);
+        assert.ok(compiled.tail.includes('严格执行上方 AGENTS.md 中的「核心铁律」'));
+        assert.ok(compiled.tail.includes('保持电影感描写'));
+        assert.ok(compiled.tail.includes('保持节奏紧凑'));
+
+        // 未预约时不注入
+        assert.equal(store.resolveTurnInjection('c1').tailText, '');
+        store.setPendingManualTrigger(true);
+        const inj = store.resolveTurnInjection('c1');
+        assert.ok(inj.tailText.includes('核心铁律'));
+        store.commitTurn('c1', { injectedTail: true });
+        assert.equal(store.pendingManualTrigger, false, '消费后自动复位');
+
+        // 超出 24KB 必须拦阻
+        assert.throws(() => store.updateConfig({
+            agents: [{ id: 'big', name: '超大规则', content: '测'.repeat(AGENTS_MD_MAX_BYTES), enabled: true }],
+            systemPrompt: [],
+            tail: { mode: 'off', intervalTurns: 5, refs: [], ownItems: [] }
+        }), /24,000 B/);
+    } finally {
+        await fs.rm(plTmp, { recursive: true, force: true }).catch(() => {});
+    }
+});
+
+check('AcpPromptTraceStore 纯内存环形追踪与 sessionId 路径穿越防护', () => {
+    assert.equal(isValidAcpSessionId('sess_abc-123456'), true);
+    assert.equal(isValidAcpSessionId('../etc/passwd'), false);
+    assert.equal(isValidAcpSessionId('short'), false);
+    assert.equal(resolveAcpTranscriptFullPath('/tmp/brain', '../escape'), null);
+
+    const store = new AcpPromptTraceStore({ maxSessions: 2, maxTurnsPerSession: 2 });
+    store.record({
+        sessionId: 'sess-trace-1111',
+        conversationKey: 'conv-1',
+        turnId: 't-1',
+        mode: 'incremental',
+        model: 'gemini-4-neon-high',
+        rawTokens: 5000,
+        promptBlocks: [{ type: 'text', text: '本轮增量用户台词' }],
+        thought: '思考内容',
+        reply: '回复正文'
+    });
+    const hit = store.findBySessionOrPrefix('sess-trace');
+    assert.ok(hit && hit.turns.length === 1);
+    assert.ok(hit.turns[0].savedTokens > 0);
+    assert.equal(hit.turns[0].reply.content, '回复正文');
+});
+
+await checkAsync('长会话总结（data-services.js）：上下文水位双触发、超长预算截断与撤销快照', async () => {
+    const dataServicesSrc = await fs.readFile(path.join(ROOT, 'assets/js/data-services.js'), 'utf8');
+    const dsSandbox = {
+        window: {},
+        console,
+        RPHubBuiltinContent: { prompts: [], regexScripts: [], worldInfo: [], uiTemplates: [] },
+        RPHubUtils: { generateUUID: () => 'uuid-test', parseCot: (t) => ({ main: t, cot: '' }) },
+        RPHubConfig: {},
+        RPHubStorage: {}
+    };
+    dsSandbox.window = dsSandbox;
+    vm.runInNewContext(dataServicesSrc, dsSandbox);
+    const {
+        collectRpHubRolloverPlan,
+        buildRpHubRolloverSummaryMessages,
+        normalizeAcpRolloverState
+    } = dsSandbox.window.RPHubStoryBranches;
+
+    const history = [];
+    for (let i = 0; i < 10; i += 1) {
+        history.push({ id: `u-${i}`, role: 'user', content: `玩家第 ${i} 轮行动` });
+        history.push({ id: `a-${i}`, role: 'assistant', content: `角色第 ${i} 轮回应` });
+    }
+    // 未达 30 楼阈值，但上下文水位达 80% → 触发 context_watermark
+    const planWatermark = collectRpHubRolloverPlan(history, {
+        keepFloors: 4,
+        triggerInterval: 30,
+        contextUsage: { used: 800_000, size: 1_000_000 }
+    });
+    assert.equal(planWatermark.shouldRollover, true);
+    assert.equal(planWatermark.triggeredBy, 'context_watermark');
+
+    // 超长正文预算保护
+    const hugeMsgs = [{ role: 'user', content: '很长的剧情描写。'.repeat(12000) }];
+    const built = buildRpHubRolloverSummaryMessages({ messagesToSummarize: hugeMsgs, maxTranscriptChars: 10000 });
+    assert.ok(built[1].content.includes('中间部分较长已省略'));
+
+    // previousSnapshot 归一化
+    const norm = normalizeAcpRolloverState({
+        summary: '新摘要',
+        archivedUntilMessageId: 'a-5',
+        archivedFloors: 12,
+        previousSnapshot: { summary: '旧摘要', archivedUntilMessageId: 'a-2', archivedFloors: 6, updatedAt: 1000 }
+    });
+    assert.equal(norm.previousSnapshot?.summary, '旧摘要');
+    assert.equal(norm.previousSnapshot?.archivedFloors, 6);
+});
+
+await checkAsync('端到端：跨重启 session/resume + set_model 还原、reconnect、sessions、prompts、prompt-layers 与 keepalive-now', async () => {
+    const e2eTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'rphub-acp-e2e-'));
+    const mockScript = path.join(e2eTmp, 'mock-acp-resume.mjs');
+    await fs.writeFile(mockScript, [
+        'import readline from "node:readline";',
+        'const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });',
+        'const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");',
+        'let seq = 0;',
+        'let lastResumedModelReset = "";',
+        'const models = [{ modelId: "gemini-4-neon-high", name: "Gemini 4 Neon" }, { modelId: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" }];',
+        'rl.on("line", (line) => {',
+        '  if (!line.trim()) return;',
+        '  const msg = JSON.parse(line);',
+        '  if (msg.method === "initialize") {',
+        '    return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "MockResumeACP", version: "2.1" }, authMethods: [{ id: "oauth-personal", name: "OAuth" }] } });',
+        '  }',
+        '  if (msg.method === "session/new") {',
+        '    seq += 1;',
+        '    return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-resume-000" + seq, models: { currentModelId: "gemini-4-neon-high", availableModels: models } } });',
+        '  }',
+        '  if (msg.method === "session/resume") {',
+        '    // 模拟官方坑 1：resume 后服务端把活跃模型回退到默认模型',
+        '    lastResumedModelReset = "gemini-4-neon-high";',
+        '    return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params.sessionId, models: { currentModelId: lastResumedModelReset, availableModels: models } } });',
+        '  }',
+        '  if (msg.method === "session/set_model") {',
+        '    lastResumedModelReset = msg.params.modelId;',
+        '    return send({ jsonrpc: "2.0", id: msg.id, result: {} });',
+        '  }',
+        '  if (msg.method === "session/close") return send({ jsonrpc: "2.0", id: msg.id, result: {} });',
+        '  if (msg.method === "session/prompt") {',
+        '    const sid = msg.params.sessionId;',
+        '    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "模型=" + lastResumedModelReset } } } });',
+        '    return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 100, cachedReadTokens: 900, outputTokens: 20, totalTokens: 1020 } } });',
+        '  }',
+        '});'
+    ].join('\n'), 'utf8');
+
+    const bridge = new AcpRuntimeBridge({
+        binary: process.execPath,
+        args: [mockScript],
+        dataDir: e2eTmp,
+        workspaceDir: path.join(e2eTmp, 'ws'),
+        enableUsageCli: false,
+        log: () => {}
+    });
+    const handler = createAcpHttpHandler({ acpBridge: bridge, log: () => {}, mode: 'local' });
+    const server = http.createServer((req, res) => {
+        const url = new URL(req.url || '/', 'http://127.0.0.1');
+        Promise.resolve(handler(req, res, url));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const endpoint = `http://127.0.0.1:${server.address().port}/v1/acp`;
+
+    try {
+        const acpProviderSrc = await fs.readFile(path.join(ROOT, 'assets/js/acp-provider.js'), 'utf8');
+        const pSandbox = { window: {}, fetch, AbortController, TextDecoder, URL, URLSearchParams, console, setTimeout, clearTimeout, setInterval, clearInterval, DOMException };
+        pSandbox.window = pSandbox;
+        vm.runInNewContext(acpProviderSrc, pSandbox);
+        const client = pSandbox.window.RPHubAcpProvider;
+
+        // 第 1 轮使用 claude-sonnet-4-6
+        const r1 = await client.requestChatCompletion({
+            endpoint,
+            model: 'claude-sonnet-4-6',
+            conversationKey: 'char1::main',
+            chatLabel: '测试角色',
+            messages: [
+                { role: 'system', content: '你是测试角色' },
+                { role: 'user', content: '你好' }
+            ],
+            stream: false
+        });
+        assert.equal(r1.content, '模型=claude-sonnet-4-6');
+        const origSid = r1.acpSessionId;
+
+        // 主动重连子进程（模拟进程重启），会话持久化元信息应保留
+        const recon = await client.reconnect({ endpoint });
+        assert.equal(recon.ok, true);
+        assert.equal(recon.connectionEpoch, 2);
+
+        const sessList = await client.fetchSessions({ endpoint });
+        assert.equal(sessList.sessions.length, 1);
+        assert.equal(sessList.sessions[0].loaded, false);
+
+        // 第 2 轮正常续聊：必须走 session/resume 复用同一个 origSid 并还原 claude-sonnet-4-6
+        const r2 = await client.requestChatCompletion({
+            endpoint,
+            model: 'claude-sonnet-4-6',
+            conversationKey: 'char1::main',
+            chatLabel: '测试角色',
+            messages: [
+                { role: 'system', content: '你是测试角色' },
+                { role: 'user', content: '你好' },
+                { role: 'assistant', content: '模型=claude-sonnet-4-6' },
+                { role: 'user', content: '继续' }
+            ],
+            stream: false
+        });
+        assert.equal(r2.acpSessionId, origSid, '跨重启必须通过 session/resume 复用同一个 sessionId');
+        assert.equal(r2.acpSessionResumed, true);
+        assert.equal(r2.content, '模型=claude-sonnet-4-6', 'session/resume 后必须立即还原 claude-sonnet-4-6');
+
+        // 提示词检视器 HTTP 接口
+        const inspect = await client.fetchPromptInspect({ endpoint, sessionId: origSid });
+        assert.equal(inspect.ok, true);
+        assert.equal(inspect.source, 'memory');
+        assert.equal(inspect.turns.length, 2);
+
+        // 三层提示词编排 & 立刻保活 HTTP 接口
+        const savedLayers = await client.savePromptLayers({
+            endpoint,
+            config: {
+                agents: [{ id: 'a1', name: '铁律', content: '忠实角色', enabled: true }],
+                systemPrompt: [],
+                tail: { mode: 'manual', intervalTurns: 5, refs: [], ownItems: [{ id: 't1', name: '尾注', content: '保持第一人称', enabled: true }] }
+            }
+        });
+        assert.equal(savedLayers.ok, true);
+        const trig = await client.triggerPromptLayerTail({ endpoint, enabled: true });
+        assert.equal(trig.pendingManualTrigger, true);
+        const ka = await client.setKeepAliveNow({ endpoint, enabled: true });
+        assert.equal(ka.pendingKeepAliveNow, true);
+    } finally {
+        server.close();
+        await bridge.dispose();
+        await fs.rm(e2eTmp, { recursive: true, force: true }).catch(() => {});
     }
 });
 

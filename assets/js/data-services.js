@@ -908,11 +908,12 @@
     const ACP_ROLLOVER_SUMMARY_MARKER = '[RP-Hub 前情提要与已归档剧情摘要]';
 
     const DEFAULT_ACP_ROLLOVER_PROMPT = [
-        '你是一个严谨的剧情档案整理员。请将「已有前情总结」（如有）与「新增对话正文」合并整理为一份高密度、忠于原文的前情摘要，用于无缝开启下一阶段对话。',
+        '你是一个严谨的剧情档案整理员。请将「已有前情总结」（如有）与「新增对话正文」合并整理为一份高密度、忠于原文、防膨胀的前情摘要，用于无缝开启下一阶段对话。',
         '要求：',
         '1. 严格保留已发生的关键事件顺序、人物关系/立场/情绪变化、核心承诺/冲突、关键物品/数值/地点与时间线，以及尚未回收的伏笔。',
-        '2. 不得编造原文未出现的情节，不得输出思考过程（<thinking>/<cot>）或正文续写。',
-        '3. 请直接按以下结构输出简洁清晰的摘要正文：',
+        '2. 将已完结的早期过渡细节合并压缩，避免重复罗列，整份摘要尽量控制在 1500~2500 字以内，保持结构清晰、信息密度高。',
+        '3. 不得编造原文未出现的情节，不得输出思考过程（<thinking>/<cot>）或正文续写。',
+        '4. 请直接按以下结构输出简洁清晰的摘要正文：',
         '【主线进展】',
         '【人物关系与状态】',
         '【关键设定与物品变化】',
@@ -924,8 +925,19 @@
         summary: '',
         archivedUntilMessageId: '',
         archivedFloors: 0,
-        updatedAt: 0
+        updatedAt: 0,
+        previousSnapshot: null
     });
+
+    const normalizeAcpRolloverSnapshot = (raw) => {
+        if (!raw || typeof raw !== 'object') return null;
+        const summary = String(raw.summary || '').trim();
+        const archivedUntilMessageId = String(raw.archivedUntilMessageId || '').trim();
+        const archivedFloors = Math.max(0, Math.floor(Number(raw.archivedFloors) || 0));
+        const updatedAt = Math.max(0, Number(raw.updatedAt) || 0);
+        if (!summary && !archivedUntilMessageId && archivedFloors === 0) return null;
+        return { summary, archivedUntilMessageId, archivedFloors, updatedAt };
+    };
 
     const normalizeAcpRolloverState = (raw) => {
         if (!raw || typeof raw !== 'object') return createEmptyAcpRolloverState();
@@ -933,7 +945,8 @@
             summary: String(raw.summary || '').trim(),
             archivedUntilMessageId: String(raw.archivedUntilMessageId || '').trim(),
             archivedFloors: Math.max(0, Math.floor(Number(raw.archivedFloors) || 0)),
-            updatedAt: Math.max(0, Number(raw.updatedAt) || 0)
+            updatedAt: Math.max(0, Number(raw.updatedAt) || 0),
+            previousSnapshot: normalizeAcpRolloverSnapshot(raw.previousSnapshot)
         };
     };
 
@@ -982,7 +995,10 @@
         keepFloors = 4,
         triggerInterval = 30,
         excludeLastUserMessage = true,
-        includeManual = false
+        includeManual = false,
+        contextUsage = null,
+        contextRatioThreshold = 0.75,
+        contextAbsTokensThreshold = 380000
     } = {}) => {
         const list = Array.isArray(history) ? history : [];
         const { cutoffIndex } = resolveAcpRolloverActiveHistory(list, existingRollover);
@@ -1009,13 +1025,29 @@
         const summarizeIndices = keepCount > 0 ? candidatePool.slice(0, -keepCount) : candidatePool.slice();
         const retainedIndices = keepCount > 0 ? candidatePool.slice(-keepCount) : [];
         const hasUserTurn = summarizeIndices.some(idx => list[idx]?.role === 'user');
-        const shouldRollover = summarizeIndices.length > 0 && (includeManual
-            ? true
-            : (safeTrigger > 0 && priorVisibleCount >= safeTrigger && hasUserTurn));
+
+        const ctxUsed = contextUsage ? Math.max(0, Number(contextUsage.used) || 0) : 0;
+        const ctxSize = contextUsage ? Math.max(0, Number(contextUsage.size) || 0) : 0;
+        const hitContextWatermark = Boolean(
+            ctxSize > 0
+            && hasUserTurn
+            && summarizeIndices.length >= 2
+            && ((ctxUsed / ctxSize >= contextRatioThreshold) || (ctxUsed >= contextAbsTokensThreshold))
+        );
+        const hitFloorInterval = safeTrigger > 0 && priorVisibleCount >= safeTrigger && hasUserTurn;
+
+        let triggeredBy = '';
+        if (summarizeIndices.length > 0) {
+            if (includeManual) triggeredBy = 'manual';
+            else if (hitContextWatermark) triggeredBy = 'context_watermark';
+            else if (hitFloorInterval) triggeredBy = 'floor_interval';
+        }
+        const shouldRollover = Boolean(triggeredBy);
         const lastArchivedIndex = summarizeIndices.length > 0 ? summarizeIndices[summarizeIndices.length - 1] : -1;
 
         return {
-            shouldRollover: Boolean(shouldRollover),
+            shouldRollover,
+            triggeredBy,
             priorVisibleCount,
             visibleCount: visibleIndices.length,
             summarizeIndices,
@@ -1029,7 +1061,8 @@
         messagesToSummarize = [],
         charName = '角色',
         userName = '用户',
-        promptTemplate = ''
+        promptTemplate = '',
+        maxTranscriptChars = 60000
     } = {}) => {
         const cleanExisting = String(existingSummary || '').trim();
         const cleanPrompt = String(promptTemplate || '').trim() || DEFAULT_ACP_ROLLOVER_PROMPT;
@@ -1045,9 +1078,17 @@
             lines.push(`[${speaker}]\n${cleaned}`);
         }
 
+        let transcript = lines.join('\n\n') || '（无正文）';
+        const budget = Math.max(8000, Math.floor(Number(maxTranscriptChars) || 60000));
+        if (transcript.length > budget) {
+            const headLen = Math.floor(budget * 0.4);
+            const tailLen = budget - headLen;
+            transcript = `${transcript.slice(0, headLen)}\n\n[... 中间部分较长已省略 ${transcript.length - budget} 字符，请结合上下文保持连贯 ...]\n\n${transcript.slice(-tailLen)}`;
+        }
+
         const sections = [];
         if (cleanExisting) sections.push(`[已有前情总结]\n${cleanExisting}`);
-        sections.push(`[新增待归档对话正文]\n${lines.join('\n\n') || '（无正文）'}`);
+        sections.push(`[新增待归档对话正文]\n${transcript}`);
 
         return [
             { role: 'system', content: cleanPrompt },

@@ -33,8 +33,143 @@ import {
     AcpUsageLedger,
     computeCacheHitRate,
     computeTokensPerSec,
+    sanitizeChatLabel,
     sanitizeShortSessionId
 } from './acp-usage-ledger.js';
+import {
+    AcpPromptTraceStore,
+    buildPromptInspectResponse,
+    estimateRawMessagesTokens
+} from './acp-prompt-inspector.js';
+import {
+    AcpPromptLayersStore
+} from './acp-prompt-layers.js';
+
+const ACP_SESSIONS_FILE_NAME = 'acp-sessions.json';
+const ACP_SESSIONS_STORE_VERSION = 1;
+const ACP_FRESHNESS_CONTEXT_RATIO = 0.85;
+const ACP_FRESHNESS_CONTEXT_ABS_TOKENS = 450_000;
+
+export const normalizeAcpSessionPolicy = (raw) => {
+    const val = String(raw || '').trim().toLowerCase();
+    if (val === 'auto_clean' || val === 'stateless') return val;
+    return 'sticky';
+};
+
+export const evaluateSessionFreshness = ({
+    policy = 'sticky',
+    contextUsage = null,
+    recreateReason = '',
+    now = Date.now()
+} = {}) => {
+    const normalizedPolicy = normalizeAcpSessionPolicy(policy);
+    const used = contextUsage ? Math.max(0, Math.trunc(Number(contextUsage.used) || 0)) : 0;
+    const size = contextUsage ? Math.max(0, Math.trunc(Number(contextUsage.size) || 0)) : 0;
+    const contextHigh = size > 0 && (used / size >= ACP_FRESHNESS_CONTEXT_RATIO || used >= ACP_FRESHNESS_CONTEXT_ABS_TOKENS);
+
+    if (contextHigh) {
+        return {
+            reason: 'context_high',
+            message: `上下文占用已达 ${Math.round((used / size) * 100)}%（${used.toLocaleString('en-US')} tokens），建议先整理上下文或开启长会话归档后再换新会话`,
+            metric: used,
+            triggeredAt: now,
+            policy: normalizedPolicy
+        };
+    }
+    if (recreateReason === 'system_changed' && normalizedPolicy === 'sticky') {
+        return {
+            reason: 'system_changed',
+            message: '检测到系统设定或角色预设变更，已自动新建干净会话',
+            triggeredAt: now,
+            policy: normalizedPolicy
+        };
+    }
+    return null;
+};
+
+const UPSTREAM_HTTP_STATUS_RE = /\b(400|401|403|404|408|429|500|502|503|504)\b/;
+const UPSTREAM_REASON_RE = new RegExp(
+    '\\b(' + [
+        'RESOURCE_EXHAUSTED',
+        'QUOTA_EXHAUSTED',
+        'RATE_LIMIT_EXCEEDED',
+        'MODEL_CAPACITY_EXHAUSTED',
+        'UNAUTHENTICATED',
+        'AUTHENTICATION[\\s_-]*REQUIRED',
+        'AUTH[\\s_-]*REQUIRED',
+        'LOGIN[\\s_-]*REQUIRED',
+        'TOKEN[\\s_-]*EXPIRED',
+        'INVALID[\\s_-]*GRANT',
+        'FORBIDDEN',
+        'ACCOUNT[\\s_-]*SUSPENDED',
+        'ACCOUNT[\\s_-]*DISABLED',
+        'ACCOUNT[\\s_-]*RESTRICTED',
+        'PERMISSION[\\s_-]*DENIED',
+        'INVALID[\\s_-]*ARGUMENT',
+        'DEADLINE[\\s_-]*EXCEEDED',
+        'UNAVAILABLE',
+        'INTERNAL',
+        'OVERLOADED',
+        'CONTEXT[\\s_-]*LENGTH[\\s_-]*EXCEEDED',
+        'SESSION[\\s_-]*NOT[\\s_-]*FOUND',
+        'SAFETY',
+        'RECITATION',
+        'ABORTED',
+        'CANCELLED'
+    ].join('|') + ')\\b',
+    'i'
+);
+
+const isUnauthenticatedRpcCode = (errorObj) => {
+    if (!errorObj || typeof errorObj !== 'object') return false;
+    if (Number(errorObj.code) === -32000) return true;
+    for (const key of ['data', 'error', 'details']) {
+        const nested = errorObj[key];
+        if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+            if (Number(nested.code) === -32000) return true;
+        }
+    }
+    return false;
+};
+
+/**
+ * 从 JSON-RPC error 对象按白名单提取脱敏上游错误码（绝不透传对话正文或凭据）。
+ */
+export const extractSanitizedUpstreamCode = (errorObj) => {
+    if (!errorObj || typeof errorObj !== 'object') return '';
+    const pieces = [];
+    const collect = (value, depth) => {
+        if (depth > 3 || value === null || value === undefined) return;
+        if (typeof value === 'string') {
+            pieces.push(value.slice(0, 400));
+            return;
+        }
+        if (typeof value === 'number' && Number.isFinite(value)) {
+            pieces.push(String(Math.trunc(value)));
+            return;
+        }
+        if (Array.isArray(value)) {
+            for (let i = 0; i < Math.min(value.length, 6); i += 1) collect(value[i], depth + 1);
+            return;
+        }
+        if (typeof value === 'object') {
+            for (const key of ['httpStatus', 'statusCode', 'status', 'reason', 'code', 'error', 'details', 'data', 'message']) {
+                if (Object.prototype.hasOwnProperty.call(value, key)) collect(value[key], depth + 1);
+            }
+        }
+    };
+    collect(errorObj, 0);
+    const haystack = pieces.join(' ');
+    const httpMatch = UPSTREAM_HTTP_STATUS_RE.exec(haystack);
+    const reasonMatch = UPSTREAM_REASON_RE.exec(haystack);
+    const httpCode = httpMatch ? httpMatch[1] : '';
+    const reasonCode = reasonMatch ? reasonMatch[1].toUpperCase().replace(/[\s-]+/g, '_') : '';
+    if (reasonCode) return httpCode ? `${httpCode} ${reasonCode}` : reasonCode;
+    if (isUnauthenticatedRpcCode(errorObj) || /-32000\b/.test(haystack)) {
+        return httpCode ? `${httpCode} UNAUTHENTICATED` : '-32000 UNAUTHENTICATED';
+    }
+    return httpCode;
+};
 
 const PROTOCOL_VERSION = 1;
 const CLIENT_INFO = { name: 'acp-client', version: '1.0.0' };
@@ -248,6 +383,12 @@ export class AcpRuntimeBridge {
         this.enableUsageCli = options.enableUsageCli ?? !process.env.ACP_ARGS_JSON;
 
         this.child = null;
+        this._spawnedChildren = new WeakSet();
+        this._killProcessTree = typeof options.killProcessTree === 'function' ? options.killProcessTree : null;
+        this.connectionEpoch = 0;
+        this.loadedEpoch = new Map();
+        this.persistSessions = options.persistSessions !== false;
+        this.sessionsFilePath = path.join(this.dataDir, ACP_SESSIONS_FILE_NAME);
         this.pendingLogin = null; // { id, child, authUrl, timer, exitPromise }
         this.stdoutBuffer = '';
         this.nextRpcId = 1;
@@ -268,6 +409,7 @@ export class AcpRuntimeBridge {
         this.cachedQuota = null;
         this.lastQuotaAt = 0;
         this.lastActivityAt = Date.now();
+        this.lastFreshnessHint = null;
 
         // 对话会话缓存：conversationKey -> { sessionId, systemHash, modelId, thoughtLevel, confirmedPrefixCount, confirmedPrefixHash, updatedAt, busy }
         this.sessions = new Map();
@@ -290,7 +432,16 @@ export class AcpRuntimeBridge {
             persist: options.persistUsageLedger !== false,
             logger: (...args) => this.log(...args)
         });
+        this.promptTraceStore = new AcpPromptTraceStore();
+        this.promptLayersStore = new AcpPromptLayersStore({
+            dataDir: this.dataDir,
+            workspaceDir: this.workspaceDir,
+            persist: options.persistPromptLayers !== false
+        });
         this.disposed = false;
+        if (this.persistSessions) {
+            this._loadPersistedSessions();
+        }
     }
 
     async ensureWorkspaceDir() {
@@ -313,6 +464,7 @@ export class AcpRuntimeBridge {
         // 清理旧版本遗留的 rphub-image-gen skill 与 rphub-image-spec.json，避免干扰纯文本会话
         await fs.rm(path.join(pluginDir, 'skills', 'rphub-image-gen'), { recursive: true, force: true }).catch(() => {});
         await fs.rm(path.join(this.workspaceDir, 'rphub-image-spec.json'), { force: true }).catch(() => {});
+        this.promptLayersStore.syncWorkspaceAgentsMd(this.workspaceDir);
         if (this.homeDir) {
             await fs.mkdir(path.join(this.homeDir, '.gemini'), { recursive: true, mode: 0o700 });
             await fs.mkdir(path.join(this.homeDir, '.config'), { recursive: true, mode: 0o700 });
@@ -321,15 +473,112 @@ export class AcpRuntimeBridge {
         return this.workspaceDir;
     }
 
-    _resolveSessionTranscriptPath(sessionId) {
-        const sid = String(sessionId || '').trim();
-        if (!sid || /[\\/]|^\.{1,2}$|\.\./.test(sid)) return '';
+    _resolveBrainDir() {
         const baseHome = this.homeDir || process.env.USERPROFILE || process.env.HOME || os.homedir();
         if (!baseHome) return '';
         const geminiRoot = path.isAbsolute(this.geminiDirName)
             ? this.geminiDirName
             : path.join(baseHome, this.geminiDirName);
-        return path.join(geminiRoot, this.appDataDirName, 'brain', sid, '.system_generated', 'logs', 'transcript.jsonl');
+        return path.join(geminiRoot, this.appDataDirName, 'brain');
+    }
+
+    _resolveSessionTranscriptPath(sessionId) {
+        const sid = String(sessionId || '').trim();
+        if (!sid || /[\\/]|^\.{1,2}$|\.\./.test(sid)) return '';
+        const brainDir = this._resolveBrainDir();
+        if (!brainDir) return '';
+        return path.join(brainDir, sid, '.system_generated', 'logs', 'transcript.jsonl');
+    }
+
+    _loadPersistedSessions() {
+        if (!this.persistSessions || !this.sessionsFilePath) return;
+        let raw;
+        try {
+            raw = fsSync.readFileSync(this.sessionsFilePath, 'utf8');
+        } catch {
+            return;
+        }
+        let parsed;
+        try {
+            parsed = JSON.parse(raw);
+        } catch {
+            return;
+        }
+        const entries = parsed?.sessions;
+        if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return;
+        const now = Date.now();
+        for (const [key, item] of Object.entries(entries)) {
+            const cleanKey = String(key || '').trim().slice(0, 160);
+            const sessionId = String(item?.sessionId || '').trim();
+            if (!cleanKey || !sessionId || cleanKey.startsWith('aux::')) continue;
+            const updatedAt = Number(item?.updatedAt) || now;
+            if (now - updatedAt > 24 * 60 * 60 * 1000) continue;
+            this.sessions.set(cleanKey, {
+                sessionId,
+                systemHash: String(item.systemHash || ''),
+                modelId: String(item.modelId || ''),
+                thoughtLevel: String(item.thoughtLevel || ''),
+                chatLabel: sanitizeChatLabel(item.chatLabel || ''),
+                confirmedPrefixCount: Math.max(0, Math.trunc(Number(item.confirmedPrefixCount) || 0)),
+                confirmedPrefixHash: String(item.confirmedPrefixHash || ''),
+                sentSystemNoteHashes: new Set(Array.isArray(item.sentSystemNoteHashes) ? item.sentSystemNoteHashes.map(String) : []),
+                reuseTurnsSinceTrailingRefresh: Math.max(0, Math.trunc(Number(item.reuseTurnsSinceTrailingRefresh) || 0)),
+                contextUsage: (item.contextUsage && Number(item.contextUsage.size) > 0)
+                    ? { used: Math.max(0, Math.trunc(Number(item.contextUsage.used) || 0)), size: Math.trunc(Number(item.contextUsage.size)) }
+                    : null,
+                lastTurnAt: Number(item.lastTurnAt) > 0 ? Math.trunc(Number(item.lastTurnAt)) : null,
+                updatedAt,
+                busy: false
+            });
+        }
+    }
+
+    _persistSessions() {
+        if (!this.persistSessions || !this.sessionsFilePath) return;
+        const payload = {
+            version: ACP_SESSIONS_STORE_VERSION,
+            updatedAt: Date.now(),
+            sessions: {}
+        };
+        for (const [key, entry] of this.sessions.entries()) {
+            if (!key || key.startsWith('aux::') || !entry?.sessionId) continue;
+            payload.sessions[key] = {
+                sessionId: entry.sessionId,
+                systemHash: entry.systemHash || '',
+                modelId: entry.modelId || '',
+                thoughtLevel: entry.thoughtLevel || '',
+                chatLabel: sanitizeChatLabel(entry.chatLabel || ''),
+                confirmedPrefixCount: Number(entry.confirmedPrefixCount) || 0,
+                confirmedPrefixHash: entry.confirmedPrefixHash || '',
+                sentSystemNoteHashes: Array.from(entry.sentSystemNoteHashes || []).slice(-512),
+                reuseTurnsSinceTrailingRefresh: Number(entry.reuseTurnsSinceTrailingRefresh) || 0,
+                contextUsage: entry.contextUsage && Number(entry.contextUsage.size) > 0 ? entry.contextUsage : null,
+                lastTurnAt: entry.lastTurnAt || null,
+                updatedAt: entry.updatedAt || Date.now()
+            };
+        }
+        const tempPath = `${this.sessionsFilePath}.${process.pid}.tmp`;
+        try {
+            fsSync.mkdirSync(path.dirname(this.sessionsFilePath), { recursive: true });
+            fsSync.writeFileSync(tempPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+            fsSync.renameSync(tempPath, this.sessionsFilePath);
+        } catch {
+            try {
+                fsSync.copyFileSync(tempPath, this.sessionsFilePath);
+            } catch {
+                // 持久化失败不阻断主流程
+            }
+        } finally {
+            try { fsSync.rmSync(tempPath, { force: true }); } catch { }
+        }
+    }
+
+    _isSessionLoaded(key) {
+        return this.connectionEpoch > 0 && this.loadedEpoch.get(key) === this.connectionEpoch;
+    }
+
+    _markSessionLoaded(key) {
+        if (this.connectionEpoch > 0) this.loadedEpoch.set(key, this.connectionEpoch);
     }
 
     async _readTranscriptLines(transcriptPath) {
@@ -458,6 +707,7 @@ export class AcpRuntimeBridge {
                 throw err;
             }
 
+            this._spawnedChildren.add(child);
             this.child = child;
             this.stdoutBuffer = '';
 
@@ -470,6 +720,17 @@ export class AcpRuntimeBridge {
                         : Object.assign(new Error(`Antigravity ACP Runtime 启动失败：${sanitizeLogText(error.message)}`), { code: error.code || 'ACP_SPAWN_FAILED' });
                     reject(err);
                 });
+            });
+
+            // P0-5：全部管道流挂上 error 监听，防止上游崩溃瞬间的异步 EPIPE 打崩宿主进程。
+            child.stdin.on('error', (error) => {
+                this.log('[ACP stdin error]', sanitizeLogText(error?.code || error?.message || 'EPIPE', 80));
+            });
+            child.stdout.on('error', (error) => {
+                this.log('[ACP stdout error]', sanitizeLogText(error?.code || error?.message || 'ERR', 80));
+            });
+            child.stderr.on('error', (error) => {
+                this.log('[ACP stderr error]', sanitizeLogText(error?.code || error?.message || 'ERR', 80));
             });
 
             child.stdout.on('data', (chunk) => this._handleStdoutChunk(chunk));
@@ -486,14 +747,20 @@ export class AcpRuntimeBridge {
                 reason.code = 'ACP_PROCESS_EXITED';
                 this.child = null;
                 this.initialized = false;
+                this.loadedEpoch.clear();
                 this._rejectAllPending(reason);
-                this.sessions.clear();
+                for (const entry of this.sessions.values()) {
+                    entry.busy = false;
+                }
             });
 
             const initResult = await Promise.race([
                 this._sendRequest('initialize', {
                     protocolVersion: PROTOCOL_VERSION,
-                    clientCapabilities: {},
+                    clientCapabilities: {
+                        fs: { readTextFile: false, writeTextFile: false },
+                        terminal: false
+                    },
                     clientInfo: CLIENT_INFO
                 }, DEFAULT_INIT_TIMEOUT_MS),
                 spawnErrorPromise
@@ -502,14 +769,16 @@ export class AcpRuntimeBridge {
             if (spawnError) throw spawnError;
 
             this.initialized = true;
+            this.connectionEpoch += 1;
             this.agentInfo = initResult?.agentInfo || { name: 'Antigravity ACP Server', version: '' };
             this.agentCapabilities = initResult?.agentCapabilities || {};
             this.authMethods = Array.isArray(initResult?.authMethods) ? initResult.authMethods : [];
-            this.log(`[ACP] 已连接 ${this.agentInfo.name || 'Antigravity ACP'} ${this.agentInfo.version || ''}`.trim());
+            this.log(`[ACP] 已连接 ${this.agentInfo.name || 'Antigravity ACP'} ${this.agentInfo.version || ''} (epoch=${this.connectionEpoch})`.trim());
             this.diagnosticLog.record({
                 level: 'info',
                 category: 'system',
-                summary: `已连接 ${this.agentInfo.name || 'Antigravity ACP'} ${this.agentInfo.version || ''}`.trim()
+                summary: `已连接 ${this.agentInfo.name || 'Antigravity ACP'} ${this.agentInfo.version || ''}`.trim(),
+                meta: { epoch: this.connectionEpoch }
             });
         })();
 
@@ -523,21 +792,80 @@ export class AcpRuntimeBridge {
         }
     }
 
-    _cleanupProcessState(reason) {
-        if (this.child) {
-            const old = this.child;
-            this.child = null;
-            try { old.kill('SIGTERM'); } catch { }
+    _detachChildListeners(child) {
+        try {
+            child.removeAllListeners();
+            child.stdin?.removeAllListeners();
+            child.stdout?.removeAllListeners();
+            child.stderr?.removeAllListeners();
+            child.stdin?.on('error', () => {});
+            child.stdout?.on('error', () => {});
+            child.stderr?.on('error', () => {});
+            child.stdout?.pause?.();
+            child.stderr?.pause?.();
+        } catch {
+            // ignore
+        }
+    }
+
+    _killChildTree(child) {
+        try {
+            if (!child.killed) child.kill('SIGTERM');
+        } catch {
+            // ignore
+        }
+        const pid = Number(child.pid);
+        if (
+            process.platform === 'win32'
+            && Number.isInteger(pid)
+            && pid > 0
+            && pid !== process.pid
+            && this._spawnedChildren.has(child)
+        ) {
+            try {
+                if (this._killProcessTree) {
+                    this._killProcessTree(pid);
+                } else {
+                    const sysRoot = String(process.env.SystemRoot || '').trim();
+                    const cmd = sysRoot ? path.join(sysRoot, 'System32', 'taskkill.exe') : 'taskkill.exe';
+                    const killer = spawn(cmd, ['/PID', String(pid), '/T', '/F'], {
+                        shell: false,
+                        windowsHide: true,
+                        stdio: 'ignore'
+                    });
+                    killer.on('error', () => {});
+                    killer.unref?.();
+                }
+            } catch {
+                // ignore
+            }
+        } else {
             const forceKillTimer = setTimeout(() => {
-                if (old.exitCode === null && !old.killed) {
-                    try { old.kill('SIGKILL'); } catch { }
+                if (child.exitCode === null && !child.killed) {
+                    try { child.kill('SIGKILL'); } catch { }
                 }
             }, 3000);
             forceKillTimer.unref?.();
         }
+    }
+
+    _cleanupProcessState(reason, { clearSessions = false } = {}) {
+        if (this.child) {
+            const old = this.child;
+            this.child = null;
+            this._detachChildListeners(old);
+            this._killChildTree(old);
+        }
         this.initialized = false;
+        this.loadedEpoch.clear();
         this._rejectAllPending(reason);
-        this.sessions.clear();
+        if (clearSessions) {
+            this.sessions.clear();
+        } else {
+            for (const entry of this.sessions.values()) {
+                entry.busy = false;
+            }
+        }
     }
 
     _rejectAllPending(reason) {
@@ -554,10 +882,15 @@ export class AcpRuntimeBridge {
     }
 
     _writeJsonRpc(payload) {
-        if (!this.isProcessAlive() || !this.child?.stdin?.writable) {
+        const child = this.child;
+        if (!this.isProcessAlive() || !child?.stdin || child.stdin.destroyed || !child.stdin.writable) {
             throw Object.assign(new Error('Antigravity ACP Runtime 未运行'), { code: 'ACP_NOT_RUNNING' });
         }
-        this.child.stdin.write(`${JSON.stringify(payload)}\n`);
+        const frame = `${JSON.stringify(payload)}\n`;
+        child.stdin.write(frame, (error) => {
+            if (!error) return;
+            this.log('[ACP write error]', sanitizeLogText(error?.code || error?.message || 'EPIPE', 80));
+        });
     }
 
     _sendNotification(method, params = {}) {
@@ -615,8 +948,11 @@ export class AcpRuntimeBridge {
             clearTimeout(pending.timer);
             this.pendingRequests.delete(msg.id);
             if (msg.error) {
-                const err = new Error(sanitizeLogText(msg.error.message || 'ACP Runtime 返回错误', 500));
+                const upstreamCode = extractSanitizedUpstreamCode(msg.error);
+                const err = new Error(sanitizeLogText(msg.error.message || (upstreamCode ? `ACP JSON-RPC 错误 (${upstreamCode})` : 'ACP Runtime 返回错误'), 500));
                 err.code = msg.error.code;
+                if (Number.isFinite(Number(msg.error.code))) err.rpcCode = Math.trunc(Number(msg.error.code));
+                if (upstreamCode) err.upstreamCode = upstreamCode;
                 err.data = msg.error.data;
                 pending.reject(err);
             } else {
@@ -884,7 +1220,13 @@ export class AcpRuntimeBridge {
             currentModelId: this.cachedCurrentModelId,
             modelsCount: this.cachedModels.length,
             activeSessions: this.sessions.size,
+            connectionEpoch: this.connectionEpoch,
+            persistedSessions: this.sessions.size,
+            sessions: this.listSessions(),
             contextUsage: this.lastContextUsage,
+            freshnessHint: this.lastFreshnessHint,
+            pendingKeepAliveNow: Boolean(this.promptLayersStore?.pendingKeepAliveNow),
+            pendingTailTrigger: Boolean(this.promptLayersStore?.pendingManualTrigger),
             diagnosticCount: this.diagnosticLog.list({ limit: 1 }).totalAll,
             debugLogging: this.diagnosticLog.isDebugEnabled(),
             quota,
@@ -892,6 +1234,85 @@ export class AcpRuntimeBridge {
             quotaCachedAt: quota ? this.lastQuotaAt : 0,
             error: ''
         };
+    }
+
+    listSessions() {
+        const list = [];
+        for (const [conversationKey, entry] of this.sessions.entries()) {
+            if (!entry?.sessionId) continue;
+            list.push({
+                conversationKey,
+                shortSessionId: sanitizeShortSessionId(entry.sessionId),
+                modelId: entry.modelId || '',
+                thoughtLevel: entry.thoughtLevel || '',
+                chatLabel: entry.chatLabel || '',
+                loaded: this._isSessionLoaded(conversationKey),
+                busy: Boolean(entry.busy),
+                contextUsage: entry.contextUsage || null,
+                lastTurnAt: entry.lastTurnAt || null,
+                updatedAt: entry.updatedAt || 0
+            });
+        }
+        list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        return list;
+    }
+
+    async reconnect() {
+        if (this.disposed) throw new Error('ACP Runtime 已关闭');
+        this._cleanupProcessState(new Error('用户主动重连 ACP Runtime'), { clearSessions: false });
+        this.diagnosticLog.record({
+            level: 'info',
+            category: 'system',
+            summary: '已回收旧 ACP 子进程，准备重新建立连接（已保留会话持久化元信息）'
+        });
+        await this.ensureConnected();
+        return {
+            ok: true,
+            connectionEpoch: this.connectionEpoch,
+            runtime: this.agentInfo,
+            persistedSessions: this.sessions.size
+        };
+    }
+
+    getPromptInspect({ sessionId = '', conversationKey = '', turnId = '' } = {}) {
+        const key = String(conversationKey || '').trim();
+        const entry = key ? this.sessions.get(key) : null;
+        return buildPromptInspectResponse({
+            traceStore: this.promptTraceStore,
+            brainDir: this._resolveBrainDir(),
+            sessionId: String(sessionId || entry?.sessionId || '').trim(),
+            conversationKey: key,
+            turnId: String(turnId || '').trim(),
+            contextUsage: entry?.contextUsage || this.lastContextUsage || null
+        });
+    }
+
+    getPromptLayers() {
+        return this.promptLayersStore.getPayload();
+    }
+
+    savePromptLayers(config) {
+        const payload = this.promptLayersStore.updateConfig(config);
+        this.diagnosticLog.record({
+            level: 'info',
+            category: 'system',
+            summary: `已更新三层提示词编排（AGENTS ${payload.compiled.agentsBytes} B / systemPrompt ${payload.compiled.systemPromptBytes} B / 尾部 ${payload.compiled.tailBytes} B）`
+        });
+        return payload;
+    }
+
+    triggerPromptLayerTail(enabled = true) {
+        return this.promptLayersStore.setPendingManualTrigger(Boolean(enabled));
+    }
+
+    setKeepAliveNow(enabled = true) {
+        const res = this.promptLayersStore.setPendingKeepAliveNow(Boolean(enabled));
+        this.diagnosticLog.record({
+            level: 'info',
+            category: 'session',
+            summary: res.pendingKeepAliveNow ? '已预约下轮立刻保活（强制刷新一次完整尾注）' : '已取消下轮立刻保活预约'
+        });
+        return res;
     }
 
     getUsageDashboard(options = {}) {
@@ -1162,6 +1583,9 @@ export class AcpRuntimeBridge {
             await this._closeSessionQuietly(entry.sessionId);
         }
         this.sessions.clear();
+        this.loadedEpoch.clear();
+        this.lastFreshnessHint = null;
+        this._persistSessions();
         this.cachedModels = [];
         this.cachedConfigOptions = [];
         this.cachedTier = null;
@@ -1206,26 +1630,44 @@ export class AcpRuntimeBridge {
 
     /**
      * 重置指定（或全部）对话的 ACP 会话缓存。
+     * P1-18：如果目标会话正在生成，先等待串行队列中的在途轮次收尾再关闭，避免中途把在途请求打挂成 -32002。
      */
     async resetSession(conversationKey = '') {
         const key = String(conversationKey || '').trim();
-        let closed = 0;
-        if (key) {
-            const entry = this.sessions.get(key);
-            if (entry) {
-                this.sessions.delete(key);
-                await this._closeSessionQuietly(entry.sessionId);
-                closed = 1;
+        const doReset = async () => {
+            let closed = 0;
+            if (key) {
+                const entry = this.sessions.get(key);
+                if (entry) {
+                    this.sessions.delete(key);
+                    this.loadedEpoch.delete(key);
+                    await this._closeSessionQuietly(entry.sessionId);
+                    closed = 1;
+                }
+            } else {
+                for (const [k, entry] of Array.from(this.sessions.entries())) {
+                    if (entry.busy) continue;
+                    this.sessions.delete(k);
+                    this.loadedEpoch.delete(k);
+                    await this._closeSessionQuietly(entry.sessionId);
+                    closed += 1;
+                }
             }
-        } else {
-            for (const [k, entry] of this.sessions.entries()) {
-                if (entry.busy) continue;
-                this.sessions.delete(k);
-                await this._closeSessionQuietly(entry.sessionId);
-                closed += 1;
+            if (closed > 0) {
+                this._persistSessions();
+                this.diagnosticLog.record({
+                    level: 'info',
+                    category: 'session',
+                    summary: key ? `已重置对话会话（closed=${closed}）` : `已重置全部空闲会话（共 ${closed} 个）`
+                });
             }
+            return { ok: true, closed, activeSessions: this.sessions.size };
+        };
+
+        if (key && (this._inFlightConversations.has(key) || this.sessions.get(key)?.busy)) {
+            await this._turnQueue.catch(() => {});
         }
-        return { ok: true, closed };
+        return doReset();
     }
 
     /**
@@ -1243,7 +1685,8 @@ export class AcpRuntimeBridge {
             cwd: this.workspaceDir,
             mcpServers: []
         };
-        const effectiveSystemPrompt = String(systemPrompt || '').trim();
+        const layerSys = this.promptLayersStore.getCompiledSystemPrompt();
+        const effectiveSystemPrompt = [String(systemPrompt || '').trim(), layerSys].filter(Boolean).join('\n\n');
         if (effectiveSystemPrompt && this.agentCapabilities?._meta?.antigravity?.systemPrompt?.append !== false) {
             params._meta = {
                 antigravity: {
@@ -1252,6 +1695,7 @@ export class AcpRuntimeBridge {
             };
         }
         const created = await this._sendRequest('session/new', params, DEFAULT_RPC_TIMEOUT_MS);
+        this.promptLayersStore.markSystemPromptApplied();
         this._updateMetadataFromSession(created);
         const sessionId = String(created?.sessionId || '');
         if (!sessionId) throw new Error('ACP Runtime 未返回有效的 sessionId');
@@ -1320,15 +1764,19 @@ export class AcpRuntimeBridge {
         assistantName = '',
         chatLabel = '',
         resetSession = false,
+        sessionPolicy = 'sticky',
         deduplicateTrailingNotes = false,
         trailingDedupMode = '',
         trailingRefreshInterval = 0,
+        compatAssistantPrefill = false,
         maxChunkBytes = 0,
         timeoutMs = DEFAULT_CHAT_IDLE_TIMEOUT_MS,
         signal = null,
         onEvent = null
     }) {
         const key = String(conversationKey || 'default').trim().slice(0, 160) || 'default';
+        const effectivePolicy = normalizeAcpSessionPolicy(sessionPolicy);
+        const effectiveReset = Boolean(resetSession) || effectivePolicy === 'stateless';
         if (this._inFlightConversations.has(key) || this.sessions.get(key)?.busy) {
             throw Object.assign(new Error('当前对话已有正在生成的 ACP 请求，请等待完成或先点击停止生成'), { statusCode: 409 });
         }
@@ -1358,24 +1806,102 @@ export class AcpRuntimeBridge {
                 throw Object.assign(new Error('当前对话已有正在生成的 ACP 请求，请等待完成或先点击停止生成'), { statusCode: 409 });
             }
 
+            const isMainKey = !key.startsWith('aux::');
+            const layerTurn = isMainKey
+                ? this.promptLayersStore.resolveTurnInjection(key)
+                : { tailText: '', tailReason: '', forceKeepAlive: false };
+
             let plan = planAcpTurn({
                 messages,
                 previousSession: existing,
-                resetSession: Boolean(resetSession),
+                resetSession: effectiveReset,
                 deduplicateTrailingNotes: Boolean(deduplicateTrailingNotes),
                 trailingDedupMode,
-                trailingRefreshInterval
+                trailingRefreshInterval,
+                forceKeepAlive: layerTurn.forceKeepAlive,
+                compatAssistantPrefill: Boolean(compatAssistantPrefill),
+                extraTailReminder: layerTurn.tailText
             });
+            if (effectivePolicy === 'stateless' && !resetSession) {
+                plan.recreateReason = 'stateless';
+            }
 
             const executeWithPlan = async (currentPlan) => {
             const turnStartedAt = Date.now();
             let firstTokenAt = 0;
             let sessionId = currentPlan.sessionId;
             let sessionReused = currentPlan.mode === 'reuse';
+            let sessionResumed = false;
             let activeModelId = existing?.modelId || '';
             let activeThoughtLevel = existing?.thoughtLevel || '';
             let latestContextUsage = sessionReused ? (existing?.contextUsage || null) : null;
 
+            if (sessionReused) {
+                try {
+                    if (!this._isSessionLoaded(key)) {
+                        // 跨进程/子进程重启恢复：先调用 session/resume，再强制 set_model 还原绑定模型（坑 1）
+                        const resumed = await this._sendRequest('session/resume', {
+                            sessionId,
+                            cwd: this.workspaceDir,
+                            mcpServers: []
+                        }, DEFAULT_RPC_TIMEOUT_MS);
+                        if (resumed?.sessionId) sessionId = String(resumed.sessionId);
+                        this._updateMetadataFromSession(resumed);
+                        this._markSessionLoaded(key);
+                        sessionResumed = true;
+                        const resumedModel = resumed?.models?.currentModelId || '';
+                        const applied = await this._applyModelAndThought(sessionId, {
+                            model: model || activeModelId,
+                            reasoningEffort: reasoningEffort || activeThoughtLevel,
+                            currentModelId: resumedModel,
+                            configOptions: resumed?.configOptions || this.cachedConfigOptions
+                        });
+                        activeModelId = applied.modelId;
+                        activeThoughtLevel = applied.thoughtLevel;
+                        this.diagnosticLog.record({
+                            level: 'info',
+                            category: 'session',
+                            summary: `跨重启恢复 ACP 会话成功并还原模型 ${activeModelId || 'default'}`,
+                            meta: {
+                                model: activeModelId,
+                                shortSessionId: sanitizeShortSessionId(sessionId)
+                            }
+                        });
+                    } else {
+                        const applied = await this._applyModelAndThought(sessionId, {
+                            model,
+                            reasoningEffort,
+                            currentModelId: activeModelId,
+                            configOptions: this.cachedConfigOptions
+                        });
+                        activeModelId = applied.modelId;
+                        activeThoughtLevel = applied.thoughtLevel;
+                    }
+                } catch (error) {
+                    if (isSessionNotFoundError(error) || !this._isSessionLoaded(key)) {
+                        this.sessions.delete(key);
+                        this.loadedEpoch.delete(key);
+                        sessionReused = false;
+                        sessionResumed = false;
+                        latestContextUsage = null;
+                        currentPlan = planAcpTurn({
+                            messages,
+                            previousSession: null,
+                            resetSession: true,
+                            deduplicateTrailingNotes: Boolean(deduplicateTrailingNotes),
+                            trailingDedupMode,
+                            trailingRefreshInterval,
+                            compatAssistantPrefill: Boolean(compatAssistantPrefill),
+                            extraTailReminder: layerTurn.tailText
+                        });
+                        currentPlan.recreateReason = 'session_expired';
+                    } else {
+                        throw error;
+                    }
+                }
+            }
+
+            // 在最终确定增量/全量计划后再计算分片计划，确保 resume 失败降级为全量时同样经过 180KB 安全分片守卫
             const primaryTextBlock = Array.isArray(currentPlan.promptBlocks)
                 ? currentPlan.promptBlocks.find(b => b?.type === 'text')
                 : null;
@@ -1409,39 +1935,10 @@ export class AcpRuntimeBridge {
                 throw tooLargeErr;
             }
 
-            if (sessionReused) {
-                try {
-                    const applied = await this._applyModelAndThought(sessionId, {
-                        model,
-                        reasoningEffort,
-                        currentModelId: activeModelId,
-                        configOptions: this.cachedConfigOptions
-                    });
-                    activeModelId = applied.modelId;
-                    activeThoughtLevel = applied.thoughtLevel;
-                } catch (error) {
-                    if (isSessionNotFoundError(error)) {
-                        this.sessions.delete(key);
-                        sessionReused = false;
-                        latestContextUsage = null;
-                        currentPlan = planAcpTurn({
-                            messages,
-                            previousSession: null,
-                            resetSession: true,
-                            deduplicateTrailingNotes: Boolean(deduplicateTrailingNotes),
-                            trailingDedupMode,
-                            trailingRefreshInterval
-                        });
-                        currentPlan.recreateReason = 'session_expired';
-                    } else {
-                        throw error;
-                    }
-                }
-            }
-
             if (!sessionReused) {
                 if (existing?.sessionId) {
                     this.sessions.delete(key);
+                    this.loadedEpoch.delete(key);
                     await this._closeSessionQuietly(existing.sessionId);
                 }
                 const created = await this._createConfiguredSession({
@@ -1454,6 +1951,7 @@ export class AcpRuntimeBridge {
                 sessionId = created.sessionId;
                 activeModelId = created.modelId;
                 activeThoughtLevel = created.thoughtLevel;
+                this._markSessionLoaded(key);
             }
 
             const sessionEntry = {
@@ -1461,6 +1959,7 @@ export class AcpRuntimeBridge {
                 systemHash: currentPlan.systemHash,
                 modelId: activeModelId,
                 thoughtLevel: activeThoughtLevel,
+                chatLabel: sanitizeChatLabel(chatLabel || assistantName || existing?.chatLabel || ''),
                 confirmedPrefixCount: existing?.confirmedPrefixCount || 0,
                 confirmedPrefixHash: existing?.confirmedPrefixHash || '',
                 sentSystemNoteHashes: existing?.sentSystemNoteHashes instanceof Set
@@ -1692,13 +2191,17 @@ export class AcpRuntimeBridge {
                     throw err;
                 }
 
-                const stopReason = String(promptResult?.stopReason || 'end_turn');
+                const upstreamStopReason = typeof promptResult?.stopReason === 'string' ? promptResult.stopReason.trim() : '';
+                const cancelledTurn = upstreamStopReason === 'cancelled' || cancelSent || Boolean(signal?.aborted);
+                const stopReason = upstreamStopReason || (cancelledTurn ? 'cancelled' : 'end_turn');
                 const usage = await this._enrichUsageFromTranscript(sessionId, prevTranscriptLines, promptResult?.usage);
-                if (usage) onEvent?.({ type: 'usage', usage });
+                if (usage && !cancelledTurn) onEvent?.({ type: 'usage', usage });
 
-                if (stopReason === 'cancelled' || cancelSent || signal?.aborted) {
-                    // 被中止的轮次可能留下半截会话历史，下次重建确保上下文干净
+                if (cancelledTurn) {
+                    // 被中止的轮次可能留下半截会话历史，下次重建确保上下文干净；且绝不覆盖上一轮有效缓存统计
                     this.sessions.delete(key);
+                    this.loadedEpoch.delete(key);
+                    this._persistSessions();
                     await this._closeSessionQuietly(sessionId);
                     this.diagnosticLog.record({
                         level: 'info',
@@ -1735,12 +2238,14 @@ export class AcpRuntimeBridge {
                 const chunkCount = chunkPlan.status === 'chunked' ? chunkPlan.chunkCount : 1;
                 const shortSessionId = sanitizeShortSessionId(sessionId);
 
-                // 一次性辅助任务（aux::*）不缓存会话，完成后立即回收避免 sessions Map 无限增长。
-                if (key.startsWith('aux::')) {
+                // 一次性辅助任务（aux::*）或 stateless 模式不缓存会话，完成后立即回收避免 sessions Map 无限增长。
+                if (key.startsWith('aux::') || effectivePolicy === 'stateless') {
                     this.sessions.delete(key);
+                    this.loadedEpoch.delete(key);
                     await this._closeSessionQuietly(sessionId);
+                    this._persistSessions();
                 } else {
-                    // 正常完成：推进前缀指纹，供下一轮无缝续聊
+                    // 正常完成：推进前缀指纹，供下一轮无缝续聊并原子持久化元信息
                     const nextPrefix = computeNextConfirmedPrefix({
                         dialogueEntries: currentPlan.dialogueEntries,
                         assistantText: fullText,
@@ -1756,7 +2261,44 @@ export class AcpRuntimeBridge {
                     sessionEntry.lastTurnAt = completedAt;
                     sessionEntry.updatedAt = completedAt;
                     sessionEntry.busy = false;
+                    this._persistSessions();
                 }
+
+                // 仅在轮次成功后推进三层提示词尾部计数与立刻保活预约复位
+                if (isMainKey) {
+                    this.promptLayersStore.commitTurn(key, {
+                        injectedTail: Boolean(layerTurn.tailText),
+                        consumedKeepAlive: Boolean(layerTurn.forceKeepAlive)
+                    });
+                }
+
+                // 写入纯内存提示词检视环形缓冲（绝不落盘、绝不进日志）
+                this.promptTraceStore.record({
+                    sessionId,
+                    conversationKey: key,
+                    turnId,
+                    mode: turnMode,
+                    recreateReason,
+                    ts: completedAt,
+                    model: activeModelId,
+                    rawTokens: estimateRawMessagesTokens(messages),
+                    promptBlocks: currentPlan.promptBlocks,
+                    actualInputTokens: uncachedInputTokens,
+                    cacheReadTokens: cachedReadTokens,
+                    outputTokens,
+                    chunkCount,
+                    promptBytes: chunkPlan.totalBytes,
+                    thought: fullReasoning,
+                    reply: fullText
+                });
+
+                const freshnessHint = evaluateSessionFreshness({
+                    policy: effectivePolicy,
+                    contextUsage: latestContextUsage,
+                    recreateReason,
+                    now: completedAt
+                });
+                this.lastFreshnessHint = freshnessHint;
 
                 if (usage || !key.startsWith('aux::')) {
                     this.usageLedger.append({
@@ -1820,6 +2362,7 @@ export class AcpRuntimeBridge {
                     sessionId,
                     shortSessionId,
                     sessionReused,
+                    sessionResumed,
                     modelId: activeModelId,
                     content: fullText,
                     reasoning: fullReasoning,
@@ -1830,6 +2373,7 @@ export class AcpRuntimeBridge {
                     elapsedMs,
                     tokensPerSec,
                     contextUsage: latestContextUsage,
+                    freshnessHint,
                     turnMode,
                     sessionRecreated,
                     recreateReason,
@@ -1842,6 +2386,8 @@ export class AcpRuntimeBridge {
                 if (!error?.cancelled) {
                     // 出错的会话不再复用，防止损坏后续上下文
                     this.sessions.delete(key);
+                    this.loadedEpoch.delete(key);
+                    this._persistSessions();
                     await this._closeSessionQuietly(sessionId);
                     const classified = classifyAcpError(error);
                     this.diagnosticLog.record({
@@ -1885,7 +2431,9 @@ export class AcpRuntimeBridge {
                         resetSession: true,
                         deduplicateTrailingNotes: Boolean(deduplicateTrailingNotes),
                         trailingDedupMode,
-                        trailingRefreshInterval
+                        trailingRefreshInterval,
+                        compatAssistantPrefill: Boolean(compatAssistantPrefill),
+                        extraTailReminder: layerTurn.tailText
                     });
                     freshPlan.recreateReason = 'session_expired';
                     return await executeWithPlan(freshPlan);
@@ -1903,10 +2451,16 @@ export class AcpRuntimeBridge {
     async dispose() {
         this.disposed = true;
         this.cancelInteractiveLogin();
-        for (const [, entry] of this.sessions.entries()) {
-            await this._closeSessionQuietly(entry.sessionId);
+        if (this.persistSessions) {
+            // 持久化会话元信息且不关闭远端会话，使空闲回收或进程重启后可通过 session/resume 恢复缓存
+            this._persistSessions();
+        } else {
+            for (const [, entry] of this.sessions.entries()) {
+                await this._closeSessionQuietly(entry.sessionId);
+            }
         }
         this.sessions.clear();
-        this._cleanupProcessState(new Error('ACP Runtime 已关闭'));
+        this.loadedEpoch.clear();
+        this._cleanupProcessState(new Error('ACP Runtime 已关闭'), { clearSessions: true });
     }
 }

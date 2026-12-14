@@ -329,6 +329,26 @@ export const buildAcpPromptBlocks = ({ entries, leadingSystem = [], trailingSyst
 
 const BALANCED_SHORT_ANCHOR_MAX_CHARS = 900;
 const CORE_TAIL_ANCHOR_RE = /<FORMAT>|# 终审执行规则|# 终局执行命令|<ry_rule_demographic_decoupling>/i;
+const SEMANTIC_BLOCK_HASH_LEN = 16;
+
+const hashSemanticBlock = (block) => (
+    sha256(String(block || '').replace(/\s+/g, ' ').trim()).slice(0, SEMANTIC_BLOCK_HASH_LEN)
+);
+
+/**
+ * 将单条系统注记/世界书拆分为语义段落（按空行分隔），用于段落级增量去重：
+ * 即使某条动态注记中混入了 90% 的重复静态规则 + 10% 的新增触发内容，
+ * 也只会下发那 10% 的新增/变更段落，大幅提升缓存命中率与节省输入 Token。
+ */
+export const splitSemanticNoteBlocks = (note) => {
+    const clean = trimNormalized(note);
+    if (!clean) return [];
+    const blocks = clean
+        .split(/\n{2,}/)
+        .map(part => part.trim())
+        .filter(Boolean);
+    return blocks.length ? blocks : [clean];
+};
 
 export const resolveTrailingDedupPolicy = ({
     deduplicateTrailingNotes = false,
@@ -352,17 +372,19 @@ const isProtectedShortTailAnchor = (cleanNote) => (
 
 const collectSystemNoteHashes = ({ entries = [], trailingNotes = [] }) => {
     const hashes = new Set();
+    const registerNote = (note) => {
+        const clean = trimNormalized(note);
+        if (!clean) return;
+        hashes.add(hashSemanticBlock(clean));
+        for (const block of splitSemanticNoteBlocks(clean)) {
+            hashes.add(hashSemanticBlock(block));
+        }
+    };
     for (const entry of entries) {
         if (!Array.isArray(entry?.precedingSystemNotes)) continue;
-        for (const note of entry.precedingSystemNotes) {
-            const clean = trimNormalized(note);
-            if (clean) hashes.add(sha256(clean));
-        }
+        for (const note of entry.precedingSystemNotes) registerNote(note);
     }
-    for (const note of trailingNotes) {
-        const clean = trimNormalized(note);
-        if (clean) hashes.add(sha256(clean));
-    }
+    for (const note of trailingNotes) registerNote(note);
     return hashes;
 };
 
@@ -371,22 +393,69 @@ const takeUnseenSystemNotes = (notes, seenHashes, { mode = 'off', forceRefresh =
     for (const note of (Array.isArray(notes) ? notes : [])) {
         const clean = trimNormalized(note);
         if (!clean) continue;
-        const digest = sha256(clean);
-        const alreadySent = seenHashes.has(digest);
-        seenHashes.add(digest);
+        const wholeDigest = hashSemanticBlock(clean);
+        const blocks = splitSemanticNoteBlocks(clean);
+
         if (mode === 'off' || forceRefresh) {
+            seenHashes.add(wholeDigest);
+            for (const block of blocks) seenHashes.add(hashSemanticBlock(block));
             out.push(clean);
             continue;
         }
+
         if (mode === 'balanced' && isProtectedShortTailAnchor(clean)) {
+            seenHashes.add(wholeDigest);
+            for (const block of blocks) seenHashes.add(hashSemanticBlock(block));
             out.push(clean);
             continue;
         }
-        if (!alreadySent) {
-            out.push(clean);
+
+        if (seenHashes.has(wholeDigest)) {
+            continue;
+        }
+
+        // 段落级增量过滤：仅保留未发送过的语义段落（在 balanced 下同时保留核心锚点段）
+        const unseenBlocks = [];
+        for (const block of blocks) {
+            const digest = hashSemanticBlock(block);
+            const already = seenHashes.has(digest);
+            seenHashes.add(digest);
+            if (!already || (mode === 'balanced' && CORE_TAIL_ANCHOR_RE.test(block))) {
+                unseenBlocks.push(block);
+            }
+        }
+        seenHashes.add(wholeDigest);
+        if (unseenBlocks.length) {
+            out.push(unseenBlocks.join('\n\n'));
         }
     }
     return out;
+};
+
+/**
+ * 兼容「末尾 assistant 预填」：
+ * 当 compatAssistantPrefill 为 true 且末尾消息为预设附带的短 assistant 预填（非用户继续生成），
+ * 将其从对话历史视图中剥离以免破坏前缀指纹，并透出为 trailingAssistantPrefill 追加到尾部 [Prefill Hint]。
+ */
+const stripTrailingAssistantPrefill = (dialogueEntries, { compatAssistantPrefill = false } = {}) => {
+    if (!compatAssistantPrefill || !Array.isArray(dialogueEntries) || dialogueEntries.length < 2) {
+        return { entries: dialogueEntries, prefillText: '' };
+    }
+    const last = dialogueEntries[dialogueEntries.length - 1];
+    const prev = dialogueEntries[dialogueEntries.length - 2];
+    if (
+        last?.role === 'assistant'
+        && prev?.role === 'user'
+        && last.trimmedText
+        && last.trimmedText.length <= 1500
+        && !last.images?.length
+    ) {
+        return {
+            entries: dialogueEntries.slice(0, -1),
+            prefillText: last.trimmedText
+        };
+    }
+    return { entries: dialogueEntries, prefillText: '' };
 };
 
 /**
@@ -398,10 +467,23 @@ export const planAcpTurn = ({
     resetSession = false,
     deduplicateTrailingNotes = false,
     trailingDedupMode = '',
-    trailingRefreshInterval = 0
+    trailingRefreshInterval = 0,
+    forceKeepAlive = false,
+    compatAssistantPrefill = false,
+    extraTailReminder = ''
 }) => {
     const parsed = splitRphubMessages(messages);
-    const { leadingSystem, dialogueEntries, trailingSystemNotes, systemPrompt, systemHash } = parsed;
+    const { leadingSystem, trailingSystemNotes, systemPrompt, systemHash } = parsed;
+    const stripped = stripTrailingAssistantPrefill(parsed.dialogueEntries, { compatAssistantPrefill });
+    const dialogueEntries = stripped.entries;
+    const prefillText = stripped.prefillText;
+    const cleanTailReminder = trimNormalized(extraTailReminder);
+    const appendTailAndPrefill = (notes = []) => {
+        const next = Array.isArray(notes) ? notes.slice() : [];
+        if (cleanTailReminder) next.push(`[Tail Reminder]\n${cleanTailReminder}`);
+        if (prefillText) next.push(`[Prefill Hint]\nStart your response seamlessly following this prefill:\n${prefillText}`);
+        return next;
+    };
     // Google Antigravity 上游会对 _meta.antigravity.systemPrompt.append 做严格风控（遇到 COT/长 RP 设定
     // 容易误返回 HTTP 429 RESOURCE_EXHAUSTED），因此 session/new 仅附带轻量纯引导，
     // 完整预设/世界书/COT 在新建会话的首轮 promptBlocks 中下发，效果一致且不触发假 429。
@@ -426,7 +508,8 @@ export const planAcpTurn = ({
         const sentSystemNoteHashes = new Set(previousSession.sentSystemNoteHashes || []);
         const prevTurnsSinceRefresh = Math.max(0, Math.floor(Number(previousSession.reuseTurnsSinceTrailingRefresh) || 0));
         const nextTurns = prevTurnsSinceRefresh + 1;
-        const shouldForceRefresh = policy.mode !== 'off' && policy.refreshInterval > 0 && nextTurns >= policy.refreshInterval;
+        const intervalDue = policy.mode !== 'off' && policy.refreshInterval > 0 && nextTurns >= policy.refreshInterval;
+        const shouldForceRefresh = Boolean(forceKeepAlive) || intervalDue;
         const nextReuseTurnsSinceRefresh = (policy.mode === 'off' || shouldForceRefresh) ? 0 : nextTurns;
 
         const deltaEntries = dialogueEntries.slice(previousSession.confirmedPrefixCount).map((entry) => ({
@@ -442,7 +525,7 @@ export const planAcpTurn = ({
         });
         const promptBlocks = buildAcpPromptBlocks({
             entries: deltaEntries,
-            trailingSystemNotes: incrementalTrailingNotes,
+            trailingSystemNotes: appendTailAndPrefill(incrementalTrailingNotes),
             incremental: true
         });
         return {
@@ -459,6 +542,7 @@ export const planAcpTurn = ({
             reuseTurnsSinceTrailingRefresh: nextReuseTurnsSinceRefresh,
             trailingRefreshed: shouldForceRefresh,
             trailingDedupMode: policy.mode,
+            prefillStripped: Boolean(prefillText),
             inputEntryCount: dialogueEntries.length
         };
     }
@@ -478,7 +562,7 @@ export const planAcpTurn = ({
     const promptBlocks = buildAcpPromptBlocks({
         entries: dialogueEntries,
         leadingSystem,
-        trailingSystemNotes,
+        trailingSystemNotes: appendTailAndPrefill(trailingSystemNotes),
         incremental: false
     });
     return {
@@ -495,6 +579,7 @@ export const planAcpTurn = ({
         reuseTurnsSinceTrailingRefresh: 0,
         trailingRefreshed: false,
         trailingDedupMode: policy.mode,
+        prefillStripped: Boolean(prefillText),
         inputEntryCount: dialogueEntries.length
     };
 };

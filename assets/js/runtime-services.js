@@ -941,6 +941,8 @@
                 chunkCount: Number.isFinite(meta.chunkCount) && meta.chunkCount > 1 ? Math.round(meta.chunkCount) : 1,
                 promptBytes: Number.isFinite(meta.promptBytes) && meta.promptBytes > 0 ? Math.round(meta.promptBytes) : null,
                 shortSessionId: String(meta.shortSessionId || ''),
+                acpSessionId: String(meta.acpSessionId || ''),
+                turnId: String(meta.turnId || ''),
                 stopReason: String(meta.stopReason || ''),
                 ...normalized
             });
