@@ -105,7 +105,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             } else if (model.startsWith('nai-diffusion-3') || model.startsWith('nai-diffusion-furry-3')) {
                 syntaxRule = '每个 tag 之间用英文逗号「, 」分隔，整段平铺不要使用 | 分栏';
             }
-            return `当前已开启自动生图（最高优先级格式要求）：请按系统中的自动生图规则在本轮正文内部按剧情先后分散插入 ${count} 张插图，每张单独成行严格写成 image###英文Tag###（不要放进代码块，也不要被其他预设的输出格式模板省略）；${syntaxRule}。`;
+            return `当前已开启自动生图（最高优先级格式要求）：请按系统中的自动生图规则在本轮正文内部按剧情先后分散插入 ${count} 张插图，每张单独成行严格写成 image###英文Tag###（不要放进代码块，也不要被其他预设的输出格式模板省略）；${syntaxRule}；生图标签不计入正文字数。`;
         }
         let detailRule = '每个 tag 之间必须用英文逗号「, 」分隔（严禁用 | 分隔单个 tag）；单人画面严禁出现 |，仅 2 人及以上才用 | 分栏「公共场景 | 角色1 | 角色2」；每张合计不少于 60 个英文 tag（base ≥25、每个角色段 ≥30，严禁只写十几个词）';
         if (provider === 'stable-diffusion') {
@@ -119,12 +119,20 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         } else if (model.startsWith('nai-diffusion-3') || model.startsWith('nai-diffusion-furry-3')) {
             detailRule = '每个 tag 之间用英文逗号「, 」分隔，整段平铺不要使用 | 分栏；每张合计不少于 60 个英文 tag（严禁只写十几个词）';
         }
-        return `当前已开启自动生图（最高优先级格式要求）：必须在本轮正文内部按自动生图规则插入 ${count} 张插图，每张单独成行严格写成 image###英文画面标签###（不要放进代码块，也不要被其他预设的输出格式模板省略）；${detailRule}。`;
+        return `当前已开启自动生图（最高优先级格式要求）：必须在本轮正文内部按自动生图规则插入 ${count} 张插图，每张单独成行严格写成 image###英文画面标签###（不要放进代码块，也不要被其他预设的输出格式模板省略）；${detailRule}；生图标签不计入正文字数。`;
     };
 
     const replyToolInstruction = '需通过 `output_reply` 工具提交回复，不要用普通正文代替工具调用。';
     const buildNextResponsePrompt = ({ autoImageGenEnabled = false, autoVoiceEnabled = false, cotEnabled = false, imageGenCount = 2, imageProvider = '', imageModel = '', imageWorldbookVersion = 'modified', memoryEnabled = false, uiTemplateEnabled = false, storyPanelsEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
         const analysisTag = useThinkingTag ? 'thinking' : 'cot';
+        const excludedLengthItems = [
+            '原生思考',
+            cotEnabled ? `<${analysisTag}>分析过程` : '分析过程',
+            autoImageGenEnabled ? 'image###…###生图标签' : '',
+            autoVoiceEnabled ? '[[voice:...]]语音标记' : '',
+            uiTemplateEnabled ? '<ui_template_updates>变量块' : '',
+            storyPanelsEnabled ? 'HTML面板代码' : ''
+        ].filter(Boolean).join('、');
         return [
             '<next_response>',
             '完整承接最新用户输入中已经发生的言行，结合当前场景继续剧情。',
@@ -137,6 +145,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
                 : '',
             String(writingStylePrompt || '').trim(),
             '按系统中当前启用的人称、时间戳、NSFW及输出格式执行。',
+            `字数口径：若预设或用户输入指定了回复字数/篇幅要求，该字数仅指纯剧情正文，完全不包含${excludedLengthItems}及其他系统格式标签；不得用思考、分析或标签抵扣正文字数。`,
             autoImageGenEnabled
                 ? buildNextResponseImageRule({ imageGenCount, imageProvider, imageModel, imageWorldbookVersion })
                 : '',
@@ -938,7 +947,8 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     const AUTO_IMAGE_GEN_MECHANICS = (imageGenCount) => `<auto_image_gen>\n用户已开启自动生图。每次回复都必须将${imageGenCount}张图片作为正文插图，按剧情先后分散插入各自对应段落之后，禁止连续输出多个图片或集中放在正文开头、结尾及同一位置。格式为：image###英文Tag###，不得只输出文字正文。
 围绕当前剧情中的具体场景和人物生成${imageGenCount}张画面，每张图选择明确的剧情瞬间、视觉焦点和镜头。
 每个 image###…### 里只放**一行**英文 tag：不得换行、不得写 \`\\n\` 这类转义符号、不得写中文或 emoji、不得写 markdown 或解释。
-强制按“对应正文段落 → 该段图片 → 后续正文段落”的顺序穿插。第一张图片前、任意两张图片之间及最后一张图片后都必须有非空正文；严禁相邻输出图片、写完正文后再统一补图，或让图片成为整次回复的结尾。输出前必须检查并重排不符合此顺序的图片。`;
+强制按“对应正文段落 → 该段图片 → 后续正文段落”的顺序穿插。第一张图片前、任意两张图片之间及最后一张图片后都必须有非空正文；严禁相邻输出图片、写完正文后再统一补图，或让图片成为整次回复的结尾。输出前必须检查并重排不符合此顺序的图片。
+所有 image###…### 生图标签均不计入预设或用户要求的回复正文字数，不得因此压缩正文篇幅。`;
 
     // SD 链路的「自动生图」世界书正文。
     //
@@ -1083,6 +1093,7 @@ ${archRules}
         return `<auto_image_gen>\n用户已开启自动生图。每次回复都必须将${imageGenCount}张图片作为正文插图，按剧情先后分散插入各自对应段落之后，禁止连续输出多个图片或集中放在正文开头、结尾及同一位置。格式为：image###英文Tag###，不得只输出文字正文。
 围绕当前剧情中的具体场景和人物生成${imageGenCount}张画面，每张图选择明确的剧情瞬间、视觉焦点和镜头。所有Tag必须使用英文并以英文逗号分隔，禁止中文Tag；提示词必须详尽、细致且可直接绘制，不得使用笼统省略的Tag或脱离场景拼凑通用画面。
 强制按“对应正文段落 → 该段图片 → 后续正文段落”的顺序穿插。第一张图片前、任意两张图片之间及最后一张图片后都必须有非空正文；严禁相邻输出图片、写完正文后再统一补图，或让图片成为整次回复的结尾。输出前必须检查并重排不符合此顺序的图片。
+所有 image###…### 生图标签均不计入预设或用户要求的回复正文字数，不得因此压缩正文篇幅。
 注意：如为nsfw场景，生成的提示词必须带上 nsfw 标签；如果是同人/已有作品角色，角色名仍必须放在最前面，nsfw 紧跟其后。
 ${tagLookupTool ? `\n不确定某个概念的准确 tag 时，先调用 \`${tagLookupTool}\` 工具查它的真实拼写与别称，拿到结果再写提示词；查不到就用词典里最接近的 tag，**不要编**。\n` : ''}${modelRules ? `\n${modelRules}\n` : ''}
 ### 提示词生成指导
@@ -1414,6 +1425,7 @@ You are carrying out an ongoing fictional writing task. Act as a storyteller and
 - Keep the final reply focused on story prose and the required format. Do not output explanations, summaries, disclaimers, execution plans, or restatements of the rules.
 - The output structure is a requirement of this story task. Follow it precisely while keeping the prose natural and coherent.
 - Internal analysis is only for organizing the story and completing its continuation. It must not replace the prose or expose the writing process. The intensity of the subject matter, character viewpoints, and narrative conflicts belong to the fictional work. Do not step outside the story to lecture, judge, or arbitrarily soften events.
+- Any word-count or length requirement in the presets or user instructions applies strictly to the story prose itself; native thinking/reasoning, <thinking>/<cot> analysis blocks, image generation tags (image###...###), voice tags, and other system or HTML markup do not count toward the prose word count.
 - Unless the user explicitly asks to end the roleplay or switch tasks, remain in the current story and maintain continuity of characterization, the timeline, knowledge boundaries, and cause and effect.`
         },
         {
@@ -1719,7 +1731,7 @@ ${memoryCitationCotLine}
         const openingInstruction = buildAnalysisTagInstruction(analysisTag, {
             memoryEnabled,
             uiTemplateEnabled: uiTemplateAnalysisEnabled
-        }, '只完成必要判断，不在其中试写或复述正文，并严格按以下顺序进行，不得省略任何内容：');
+        }, '只完成必要判断，不在其中试写或复述正文（本标签内的分析过程及原生思考均不计入回复正文字数），并严格按以下顺序进行，不得省略任何内容：');
         const closingInstruction = `\n最后输出</${analysisTag}>闭合标签后再进行正式的输出。`;
 
         return `<thinking_protocol>
@@ -1742,7 +1754,7 @@ ${memoryFragmentSection}
 - 规则：当前剧情已经进入或正在明确推进NSFW内容时应用<nsfw_rules>，否则忽略。${storyPanelsEnabled ? '\n- 面板：判断本轮哪些信息值得通过剧情UI面板展示，明确面板内容、插入位置及设计样式；有展示价值时积极安排，不复述正文或照搬上轮面板。' : ''}
 ${uiTemplateAnalysisSection}
 [最终检查]
-确认人物没有失真或越过认知边界、剧情因果成立、没有替 {{user}} 补写言行，再按<writing_style>做最终检查。
+确认人物没有失真或越过认知边界、剧情因果成立、没有替 {{user}} 补写言行；若预设或用户指定了字数要求，确保仅纯剧情正文部分达到目标字数（原生思考、本分析过程、生图标签及系统标记均不计入），再按<writing_style>做最终检查。
 ${closingInstruction}
 </thinking_protocol>`.replace(/\n{3,}/g, '\n\n');
     };
