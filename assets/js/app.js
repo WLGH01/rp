@@ -236,6 +236,7 @@ const app = createApp({
         const {
             fontSizes: fontSizeOptions,
             imageCounts: imageGenCountOptions,
+            imageWorldbookVersions: imageWorldbookVersionOptions,
             imageModels: imageModelOptions,
             imageSizes: imageSizeOptions,
             imageStyles: imageStyleOptions,
@@ -771,6 +772,10 @@ const app = createApp({
             // 默认与内置默认负面词一致（网关与官方共用同一份，保证两边发出去的文本相同）。
             naiGatewayNegativePrompt: window.RPHubConfig?.uiOptions?.naiDefaultNegative || '',
             imageGenCount: 2,
+            // 生图世界书版本：'modified'（当前修改版）| 'original'（STA1N156/RP-Hub 原版，同样支持按模型自动切换）
+            imageWorldbookVersion: 'modified',
+            // 是否启用「生图Tag词典」世界书（开启时随「自动生图」一并生效，关闭后不再注入词典）
+            imageTagLexiconEnabled: true,
             // --- Stable Diffusion（Forge / A1111 sdapi）专用 ---
             // 底模：留空表示用服务端当前已加载的模型。
             sdModel: '',
@@ -4811,6 +4816,8 @@ let removedProviderConfigCleared = false;
                     settings.naiOfficialResolution = '832x1216';
                 }
                 settings.imageGenCount = Math.min(8, Math.max(2, Math.round(Number(settings.imageGenCount) || 2)));
+                settings.imageWorldbookVersion = settings.imageWorldbookVersion === 'original' ? 'original' : 'modified';
+                settings.imageTagLexiconEnabled = settings.imageTagLexiconEnabled !== false;
                 // Fonts are chosen per context now; drop the retired global font setting.
                 delete settings.fontFamily;
                 delete settings.fontFamilyVersion;
@@ -5011,13 +5018,28 @@ let removedProviderConfigCleared = false;
             showToast(enabled ? '自动生图已开启' : '自动生图已关闭', enabled ? 'success' : 'info');
         };
 
+        // 当前生图模型自动匹配的提示词规则名称（供生图设置页展示）
+        const activeImageWorldbookRuleLabel = computed(() => {
+            if (isSdProvider.value) {
+                const arch = String(settings.sdUiPreset || '').trim().toLowerCase();
+                if (arch === 'anima') return 'Anima（Forge 架构）';
+                if (arch === 'xl') return 'SDXL（Forge 架构）';
+                return 'Stable Diffusion（通用）';
+            }
+            if (isComfyProvider.value) return 'ComfyUI（通用）';
+            const model = String(isNaiOfficialProvider.value ? settings.naiOfficialModel : settings.imageModel || '').trim().toLowerCase();
+            if (model.startsWith('nai-diffusion-5')) return 'NovelAI V5';
+            if (model.startsWith('nai-diffusion-4')) return 'NovelAI V4.5';
+            if (model.startsWith('nai-diffusion-3') || model.startsWith('nai-diffusion-furry-3')) return 'NovelAI V3';
+            return 'NovelAI（通用）';
+        });
+
         // 「自动生图」开关同时管两条世界书：规则（自动生图）+ Tag 词典（生图Tag词典）。
-        // 词典也可以在世界书列表里单独关掉（省上下文 / 换自己的词典），此处只在两种状态
-        // 一致时才覆盖，避免用户单独关掉词典后被这里的联动又打开。
+        // Tag 词典受 settings.imageTagLexiconEnabled 控制：关闭该开关时即使开启自动生图也不注入词典。
         const setAutoImageGenEnabled = (enabled) => {
             isAutoImageGenEnabled.value = enabled;
             const lexicon = worldInfo.value.find(w => w.comment === '生图Tag词典');
-            if (lexicon) lexicon.enabled = enabled;
+            if (lexicon) lexicon.enabled = enabled ? (settings.imageTagLexiconEnabled !== false) : false;
             const changed = isAutoImageGenEnabled.value === enabled;
             if (changed) showAutoImageGenToggleToast(enabled);
             return changed;
@@ -5031,6 +5053,17 @@ let removedProviderConfigCleared = false;
             if (entry?.comment === '自动生图') {
                 const changed = setAutoImageGenEnabled(enabled);
                 if (!changed && event?.target) event.target.checked = isAutoImageGenEnabled.value;
+                return;
+            }
+
+            if (entry?.comment === '生图Tag词典') {
+                settings.imageTagLexiconEnabled = !!enabled;
+                const effectiveEnabled = !!enabled && isAutoImageGenEnabled.value;
+                entry.enabled = effectiveEnabled;
+                if (enabled && !isAutoImageGenEnabled.value) {
+                    if (event?.target) event.target.checked = false;
+                    showToast('已开启生图Tag词典，将在开启“自动生图”后生效', 'info');
+                }
                 return;
             }
 
@@ -8140,7 +8173,7 @@ let removedProviderConfigCleared = false;
             updateImageGenRegexState({ enableRegex: isAutoImageGenEnabled.value });
         });
 
-        watch(() => settings.imageGenCount, () => {
+        watch(() => [settings.imageGenCount, settings.imageWorldbookVersion, settings.imageTagLexiconEnabled], () => {
             enforceSpecialRules();
         });
 
@@ -10834,6 +10867,7 @@ let removedProviderConfigCleared = false;
                 imageGenCount: settings.imageGenCount,
                 imageProvider: settings.imageProvider,
                 imageModel: autoImageGenModel,
+                imageWorldbookVersion: settings.imageWorldbookVersion,
                 memoryEnabled: memorySettings.enabled,
                 useThinkingTag,
                 writingStylePrompt,
@@ -14015,6 +14049,7 @@ let removedProviderConfigCleared = false;
                     count: imageGenCount,
                     provider: settings.imageProvider,
                     model: autoImageGenModel,
+                    version: settings.imageWorldbookVersion,
                     // 只有「主模型自己调用」的那种模式才需要在世界书里教它调工具；
                     // 「另配模型」模式由站内自己跑（见 resolveBackendImageTag），不进主上下文。
                     tagLookupTool: getEnabledActiveTools().find(isTagActiveTool)?.callName || ''
@@ -14052,7 +14087,6 @@ let removedProviderConfigCleared = false;
                 provider: settings.imageProvider
             });
             const lexiconIndex = worldInfo.value.findIndex(w => w.comment === tagLexiconWIName);
-            const lexiconWasEnabled = lexiconIndex !== -1 ? !!worldInfo.value[lexiconIndex].enabled : null;
             if (lexiconIndex !== -1) worldInfo.value.splice(lexiconIndex, 1);
             if (tagLexiconContent) {
                 const entry = {
@@ -14060,8 +14094,8 @@ let removedProviderConfigCleared = false;
                     keys: [],
                     content: tagLexiconContent,
                     constant: true,
-                    // 默认跟着「自动生图」的开关走：老存档保留用户自己的选择。
-                    enabled: lexiconWasEnabled === null ? autoImageGenWIContent.enabled : lexiconWasEnabled,
+                    // 受「生图Tag世界书」开关控制：关闭时强制停用；开启时跟随「自动生图」开关状态。
+                    enabled: settings.imageTagLexiconEnabled !== false && autoImageGenWIContent.enabled,
                     scope: 'global',
                     position: 'at_depth',
                     depth: 4,
@@ -17595,7 +17629,7 @@ let removedProviderConfigCleared = false;
             hiddenChatMessageCount, loadEarlierChatMessages,
             firstUserMessageIndex, lastSelfMessageIndex,
             isGenerating, isRemoteGenerating, remoteEstimatedTime, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, isRecognizingImages, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, characterSortMode, filteredModels, filteredCharacters,
-            user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, refreshAcpQuota, setAcpTrailingDedupMode, sanitizeAcpNumberSettings, acpRolloverBusy, showAcpRolloverModal, acpRolloverModalMode, acpRolloverDraft, acpRolloverPendingPlan, currentAcpRolloverState, currentAcpRolloverStats, DEFAULT_ACP_ROLLOVER_PROMPT, runManualAcpRollover, openAcpRolloverSummaryEditor, confirmAcpRolloverModal, clearAcpRolloverSummary, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
+            user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, refreshAcpQuota, setAcpTrailingDedupMode, sanitizeAcpNumberSettings, acpRolloverBusy, showAcpRolloverModal, acpRolloverModalMode, acpRolloverDraft, acpRolloverPendingPlan, currentAcpRolloverState, currentAcpRolloverStats, DEFAULT_ACP_ROLLOVER_PROMPT, runManualAcpRollover, openAcpRolloverSummaryEditor, confirmAcpRolloverModal, clearAcpRolloverSummary, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, imageWorldbookVersionOptions, activeImageWorldbookRuleLabel, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             // 生图方式与 SD 专用
             isSdProvider, imageProviderOptions, sdCapabilities, refreshSdCapabilities, sdModelOptions, sdVaeOptions, sdSamplerOptions, sdSchedulerOptions,
             // Forge 专属：UI Preset（架构档位）+ Text Encoder 多选 + Shift/Distilled CFG
