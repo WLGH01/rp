@@ -38,12 +38,7 @@ COPY docker/default.conf /etc/nginx/conf.d/default.conf
 
 # 多租户 C/S 服务端（含共享 ACP 协议核心模块）
 COPY server /app/server
-COPY sync-server/acp-runtime.js /app/sync-server/acp-runtime.js
-COPY sync-server/acp-http-handler.js /app/sync-server/acp-http-handler.js
-COPY sync-server/acp-message-adapter.js /app/sync-server/acp-message-adapter.js
-COPY sync-server/acp-prompt-chunker.js /app/sync-server/acp-prompt-chunker.js
-COPY sync-server/acp-diagnostic-log.js /app/sync-server/acp-diagnostic-log.js
-COPY sync-server/acp-usage-ledger.js /app/sync-server/acp-usage-ledger.js
+COPY sync-server/acp-*.js /app/sync-server/
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
