@@ -1485,7 +1485,9 @@
 
     const buildExecutableHtmlDocument = (rawHtml) => {
         const metaViewport = '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">';
-        const resetStyle = '<style>html,body{margin:0!important;padding:0!important;width:100%!important;height:auto!important;min-height:auto!important;word-wrap:break-word!important;box-sizing:border-box!important;overflow:hidden!important;}::-webkit-scrollbar{display:none;}*,*::before,*::after{box-sizing:inherit!important;}img,video,canvas,svg{max-width:100%!important;height:auto!important;}table{display:block!important;overflow-x:auto!important;max-width:100%!important;}pre{white-space:pre-wrap!important;word-wrap:break-word!important;max-width:100%!important;}.container,.reality-panel,.app-container{max-width:100%!important;width:100%!important;margin:0!important;border-radius:0!important;box-shadow:none!important;border:none!important;height:auto!important;min-height:0!important;}body>div:first-child{margin:0!important;max-width:100%!important;height:auto!important;min-height:0!important;}#app{height:auto!important;min-height:auto!important;}.bottom-safe{display:none!important;height:0!important;min-height:0!important;margin:0!important;padding:0!important;}</style>';
+        // 注意：不要对 img/video/canvas/svg 强制 height:auto!important，否则会破坏开场白里
+        // 带固定宽高 + object-fit: cover 的封面图、立绘框、图标 SVG 与 Canvas 比例。
+        const resetStyle = '<style>html,body{margin:0!important;padding:0!important;width:100%!important;height:auto!important;min-height:0!important;word-wrap:break-word!important;box-sizing:border-box!important;overflow:hidden!important;}::-webkit-scrollbar{display:none;}*,*::before,*::after{box-sizing:inherit!important;}img,video,canvas,svg{max-width:100%!important;}table{display:block!important;overflow-x:auto!important;max-width:100%!important;}pre{white-space:pre-wrap!important;word-wrap:break-word!important;max-width:100%!important;}.container,.reality-panel,.app-container{max-width:100%!important;width:100%!important;margin:0!important;border-radius:0!important;box-shadow:none!important;border:none!important;height:auto!important;min-height:0!important;}body>div:first-child{margin:0!important;max-width:100%!important;height:auto!important;min-height:0!important;}#app{height:auto!important;min-height:0!important;}.bottom-safe{display:none!important;height:0!important;min-height:0!important;margin:0!important;padding:0!important;}</style>';
         // 执行型 HTML 的运行垫片改为本地文件，离线时 iframe 内也能拿到 jQuery（不使用 defer，确保内联 <script> 立即可用 $ / jQuery）。
         const jqueryScript = '<script src="assets/vendor/jquery/jquery.min.js"><\/script>';
         const scriptShim = `
@@ -1576,55 +1578,110 @@
                 }, true);
 
                 let lastHeight = 0;
+                let lastViewportWidth = window.innerWidth || 0;
                 let isUpdating = false;
-                function updateHeight() {
+                let lastGrowAt = 0;
+                let rapidGrowStreak = 0;
+                let lastUserActionAt = 0;
+
+                function measureAndApplyHeight(reason) {
+                    var body = document.body;
+                    var html = document.documentElement;
+                    if (!window.frameElement || !body || !html) return;
+                    var currentWidth = window.innerWidth || 0;
+                    if (currentWidth && currentWidth !== lastViewportWidth) {
+                        lastViewportWidth = currentWidth;
+                        rapidGrowStreak = 0;
+                    }
+                    var currentFrameHeight = html.clientHeight || lastHeight || 0;
+                    var maxBottom = 0;
+                    var fixedMaxBottom = 0;
+                    for (var i = 0; i < body.children.length; i++) {
+                        var child = body.children[i];
+                        if (child.tagName === 'SCRIPT' || child.tagName === 'STYLE' || child.tagName === 'LINK') continue;
+                        var style = window.getComputedStyle(child);
+                        if (style.display === 'none' || style.visibility === 'hidden') continue;
+                        var rect = child.getBoundingClientRect();
+                        if (style.position === 'fixed') {
+                            var isFullViewportOverlay = style.top === '0px' && style.bottom === '0px' && rect.height >= (currentFrameHeight - 2);
+                            if (!isFullViewportOverlay && rect.height > 0 && rect.bottom > 0) {
+                                var fixedMax = Math.max(rect.bottom, child.scrollHeight || 0);
+                                if (fixedMax > fixedMaxBottom) fixedMaxBottom = fixedMax;
+                            }
+                            continue;
+                        }
+                        var itemMax = Math.max(rect.bottom, child.offsetTop + child.offsetHeight);
+                        if (itemMax > maxBottom) maxBottom = itemMax;
+                    }
+                    var effectiveBottom = Math.max(maxBottom, fixedMaxBottom);
+                    var bodyStyle = window.getComputedStyle(body);
+                    var marginBottom = parseFloat(bodyStyle.marginBottom) || 0;
+                    // 避免每次计算无条件 +4 叠加 100vh/min-height:100% 触发无限增高死循环：
+                    // 若子元素本身已经给出明确底部，优先取 effectiveBottom + marginBottom；
+                    // 仅在 scrollHeight 合理大于 effectiveBottom 时取 scrollHeight。
+                    var contentHeight = effectiveBottom > 0
+                        ? Math.max(effectiveBottom + marginBottom, Math.min(body.scrollHeight, effectiveBottom + marginBottom + 24))
+                        : body.scrollHeight;
+                    var newHeight = Math.ceil(contentHeight);
+                    if (!Number.isFinite(newHeight) || newHeight <= 0) return;
+
+                    var now = Date.now();
+                    var isIntentional = reason === 'click' || reason === 'img' || reason === 'width';
+                    if (isIntentional) {
+                        rapidGrowStreak = 0;
+                    } else if (lastHeight > 0 && newHeight > lastHeight) {
+                        if (now - lastUserActionAt > 800 && now - lastGrowAt < 350) {
+                            rapidGrowStreak += 1;
+                            if (rapidGrowStreak >= 6) return;
+                        } else if (now - lastGrowAt >= 350) {
+                            rapidGrowStreak = 0;
+                        }
+                    }
+
+                    var maxSafeHeight = Math.max(12000, ((window.parent && window.parent.innerHeight) || 900) * 12);
+                    if (newHeight > maxSafeHeight) newHeight = maxSafeHeight;
+
+                    if (Math.abs(newHeight - lastHeight) >= 2) {
+                        if (newHeight > lastHeight) lastGrowAt = now;
+                        lastHeight = newHeight;
+                        window.frameElement.style.height = newHeight + 'px';
+                    }
+                }
+
+                function updateHeight(reason) {
                     if (!window.frameElement || isUpdating) return;
+                    if (lastHeight === 0) {
+                        measureAndApplyHeight(reason);
+                        return;
+                    }
                     isUpdating = true;
                     requestAnimationFrame(function() {
-                        var body = document.body;
-                        var html = document.documentElement;
-                        if (!body || !html) {
+                        try {
+                            measureAndApplyHeight(reason);
+                        } finally {
                             isUpdating = false;
-                            return;
                         }
-                        var maxBottom = 0;
-                        var fixedMaxBottom = 0;
-                        for (var i = 0; i < body.children.length; i++) {
-                            var child = body.children[i];
-                            if (child.tagName === 'SCRIPT' || child.tagName === 'STYLE' || child.tagName === 'LINK') continue;
-                            var style = window.getComputedStyle(child);
-                            if (style.display === 'none' || style.visibility === 'hidden') continue;
-                            var rect = child.getBoundingClientRect();
-                            if (style.position === 'fixed') {
-                                var isFullViewportOverlay = style.top === '0px' && style.bottom === '0px' && rect.height >= (html.clientHeight - 2);
-                                if (!isFullViewportOverlay && rect.height > 0 && rect.bottom > 0) {
-                                    var fixedMax = Math.max(rect.bottom, child.scrollHeight || 0);
-                                    if (fixedMax > fixedMaxBottom) fixedMaxBottom = fixedMax;
-                                }
-                                continue;
-                            }
-                            var itemMax = Math.max(rect.bottom, child.offsetTop + child.offsetHeight);
-                            if (itemMax > maxBottom) maxBottom = itemMax;
-                        }
-                        var effectiveBottom = Math.max(maxBottom, fixedMaxBottom);
-                        var bodyStyle = window.getComputedStyle(body);
-                        var marginBottom = parseFloat(bodyStyle.marginBottom) || 0;
-                        var newHeight = Math.max(effectiveBottom + marginBottom, body.scrollHeight) + 4;
-                        if (Math.abs(newHeight - lastHeight) > 0) {
-                            lastHeight = newHeight;
-                            window.frameElement.style.height = newHeight + 'px';
-                        }
-                        isUpdating = false;
                     });
                 }
 
                 window.addEventListener('load', function() {
-                    updateHeight();
-                    setTimeout(updateHeight, 200);
-                    setTimeout(updateHeight, 1000);
+                    updateHeight('load');
+                    setTimeout(function() { updateHeight('load'); }, 200);
+                    setTimeout(function() { updateHeight('load'); }, 800);
                 });
-                window.addEventListener('resize', updateHeight);
+                // 仅在宽度真正变化（例如窗口缩放、进入/退出全屏）时重算高度；
+                // 忽略设置 iframe.style.height 自己触发的纯高度 resize，彻底阻断 100vh 自增循环。
+                window.addEventListener('resize', function() {
+                    var currentWidth = window.innerWidth || 0;
+                    if (currentWidth && currentWidth !== lastViewportWidth) {
+                        lastViewportWidth = currentWidth;
+                        rapidGrowStreak = 0;
+                        updateHeight('width');
+                    }
+                });
                 window.addEventListener('click', function(event) {
+                    lastUserActionAt = Date.now();
+                    rapidGrowStreak = 0;
                     var slashTarget = event.target && event.target.closest && event.target.closest('[data-slash]');
                     if (slashTarget) {
                         event.preventDefault();
@@ -1634,20 +1691,20 @@
                     var start = Date.now();
                     var tick = function() {
                         if (Date.now() - start >= 600) return;
-                        updateHeight();
+                        updateHeight('click');
                         requestAnimationFrame(tick);
                     };
                     tick();
                 });
                 window.addEventListener('DOMContentLoaded', function() {
                     document.querySelectorAll('img').forEach(function(img) {
-                        img.addEventListener('load', updateHeight);
+                        img.addEventListener('load', function() { updateHeight('img'); });
                     });
                     document.addEventListener('load', function(event) {
-                        if (event && event.target && event.target.tagName === 'IMG') updateHeight();
+                        if (event && event.target && event.target.tagName === 'IMG') updateHeight('img');
                     }, true);
                     if (window.MutationObserver && document.body) {
-                        var mo = new MutationObserver(updateHeight);
+                        var mo = new MutationObserver(function() { updateHeight('mutation'); });
                         mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'hidden', 'open'] });
                     }
                     // 卡片里的记忆引用 [M12]：借父页面同一套处理加角标，点击回到父页面打开判断依据。
@@ -1661,15 +1718,15 @@
                             if (cite) citations.open(cite.getAttribute('data-memory-nos'));
                         });
                     }
-                    updateHeight();
+                    updateHeight('dom');
                 });
                 if (window.ResizeObserver) {
-                    var ro = new ResizeObserver(updateHeight);
+                    var ro = new ResizeObserver(function() { updateHeight('ro'); });
                     if (document.body) ro.observe(document.body);
                 } else {
-                    setInterval(updateHeight, 1000);
+                    setInterval(function() { updateHeight('timer'); }, 1000);
                 }
-                if (document.readyState === 'complete') updateHeight();
+                if (document.readyState === 'complete') updateHeight('complete');
             <\/script>
         `;
 
@@ -1677,23 +1734,32 @@
         const trimmed = content.trim();
         if (/^\s*(<!doctype|<html)/i.test(trimmed)) {
             const headRegex = /<head(\s[^>]*)?>/i;
+            const headCloseRegex = /<\/head\s*>/i;
             const htmlRegex = /<html(\s[^>]*)?>/i;
             if (headRegex.test(content)) {
-                return content.replace(headRegex, match => match + metaViewport + resetStyle + jqueryScript + scriptShim);
+                let injected = content.replace(headRegex, match => match + metaViewport + jqueryScript + scriptShim);
+                // 把 resetStyle 放在 </head> 之前，确保 html/body { height: auto !important; min-height: 0 !important }
+                // 优先级高于卡片自带的 body { min-height: 100vh }，防止 100vh 撑高死循环。
+                if (headCloseRegex.test(injected)) {
+                    injected = injected.replace(headCloseRegex, match => resetStyle + match);
+                } else {
+                    injected = injected.replace(headRegex, match => match + resetStyle);
+                }
+                return injected;
             }
             if (htmlRegex.test(content)) {
-                return content.replace(htmlRegex, match => match + '<head>' + metaViewport + resetStyle + jqueryScript + scriptShim + '</head>');
+                return content.replace(htmlRegex, match => match + '<head>' + metaViewport + jqueryScript + scriptShim + resetStyle + '</head>');
             }
-            return metaViewport + resetStyle + jqueryScript + scriptShim + content;
+            return metaViewport + jqueryScript + scriptShim + resetStyle + content;
         }
 
         return `<!DOCTYPE html>
 <html>
 <head>
 ${metaViewport}
-${resetStyle}
 ${jqueryScript}
 ${scriptShim}
+${resetStyle}
 </head>
 <body>
 ${content}
@@ -1708,25 +1774,13 @@ ${content}
         iframe.className = `w-full ${bgClass} block executable-html-frame ${extraClass}`.trim();
         if (prefersTransparent) iframe.setAttribute('allowtransparency', 'true');
         iframe.style.height = 'auto';
+        iframe.style.minHeight = '0';
         iframe.style.overflow = 'hidden';
-        iframe.style.transition = 'height 0.2s ease-out';
         iframe.style.margin = '0';
         iframe.style.padding = '0';
         iframe.setAttribute('scrolling', 'no');
         iframe.setAttribute('sandbox', htmlIframeSandbox);
         iframe.setAttribute('allow', 'clipboard-read; clipboard-write; fullscreen; autoplay; encrypted-media; picture-in-picture');
-        iframe.onload = function () {
-            try {
-                setTimeout(() => {
-                    if (this.contentWindow && this.contentWindow.document) {
-                        const doc = this.contentWindow.document;
-                        this.style.height = Math.max(doc.body.scrollHeight, doc.documentElement.scrollHeight) + 'px';
-                    }
-                }, 100);
-            } catch (error) {
-                console.warn('Failed to resize iframe:', error);
-            }
-        };
         iframe.srcdoc = buildExecutableHtmlDocument(rawHtml);
         return iframe;
     };

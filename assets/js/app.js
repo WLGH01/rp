@@ -10217,21 +10217,38 @@ let removedProviderConfigCleared = false;
             return Promise.resolve();
         };
 
+        const refreshFullscreenLayout = () => {
+            syncMobileVisualViewport({ force: true });
+            requestAnimationFrame(() => {
+                window.dispatchEvent(new Event('resize'));
+            });
+        };
+
         const toggleChatFullscreen = async () => {
             try {
                 if (getNativeFullscreenElement()) {
                     isChatFullscreen.value = false;
                     await exitNativeFullscreen();
+                    refreshFullscreenLayout();
                     return;
                 }
-                const fullscreenTarget = document.documentElement || document.body;
-                if (!fullscreenTarget || (!fullscreenTarget.requestFullscreen && !fullscreenTarget.webkitRequestFullscreen)) {
-                    showToast('当前浏览器不支持全屏', 'warning');
+                if (isChatFullscreen.value) {
+                    isChatFullscreen.value = false;
+                    refreshFullscreenLayout();
                     return;
                 }
                 closeNavigation();
                 isChatFullscreen.value = true;
-                await requestNativeFullscreen(fullscreenTarget);
+                const fullscreenTarget = document.documentElement || document.body;
+                if (fullscreenTarget && (fullscreenTarget.requestFullscreen || fullscreenTarget.webkitRequestFullscreen)) {
+                    try {
+                        await requestNativeFullscreen(fullscreenTarget);
+                    } catch (nativeErr) {
+                        // 原生全屏被拒绝或不支持时（如部分移动浏览器/WebView），保留页内铺满全屏
+                        console.warn('Native fullscreen unavailable, using viewport fullscreen:', nativeErr);
+                    }
+                }
+                refreshFullscreenLayout();
             } catch (err) {
                 isChatFullscreen.value = !!getNativeFullscreenElement();
                 console.error('Toggle fullscreen failed:', err);
@@ -10241,6 +10258,7 @@ let removedProviderConfigCleared = false;
 
         const syncChatFullscreenState = () => {
             isChatFullscreen.value = !!getNativeFullscreenElement();
+            refreshFullscreenLayout();
         };
 
         const copyMessage = (content) => {
