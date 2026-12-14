@@ -3279,12 +3279,15 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
 @media (min-width: 769px) {
     .standard-message-row,
     .immersive-message-row { justify-content: center !important; }
-    .centered-message-shell { width: clamp(640px, 50vw, 1000px); max-width: 94vw !important; }
+    .centered-message-shell {
+        width: clamp(640px, 50vw, 1000px) !important;
+        max-width: min(94vw, clamp(640px, 50vw, 1000px)) !important;
+    }
     .app-native-fullscreen .centered-message-shell,
     html:fullscreen #app .centered-message-shell,
     html:-webkit-full-screen #app .centered-message-shell {
-        width: min(92vw, 1400px);
-        max-width: 92vw !important;
+        width: min(92vw, 1400px) !important;
+        max-width: min(92vw, 1400px) !important;
     }
     .immersive-message-shell { justify-content: center; }
     .immersive-message-column { width: 100%; align-items: flex-start !important; }
