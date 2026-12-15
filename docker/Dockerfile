@@ -22,7 +22,7 @@ RUN apk add --no-cache nodejs bash curl ca-certificates tar libstdc++ libgcc \
 # 通过 Google 官方安装脚本内置 Antigravity CLI（agy，官方自动匹配 linux_amd64_musl / linux_arm64_musl 并校验 SHA-512），
 # 让 Unraid / Docker 容器开箱即可使用原生 Google Antigravity ACP Provider。
 # 变更 AGY_CACHE_BUST 默认值（或构建时传入 --build-arg AGY_CACHE_BUST=...）即可打破旧层缓存，拉取最新官方 agy。
-ARG AGY_CACHE_BUST=2026-12-04-1.5.24
+ARG AGY_CACHE_BUST=2026-12-15-1.5.31
 RUN echo "Installing official agy CLI (cache-bust=${AGY_CACHE_BUST})..." \
     && curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin \
     && rm -rf /root/.cache/antigravity \
