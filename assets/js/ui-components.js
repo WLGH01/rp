@@ -2504,6 +2504,7 @@
             defaultRolloverPrompt: { type: String, default: '' },
             acpState: { type: Object, default: () => ({}) },
             acpCacheFreshness: { type: Object, default: () => ({}) },
+            latestAcpBody: { type: Object, default: null },
             acpSettings: { type: Object, default: () => ({}) },
             acpRolloverStats: { type: Object, default: () => ({}) },
             acpRolloverBusy: { type: Boolean, default: false },
@@ -2525,7 +2526,7 @@
             'update:page', 'update:help-topic', 'update:console-tab',
             'refresh-acp-quota', 'refresh-acp-usage', 'refresh-acp-status', 'refresh-acp-sessions',
             'reconnect-acp', 'reset-acp-session', 'toggle-fresh-acp-chat', 'set-acp-session-policy', 'set-acp-trailing-dedup',
-            'update:acp-trailing-interval', 'update:acp-compat-prefill', 'toggle-acp-keepalive-now',
+            'update:acp-body-enabled', 'update:acp-body-target', 'update:acp-trailing-interval', 'update:acp-compat-prefill', 'toggle-acp-keepalive-now',
             'update:acp-auto-rollover', 'update:acp-rollover-interval', 'update:acp-rollover-keep', 'update:acp-rollover-prompt',
             'run-acp-rollover', 'edit-acp-rollover', 'undo-acp-rollover',
             'inspect-acp-prompt', 'close-acp-prompt-inspector',
@@ -3087,6 +3088,16 @@
                         </ul>
                     </section>
 
+                    <section v-if="latestAcpBody || acpSettings.acpBodyEnabled" class="usage-acp-card" aria-label="正文字数">
+                        <div class="usage-acp-card__head">
+                            <strong>当前聊天 · 上轮 ACP 正文字数</strong>
+                            <span v-if="latestAcpBody">{{ formatCount(latestAcpBody.bodyHan) }} 汉字
+                                <small v-if="latestAcpBody.bodyTarget">（目标 {{ latestAcpBody.bodyTarget }}）</small>
+                            </span>
+                            <span v-else>暂无记录</span>
+                        </div>
+                    </section>
+
                     <!-- ACP 状态、缓存保鲜估算与官方额度卡 -->
                     <section v-if="showAcpConsoleCard" class="usage-acp-card" aria-label="ACP 缓存与额度状态">
                         <div class="usage-acp-card__head">
@@ -3319,6 +3330,7 @@
                                     <dl class="usage-row__stats">
                                         <div><dt><i class="usage-swatch usage-tone--input"></i>输入</dt><dd>{{ formatCount(getUncachedInput(item.record)) }}</dd></div>
                                         <div><dt><i class="usage-swatch usage-tone--cache"></i>缓存</dt><dd :class="{ 'is-empty': !(item.record.cacheReadTokens > 0) }">{{ item.record.cacheReadTokens > 0 ? formatCount(item.record.cacheReadTokens) : '—' }}</dd></div>
+                                        <div v-if="item.record.bodyHan != null"><dt>正文字数</dt><dd>{{ formatCount(item.record.bodyHan) }} 汉字<span v-if="item.record.bodyTarget">（目标 {{ item.record.bodyTarget }}）</span></dd></div>
                                         <div><dt><i class="usage-swatch usage-tone--output"></i>输出</dt><dd>{{ formatCount(item.record.outputTokens) }}</dd></div>
                                         <div v-if="item.record.reasoningTokens > 0"><dt>思考</dt><dd>{{ formatCount(item.record.reasoningTokens) }}</dd></div>
                                         <div v-else class="usage-row__stat-cost" :title="item.record.usageGroup ? '计费分组：' + item.record.usageGroup : ''">
@@ -3458,6 +3470,23 @@
                         <p class="usage-control-desc">
                             只处理新增消息旁和末尾的系统注记，按空行分段比对。关闭时每轮全发，平衡保留短注记和关键格式，完全去重只发未见段落。刷新会在本分支下轮重发这些注记，不会重发全部预设或延长连接时间。
                         </p>
+                    </section>
+
+                    <section class="usage-acp-card" aria-label="正文字数控制">
+                        <div class="usage-acp-card__head">
+                            <label class="usage-debug-switch">
+                                <input type="checkbox" :checked="acpSettings.acpBodyEnabled"
+                                    @change="$emit('update:acp-body-enabled', $event.target.checked)">
+                                <strong>正文字数控制</strong>
+                            </label>
+                            <label class="usage-control-inline-input">
+                                <span>每轮新增正文目标</span>
+                                <input type="number" min="1" max="100000" step="1" style="width: 6rem" :value="acpSettings.acpBodyTarget"
+                                    @change="$emit('update:acp-body-target', Number($event.target.value)); $event.target.value = acpSettings.acpBodyTarget">
+                                <span>汉字</span>
+                            </label>
+                        </div>
+                        <p class="usage-control-desc">开启后，每轮在尾注去重后追加提醒，不截断回复。思维链、变量更新和生图标签完整保留，不计入字数。</p>
                     </section>
 
                     <!-- 长会话总结与归档 -->

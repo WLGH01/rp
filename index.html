@@ -14,13 +14,13 @@
     <!-- <link rel="icon" href="logo.jpg" type="image/jpeg"> -->
     <!-- 全部第三方资源已固化到 assets/vendor/，离线可用，不访问任何远程 CDN。 -->
     <link href="assets/vendor/fonts/lora.css" rel="stylesheet">
-    <script src="assets/vendor/tailwind/tailwind-play.js"></script>
-    <script src="assets/vendor/vue/vue.global.prod.js"></script>
-    <script src="assets/vendor/marked/marked.min.js"></script>
-    <script src="assets/vendor/dompurify/purify.min.js"></script>
-    <script src="assets/vendor/sortablejs/Sortable.min.js"></script>
+    <script defer src="assets/vendor/tailwind/tailwind-play.js"></script>
+    <script defer src="assets/vendor/vue/vue.global.prod.js"></script>
+    <script defer src="assets/vendor/marked/marked.min.js"></script>
+    <script defer src="assets/vendor/dompurify/purify.min.js"></script>
+    <script defer src="assets/vendor/sortablejs/Sortable.min.js"></script>
     <!-- 色板 token 统一由 theme.css 定义，tailwind-theme.js 把 Tailwind 的色阶指过去。 -->
-    <script src="assets/js/tailwind-theme.js"></script>
+    <script defer src="assets/js/tailwind-theme.js"></script>
     <link rel="stylesheet" href="assets/css/styles.css">
     <link rel="stylesheet" href="assets/css/theme.css">
 </head>
@@ -57,7 +57,7 @@
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.536 8.464a5 5 0 010 7.072M18.364 5.636a9 9 0 010 12.728M6 10v4a1 1 0 001 1h2l3.5 3.5V5.5L9 9H7a1 1 0 00-1 1z"></path>
         </symbol>
     </svg>
-    <div class="entry-transition" aria-hidden="true">
+    <div class="entry-transition" role="status" aria-live="polite">
         <div class="entry-transition-brand">
             <div class="entry-transition-book">
                 <svg viewBox="0 0 64 48" fill="none" aria-hidden="true">
@@ -74,6 +74,8 @@
                 <span class="entry-logo-rp">RP</span>
                 <span class="entry-logo-hub">HUB</span>
             </div>
+            <div class="entry-transition-status">正在加载工作区…</div>
+            <noscript>请启用 JavaScript 后刷新页面。</noscript>
         </div>
     </div>
 
@@ -1097,6 +1099,13 @@
                                             <span v-else></span>
                                             <span v-if="apiQuotaSnapshots.deepseek?.updatedAt">更新于 {{ formatShortClockTime(apiQuotaSnapshots.deepseek.updatedAt) }}</span>
                                         </div>
+                                    </div>
+
+                                    <div v-if="latestAcpBody" class="flex items-center justify-between rounded-xl bg-gray-50 px-3 py-2 text-xs text-gray-600">
+                                        <span>当前聊天 · 上轮 ACP 正文字数</span>
+                                        <strong class="tabular-nums">{{ formatTokenCount(latestAcpBody.bodyHan) }} 汉字
+                                            <small v-if="latestAcpBody.bodyTarget">（目标 {{ latestAcpBody.bodyTarget }}）</small>
+                                        </strong>
                                     </div>
 
                                     <!-- Token & Cache Hit Rate Section (Split: 当前聊天 / 全部聊天 × 当前模型 / 全部模型) -->
@@ -5211,6 +5220,8 @@
                             @set-acp-session-policy="setAcpSessionPolicy($event)"
                             @set-acp-trailing-dedup="setAcpTrailingDedupMode($event)"
                             @update:acp-trailing-interval="settings.acpTrailingRefreshInterval = $event; sanitizeAcpNumberSettings()"
+                            @update:acp-body-enabled="settings.acpBodyEnabled = $event"
+                            @update:acp-body-target="settings.acpBodyTarget = normalizeBodyTarget($event)"
                             @update:acp-compat-prefill="settings.acpCompatAssistantPrefill = $event"
                             @toggle-acp-keepalive-now="toggleAcpKeepAliveNow()"
                             @update:acp-auto-rollover="settings.acpAutoRolloverEnabled = $event"
@@ -5348,7 +5359,7 @@
                 :model-breakdown="tokenUsageModelBreakdown" :chat-breakdown="tokenUsageChatBreakdown" :trend="tokenUsageTrend"
                 :time-filter="tokenUsageTimeFilter"
                 :show-time-filter="showTokenUsageTimeFilter" :time-filter-label="tokenUsageTimeFilterLabel"
-                :time-filter-options="tokenUsageTimeFilterOptions" :stats="tokenUsageStats"
+                :time-filter-options="tokenUsageTimeFilterOptions" :stats="tokenUsageStats" :latest-acp-body="latestAcpBody"
                 :filtered-count="filteredTokenUsageHistory.length" :records="displayedTokenUsageHistory"
                 :page="tokenUsagePage" :page-count="tokenUsagePageCount" :help-topic="settingsHelpTopic"
                 :format-aggregate="formatTokenAggregate" :format-count="formatTokenCount"
@@ -5375,6 +5386,8 @@
                 @set-acp-session-policy="setAcpSessionPolicy($event)"
                 @set-acp-trailing-dedup="setAcpTrailingDedupMode($event)"
                 @update:acp-trailing-interval="settings.acpTrailingRefreshInterval = $event; sanitizeAcpNumberSettings()"
+                @update:acp-body-enabled="settings.acpBodyEnabled = $event"
+                @update:acp-body-target="settings.acpBodyTarget = normalizeBodyTarget($event)"
                 @update:acp-compat-prefill="settings.acpCompatAssistantPrefill = $event"
                 @toggle-acp-keepalive-now="toggleAcpKeepAliveNow()"
                 @update:acp-auto-rollover="settings.acpAutoRolloverEnabled = $event"

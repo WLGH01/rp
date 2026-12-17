@@ -64,8 +64,9 @@
             charSessionCache.clear();
             return;
         }
-        charSessionInFlight.delete(key);
-        charSessionCache.delete(key);
+        const characterKey = key.split('::branch::')[0];
+        charSessionInFlight.delete(characterKey);
+        charSessionCache.delete(characterKey);
     };
 
     const fetchCharacterSession = async (charUuid, { force = false } = {}) => {
@@ -76,9 +77,17 @@
             if (cached) return cached;
         }
         if (charSessionInFlight.has(key)) return charSessionInFlight.get(key);
-        const promise = apiRequest(`/v1/character-session/${encodeURIComponent(key)}`, { timeoutMs: 30_000 })
+        // 大会话只供当前视图使用，切卡后允许回收，避免 LRU 驻留多份长聊天。
+        let cacheable = false;
+        const promise = apiRequest(`/v1/character-session/${encodeURIComponent(key)}`, {
+            timeoutMs: 30_000,
+            onResponseSize: length => { cacheable = length <= 1024 * 1024; }
+        })
             .then((res) => {
-                if (charSessionInFlight.get(key) === promise) setCachedCharSession(key, res);
+                if (charSessionInFlight.get(key) === promise) {
+                    if (cacheable) setCachedCharSession(key, res);
+                    else charSessionCache.delete(key);
+                }
                 return res;
             })
             .finally(() => {
@@ -88,7 +97,7 @@
         return promise;
     };
 
-    const apiRequest = async (pathname, { method = 'GET', body, headers = {}, timeoutMs = 45_000, signal } = {}) => {
+    const apiRequest = async (pathname, { method = 'GET', body, headers = {}, timeoutMs = 45_000, signal, onResponseSize } = {}) => {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         const onExternalAbort = () => controller.abort();
@@ -108,6 +117,7 @@
                 signal: controller.signal
             });
             const text = await res.text();
+            onResponseSize?.(text.length);
             let data = null;
             try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
             if (!res.ok) {

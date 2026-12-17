@@ -9,9 +9,9 @@ export { perfHelpers, regexGroups, characterSort, createCustomSelectComponent };
 
 if (typeof window !== 'undefined') {
     window.RPHubModules = Object.freeze({
-        perf: Object.freeze(perfHelpers),
-        regexGroups: Object.freeze(regexGroups),
-        characterSort: Object.freeze(characterSort),
+        perf: Object.freeze({ ...perfHelpers }),
+        regexGroups: Object.freeze({ ...regexGroups }),
+        characterSort: Object.freeze({ ...characterSort }),
         createCustomSelectComponent
     });
     if (!window.RPHubCustomSelect && window.Vue) {

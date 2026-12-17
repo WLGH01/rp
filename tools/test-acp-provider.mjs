@@ -794,14 +794,14 @@ rl.on('line', (line) => {
             const tFile = path.join(tDir, 'transcript.jsonl');
             // 模拟 agy acp 场景：ACP usage 未返回 cachedReadTokens（或完全省略 usage），真实命中在 transcript.jsonl
             if (sess.turns === 1) {
-                fs.appendFileSync(tFile, JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 18000, cache_read_tokens: 0, output_tokens: 200 }) + '\\n', 'utf8');
+                fs.appendFileSync(tFile, JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 18000, cache_read_tokens: 0, output_tokens: 1200 }) + '\\n', 'utf8');
             } else {
                 fs.appendFileSync(tFile, JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 150, cache_read_tokens: 18000, output_tokens: 50 }) + '\\n', 'utf8');
                 fs.appendFileSync(tFile, JSON.stringify({ step_index: 6, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 300, cache_read_tokens: 18200, output_tokens: 120 }) + '\\n', 'utf8');
             }
             setTimeout(() => {
                 send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } } } });
-                send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 1000, cachedReadTokens: 0, outputTokens: 170, totalTokens: 1170 } } });
+                send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 1000, cachedReadTokens: 0, ...(sess.turns === 1 ? { outputTokens: 10000, thoughtTokens: 900 } : {}) } } });
             }, 20);
             return;
         }
@@ -1114,6 +1114,13 @@ vm.runInContext(await fs.readFile(path.join(ROOT, 'assets/js/api-utils.js'), 'ut
 vm.runInContext(await fs.readFile(path.join(ROOT, 'assets/js/acp-provider.js'), 'utf8'), frontendSandbox, { filename: 'acp-provider.js' });
 
 const acpFrontend = frontendSandbox.window.RPHubAcpProvider;
+
+check('正文字数只统计正文汉字，忽略思考里的示例和其他输出区块', () => {
+    const extras = '<thinking><content>示例</content></thinking>image###雨夜###<UpdateVariable>更新</UpdateVariable>';
+    assert.equal(acpFrontend.countBodyHan(extras + '你好，ABC123！'), 2);
+    assert.equal(acpFrontend.countBodyHan('前言<content>春' + extras + '风</content><content>来</content>尾声'), 3);
+    assert.equal(acpFrontend.countBodyHan(extras), 0);
+});
 const acpEndpoint = `http://127.0.0.1:${serverPort}/v1/acp`;
 
 try {
@@ -1138,6 +1145,7 @@ try {
         const result = await acpFrontend.requestChatCompletion({
             endpoint: acpEndpoint,
             conversationKey: 'web-char::main',
+            bodyTarget: 1500,
             model: 'gemini-4-neon-high',
             reasoningEffort: 'high',
             stream: true,
@@ -1146,7 +1154,11 @@ try {
                 { role: 'user', content: '测试流式正文输出' }
             ],
             onDelta: delta => deltas.push(delta),
-            onUsage: usage => { reportedUsage = usage; }
+            onUsage: (usage, metrics) => {
+                reportedUsage = usage;
+                assert.equal(metrics.bodyTarget, 1500);
+                assert.ok(Number.isInteger(metrics.bodyHan));
+            }
         });
         assert.equal(result.isStream, true);
         assert.ok(result.content.includes('gemini-4-neon-high|t1'));
@@ -1507,6 +1519,10 @@ try {
             });
             assert.equal(r1.usage.prompt_tokens_details.cached_tokens, 0);
             assert.equal(r1.usage.prompt_tokens, 18000);
+            // 回补缓存时，部分日志中的 1200 不能覆盖整轮上报的 10000。
+            assert.equal(r1.usage.completion_tokens, 10000);
+            assert.equal(r1.usage.completion_tokens_details.reasoning_tokens, 900);
+            assert.equal(r1.usage.total_tokens, 28000);
 
             const r2 = await transcriptBridge.runChatTurn({
                 conversationKey: 'transcript-cache::main',
@@ -1888,7 +1904,13 @@ check('planAcpTurn 段落级语义尾注去重、compatAssistantPrefill 剥离�
         { role: 'user', content: '第一句' },
         { role: 'system', content: `${longStatic}\n\n${dynamicPart1}` }
     ];
-    const p1 = planAcpTurn({ messages: turn1Messages, trailingDedupMode: 'full' });
+    const firstPrompt = bodyTarget => planAcpTurn({ messages: turn1Messages, trailingDedupMode: 'full', bodyTarget });
+    for (const invalid of [undefined, 0, -1, 1.5, '1500', 100001]) {
+        assert.doesNotMatch(firstPrompt(invalid).promptBlocks[0].text, /本轮正文字数/);
+    }
+    const p1 = firstPrompt(1500);
+    assert.match(p1.promptBlocks[0].text, /本轮新增正文以 1500 个汉字/);
+    assert.deepEqual(p1.sentSystemNoteHashes, firstPrompt(0).sentSystemNoteHashes);
     const nextPrefix = computeNextConfirmedPrefix({
         dialogueEntries: p1.dialogueEntries,
         assistantText: '助手第一句回复'
@@ -1915,11 +1937,14 @@ check('planAcpTurn 段落级语义尾注去重、compatAssistantPrefill 剥离�
         messages: turn2Messages,
         previousSession: prevSession,
         trailingDedupMode: 'full',
+        bodyTarget: 1500,
         compatAssistantPrefill: true
     });
     assert.equal(p2.mode, 'reuse', '开启 compatAssistantPrefill 后末尾预填不得破坏增量复用');
     assert.equal(p2.prefillStripped, true);
     const p2Text = p2.promptBlocks[0].text;
+    assert.equal(p2Text.split('[本轮正文字数]').length, 2);
+    assert.ok(p2Text.indexOf('[本轮正文字数]') > p2Text.indexOf('[Prefill Hint]'));
     assert.ok(!p2Text.includes('静态规则段落A'), '已发送过的静态段落应被段落级去重剔除');
     assert.ok(!p2Text.includes(dynamicPart1), '已发送过的旧动态段落应被剔除');
     assert.ok(p2Text.includes(dynamicPart2), '本轮新增的动态段落必须保留');

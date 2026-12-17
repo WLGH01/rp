@@ -928,6 +928,8 @@
                 chatLabel: String(meta.chatLabel || ''),
                 isStream: meta.isStream === true,
                 durationMs: Number.isFinite(meta.durationMs) ? Math.max(0, meta.durationMs) : null,
+                bodyHan: Number.isInteger(meta.bodyHan) ? meta.bodyHan : null,
+                bodyTarget: meta.bodyTarget || 0,
                 outputCharacters: Number.isFinite(meta.outputCharacters) ? Math.max(0, meta.outputCharacters) : null,
                 ttftMs: Number.isFinite(meta.ttftMs) ? Math.max(0, Math.round(meta.ttftMs)) : null,
                 generationMs: Number.isFinite(meta.generationMs) ? Math.max(0, Math.round(meta.generationMs)) : null,

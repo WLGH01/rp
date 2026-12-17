@@ -59,7 +59,18 @@ try {
     assert.equal((await a.adapter.getStoredValue('characters')).length, 2);
     const scope = 'b::branch::demo';
     const save = (d, text) => d.adapter.setScopedStoredValue('chat', scope, text.map(content => ({ role: 'user', content })));
+    await a.adapter.setScopedStoredValue('branches', 'b', { activeBranchId: 'demo' });
     await save(a, ['one', 'two', 'three']);
+    const snapshot = await a.client.fetchCharacterSession('b');
+    assert.equal(snapshot.scopeId, scope);
+    assert.equal(snapshot.chat.length, 3);
+    assert.equal(await a.client.fetchCharacterSession('b'), snapshot);
+    a.client.invalidateCharacterSession(scope);
+    assert.notEqual(await a.client.fetchCharacterSession('b'), snapshot);
+    await a.adapter.setScopedStoredValue('chat', 'a', [{ role: 'user', content: 'x'.repeat(1024 * 1024) }]);
+    const large = await a.client.fetchCharacterSession('a');
+    assert.equal(large.chat[0].content.length, 1024 * 1024);
+    assert.ok(await a.client.fetchCharacterSession('a') !== large, '大聊天不应留在切卡缓存');
     const page = await b.adapter.getChatMessagesPage(scope, { limit: 1, beforeSeq: 2 });
     assert.equal(page.data.length, 1);
     assert.equal(page.data[0].content, 'two');

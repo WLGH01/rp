@@ -658,6 +658,8 @@ const app = createApp({
             acpDeduplicateTrailingNotes: false,
             acpTrailingDedupMode: 'off',
             acpTrailingRefreshInterval: 5,
+            acpBodyEnabled: false,
+            acpBodyTarget: 1500,
             // 会话保鲜策略：sticky（常规增量）| auto_clean（严格校验）| stateless（每轮无状态）
             acpSessionPolicy: 'sticky',
             // 兼容末尾 assistant 预填（开启后自动剥离末尾预填，避免增量引擎误判历史分叉）
@@ -1842,6 +1844,7 @@ let removedProviderConfigCleared = false;
             const labels = { sticky: '常规增量（推荐）', auto_clean: '严格校验', stateless: '每轮无状态（实验）' };
             showToast(`已切换会话保鲜策略：${labels[next]}`, 'success');
         };
+        const normalizeBodyTarget = value => Number.isSafeInteger(value) && value > 0 && value <= 100000 ? value : 1500;
         const sanitizeAcpNumberSettings = () => {
             const parsedRefresh = Math.round(Number(settings.acpTrailingRefreshInterval));
             settings.acpTrailingRefreshInterval = Number.isFinite(parsedRefresh) ? Math.max(0, Math.min(50, parsedRefresh)) : 0;
@@ -4153,6 +4156,7 @@ let removedProviderConfigCleared = false;
                     resetSession: Boolean(rest.resetSession) || !isMainChat || (type === 'chat' && pendingFreshAcpChats.has(conversationKey)),
                     sessionPolicy: isMainChat ? String(settings.acpSessionPolicy || 'sticky') : 'stateless',
                     deduplicateTrailingNotes: isMainChat && settings.acpTrailingDedupMode !== 'off',
+                    bodyTarget: isMainChat && settings.acpBodyEnabled ? settings.acpBodyTarget : 0,
                     trailingDedupMode: isMainChat ? String(settings.acpTrailingDedupMode || 'off') : 'off',
                     trailingRefreshInterval: isMainChat ? Math.max(0, Math.min(50, Math.round(Number(settings.acpTrailingRefreshInterval) || 0))) : 0,
                     compatAssistantPrefill: isMainChat && Boolean(settings.acpCompatAssistantPrefill),
@@ -4202,7 +4206,8 @@ let removedProviderConfigCleared = false;
                             characterId: reqCharacterId,
                             storyScopeId: reqStoryScopeId,
                             chatLabel: isMainChat ? String(currentCharacter.value?.name || '') : '辅助任务',
-                            ...metrics
+                            ...metrics,
+                            bodyHan: isMainChat ? metrics?.bodyHan : null
                         });
                     }
                 }).then(result => {
@@ -4690,6 +4695,8 @@ let removedProviderConfigCleared = false;
                     }
                 }
                 settings.fontSize = normalizeFontSize(settings.fontSize);
+                settings.acpBodyEnabled = settings.acpBodyEnabled === true;
+                settings.acpBodyTarget = normalizeBodyTarget(settings.acpBodyTarget);
                 settings.acpDeduplicateTrailingNotes = Boolean(settings.acpDeduplicateTrailingNotes);
                 if (!['off', 'balanced', 'full'].includes(String(settings.acpTrailingDedupMode || ''))) {
                     settings.acpTrailingDedupMode = settings.acpDeduplicateTrailingNotes ? 'full' : 'off';
@@ -14552,6 +14559,10 @@ let removedProviderConfigCleared = false;
             if (savedChat === undefined && storyScopeId === char?.uuid && Number.isInteger(fallbackIndex)) {
                 savedChat = await getStoredChatHistoryWithRetry(fallbackIndex);
             }
+            return restoreChatMessages(char, savedChat);
+        };
+
+        const restoreChatMessages = (char, savedChat) => {
             if (savedChat === undefined) return createInitialChatHistory(char);
             if (!Array.isArray(savedChat)) {
                 throw new TypeError('保存的聊天记录格式不是数组');
@@ -14577,6 +14588,10 @@ let removedProviderConfigCleared = false;
         const readStoryBranchesForCharacter = async (char) => {
             if (!getMainDb()) await initDB();
             const saved = char?.uuid ? await getScopedStoredValue('branches', char.uuid) : null;
+            return restoreBranchState(char, saved);
+        };
+
+        const restoreBranchState = (char, saved) => {
             const branches = normalizeStoryBranches(char, saved);
             const requestedActiveId = String(saved?.activeBranchId || STORY_BRANCH_MAIN_ID);
             const activeBranchId = branches.some(branch => branch.id === requestedActiveId)
@@ -16138,6 +16153,12 @@ let removedProviderConfigCleared = false;
             String(buildStoryBranchScopeId(currentCharacter.value?.uuid, activeStoryBranchId.value) || '')
         ));
 
+        const latestAcpBody = computed(() => {
+            const scope = currentChatUsageScopeId.value;
+            return scope ? tokenUsageHistory.value.find(record =>
+                record.storyScopeId === scope && Number.isInteger(record.bodyHan)) || null : null;
+        });
+
         // Token 统计按「当前聊天 / 全部聊天」+「当前模型 / 全部模型」+ 时间范围筛选
         const chatUsageScopedRecords = computed(() => {
             let list = chatUsageTimeScopedHistory.value;
@@ -16507,6 +16528,7 @@ let removedProviderConfigCleared = false;
 
         const isVisibleCardOverlayElement = (el) => {
             if (!el || el.nodeType !== 1) return false;
+            if (el.classList.contains('entry-transition')) return false;
             if (el.id === 'app' || el.id === 'rphub-overlay-guard' || el.id === 'tavern-helper-runtime-host') return false;
             if (el.id === 'wdhyl-uni-frame') {
                 return !el.classList.contains('wdhyl-hidden') && window.getComputedStyle(el).display !== 'none';
@@ -17305,22 +17327,42 @@ let removedProviderConfigCleared = false;
                 _isApplyingCharacterScopedData = true;
                 currentCharacterIndex.value = lastActiveCharacterId.value;
                 resetChatRenderWindow();
-                // 恢复上次活跃角色前必须先拉取完整角色卡详情，避免仅用摘要态导致开场白/角色世界书/角色正则缺失
-                const char = (await ensureCharacterDetailLoaded(currentCharacterIndex.value))
-                    || characters.value[currentCharacterIndex.value];
-
-                // Load Chat History for this character
+                let char = characters.value[currentCharacterIndex.value];
+                let session = null;
                 try {
+                    const status = document.querySelector('.entry-transition-status');
+                    if (status) status.textContent = '正在恢复上次聊天…';
+                    // 角色摘要已有 UUID，详情与分支、聊天、记忆快照可以同时读取。
+                    const [detail, snapshot] = await Promise.all([
+                        ensureCharacterDetailLoaded(currentCharacterIndex.value),
+                        serverAuth.enabled && char.uuid && serverClient?.fetchCharacterSession
+                            ? serverClient.fetchCharacterSession(char.uuid).catch(() => null)
+                            : null
+                    ]);
+                    char = detail || char;
                     if (!char.uuid) {
                         char.uuid = generateUUID();
                         await saveCharactersNow();
                     }
-                    await loadStoryBranchesForCharacter(char);
-                    chatHistory.value = await loadStoredChatHistory(
-                        char,
-                        currentCharacterIndex.value,
-                        getStoryBranchScopeId(char.uuid)
-                    );
+                    if (snapshot && Array.isArray(snapshot.chat) && snapshot.chat.length &&
+                        Array.isArray(snapshot.memories) && snapshot.revision != null) {
+                        const state = restoreBranchState(char, snapshot.branches);
+                        if (snapshot.scopeId === getStoryBranchScopeId(char.uuid, state.activeBranchId)) {
+                            session = snapshot;
+                            storyBranches.value = state.branches;
+                            activeStoryBranchId.value = state.activeBranchId;
+                            serverClient.acceptChat(session.scopeId, session.revision);
+                            chatHistory.value = restoreChatMessages(char, session.chat);
+                        }
+                    }
+                    // 保留离线、旧版服务端和按旧角色序号迁移空会话的读取路径。
+                    if (!session) {
+                        await loadStoryBranchesForCharacter(char);
+                        chatHistory.value = await loadStoredChatHistory(
+                            char, currentCharacterIndex.value, getStoryBranchScopeId(char.uuid)
+                        );
+                    }
+                    selectedStoryBranchId.value = activeStoryBranchId.value;
                 } catch (error) {
                     console.error('Error loading chat history on restore:', error);
                     currentCharacterIndex.value = -1;
@@ -17337,7 +17379,12 @@ let removedProviderConfigCleared = false;
                 if (char.recentGenerationTimes) recentGenerationTimes.value = JSON.parse(JSON.stringify(char.recentGenerationTimes));
                 else recentGenerationTimes.value = [];
 
-                await loadCharacterMemories(getStoryBranchScopeId(char.uuid), ' on restore');
+                if (session) {
+                    classicMemories.value = numberClassicMemories(prepareClassicMemoriesForRuntime(session.memories));
+                    _classicMemoriesLoaded = true;
+                } else {
+                    await loadCharacterMemories(getStoryBranchScopeId(char.uuid), ' on restore');
+                }
 
                 // Enforce special rules (Nai画图正则 & 自动生图)
                 enforceSpecialRules();
@@ -17351,7 +17398,7 @@ let removedProviderConfigCleared = false;
                 await scrollChatToBottom();
             } else if (characters.value.length > 0) {
                 // Fallback to first character if no last active
-                selectCharacter(0);
+                await selectCharacter(0);
             }
 
             fetchModels();
@@ -17419,11 +17466,12 @@ let removedProviderConfigCleared = false;
                 serverAuth.sseStatus = status;
             });
             // 账号详情/管理员面板在后台异步刷新，不再阻塞主界面与角色卡加载
-            refreshServerAccountInfo().catch(() => {});
+            if (!initialMe?.user) refreshServerAccountInfo().catch(() => {});
             await bootstrapAppData();
+            if (initialMe?.user?.role === 'admin') refreshAdminPanel().catch(() => {});
         };
 
-        onMounted(async () => {
+        const initializeWorkspace = async () => {
             document.addEventListener('fullscreenchange', syncChatFullscreenState);
             document.addEventListener('webkitfullscreenchange', syncChatFullscreenState);
 
@@ -17456,6 +17504,22 @@ let removedProviderConfigCleared = false;
             serverAuth.enabled = false;
             serverAuth.checked = true;
             await bootstrapAppData();
+        };
+
+        onMounted(async () => {
+            try {
+                await initializeWorkspace();
+            } catch (error) {
+                console.error('Workspace initialization failed', error);
+                showToast('初始化失败，请刷新重试', 'error', 6000);
+            } finally {
+                await nextTick();
+                const splash = document.querySelector('.entry-transition');
+                if (splash) {
+                    splash.classList.add('is-ready');
+                    setTimeout(() => splash.remove(), 300);
+                }
+            }
         });
 
         onBeforeUnmount(() => {
@@ -17703,7 +17767,7 @@ let removedProviderConfigCleared = false;
             createStoryBranch, deleteSelectedStoryBranch,
             selectStoryBranchNode, switchStoryBranch, handleStoryRouteNodeClick,
             startStoryRouteDrag, moveStoryRouteDrag, endStoryRouteDrag,
-            tokenUsageHistory, tokenUsagePage, tokenUsagePageCount, tokenUsageFilter, tokenUsageChatScope,
+            latestAcpBody, normalizeBodyTarget, tokenUsageHistory, tokenUsagePage, tokenUsagePageCount, tokenUsageFilter, tokenUsageChatScope,
             tokenUsageModelFilter, showTokenUsageModelFilter, tokenUsageModelFilterLabel, tokenUsageModelOptions, tokenUsageModelBreakdown,
             tokenUsageTimeFilter,
             showTokenUsageTimeFilter, tokenUsageTimeFilterOptions, tokenUsageTimeFilterLabel,

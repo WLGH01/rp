@@ -502,6 +502,7 @@ export const planAcpTurn = ({
     trailingRefreshInterval = 0,
     forceKeepAlive = false,
     compatAssistantPrefill = false,
+    bodyTarget = 0,
     extraTailReminder = ''
 }) => {
     const parsed = splitRphubMessages(messages);
@@ -515,6 +516,12 @@ export const planAcpTurn = ({
         const next = Array.isArray(notes) ? notes.slice() : [];
         if (cleanTailReminder) next.push(`[Tail Reminder]\n${cleanTailReminder}`);
         if (prefillText) next.push(`[Prefill Hint]\nStart your response seamlessly following this prefill:\n${prefillText}`);
+        // 在尾注去重后追加，不写入会话的已发送哈希。
+        if (Number.isSafeInteger(bodyTarget) && bodyTarget > 0 && bodyTarget <= 100000) {
+            next.push('[本轮正文字数]\n本轮新增正文以 ' + bodyTarget + ' 个汉字为目标，尽量接近且不要超过。'
+                + '若有 <content>，只计算其中的正文。标点、思维链、状态栏、变量更新和生图标签均不计入，也不受字数限制。'
+                + '接近目标时自然收束正文，按预设完整保留其他区块，无需输出字数统计。本条仅适用于本轮。');
+        }
         return next;
     };
     // Google Antigravity 上游会对 _meta.antigravity.systemPrompt.append 做严格风控（遇到 COT/长 RP 设定

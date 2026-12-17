@@ -2,6 +2,20 @@
 // Directly speaks to RPHub's native ACP bridge (/api/v1/acp/* or desktop LAN bridge)
 // without any OpenAI API translation layer.
 (function () {
+    // 仅统计副本，先去掉思考中的示例标签，再选取正文。
+    const countBodyHan = (text) => {
+        const clean = String(text || '')
+            .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+            .replace(/<(thinking|think|thought|cot|reasoning|analysis|UpdateVariable|MvuUpdate|VariableUpdate|statusblock|status|details|script|style|acp_summary|tool_call|tool_result)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+            .replace(/<(推演|思考|状态栏|变量更新)>[\s\S]*?(?:<\/\1>|$)/g, '')
+            .replace(/image###[\s\S]*?(?:###|$)/gi, '')
+            .replace(/<(pic|image|img)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+            .replace(/!\[[^\]]*\]\([^)]*\)/g, '');
+        const sections = [...clean.matchAll(/<content\b[^>]*>([\s\S]*?)(?:<\/content\s*>|$)/gi)];
+        const body = sections.length ? sections.map(m => m[1]).join('\n') : clean;
+        return (body.replace(/<\/?[a-z][^>]*>/gi, '').match(/\p{Unified_Ideograph}/gu) || []).length;
+    };
+
     const ACP_PROVIDER_ID = 'antigravity-acp';
     const DEFAULT_ACP_ENDPOINT = '/api/v1/acp';
     const DEFAULT_TIMEOUT_MS = 300000;
@@ -506,6 +520,7 @@
                     resetSession: Boolean(options.resetSession),
                     sessionPolicy: String(options.sessionPolicy || ''),
                     deduplicateTrailingNotes: Boolean(options.deduplicateTrailingNotes),
+                    bodyTarget: options.bodyTarget,
                     trailingDedupMode: String(options.trailingDedupMode || ''),
                     trailingRefreshInterval: Number(options.trailingRefreshInterval) || 0,
                     compatAssistantPrefill: Boolean(options.compatAssistantPrefill),
@@ -749,6 +764,8 @@
                 options.onUsage?.(result.usage, {
                     isStream: result.isStream,
                     durationMs,
+                    bodyHan: countBodyHan(result.content),
+                    bodyTarget: options.bodyTarget || 0,
                     outputCharacters: result.content.length + result.reasoning.length,
                     ttftMs,
                     generationMs: result.generationMs,
@@ -773,6 +790,7 @@
 
     window.RPHubAcpProvider = Object.freeze({
         ACP_PROVIDER_ID,
+        countBodyHan,
         DEFAULT_ACP_ENDPOINT,
         AUTH_METHOD_LABELS,
         isAcpProviderId,

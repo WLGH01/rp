@@ -654,7 +654,8 @@ export class AcpRuntimeBridge {
         const outputSum = doneSteps.reduce((sum, s) => sum + (Number(s.output_tokens) || 0), 0);
         const rpcInput = currentNormalized ? Math.max(0, (Number(currentNormalized.prompt_tokens) || 0) - (Number(currentNormalized.prompt_tokens_details?.cached_tokens) || 0)) : 0;
         const finalUncached = uncachedInput || rpcInput;
-        const finalOutput = outputSum || (Number(currentNormalized?.completion_tokens) || 0);
+        // 补缓存时日志可能只写入了部分步骤，优先保留本轮 RPC 上报的输出。
+        const finalOutput = Number(currentNormalized?.completion_tokens) || outputSum;
         const finalThought = Number(currentNormalized?.completion_tokens_details?.reasoning_tokens) || 0;
 
         return normalizeAcpUsage({
@@ -1773,6 +1774,7 @@ export class AcpRuntimeBridge {
         resetSession = false,
         sessionPolicy = 'sticky',
         deduplicateTrailingNotes = false,
+        bodyTarget = 0,
         trailingDedupMode = '',
         trailingRefreshInterval = 0,
         compatAssistantPrefill = false,
@@ -1824,6 +1826,7 @@ export class AcpRuntimeBridge {
                 previousSession: existing,
                 resetSession: effectiveReset,
                 deduplicateTrailingNotes: Boolean(deduplicateTrailingNotes),
+                bodyTarget,
                 trailingDedupMode,
                 trailingRefreshInterval,
                 forceKeepAlive: layerTurn.forceKeepAlive,
@@ -1898,6 +1901,7 @@ export class AcpRuntimeBridge {
                             previousSession: null,
                             resetSession: true,
                             deduplicateTrailingNotes: Boolean(deduplicateTrailingNotes),
+                            bodyTarget,
                             trailingDedupMode,
                             trailingRefreshInterval,
                             compatAssistantPrefill: Boolean(compatAssistantPrefill),
@@ -2440,6 +2444,7 @@ export class AcpRuntimeBridge {
                         previousSession: null,
                         resetSession: true,
                         deduplicateTrailingNotes: Boolean(deduplicateTrailingNotes),
+                        bodyTarget,
                         trailingDedupMode,
                         trailingRefreshInterval,
                         compatAssistantPrefill: Boolean(compatAssistantPrefill),
