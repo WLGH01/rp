@@ -228,6 +228,22 @@ try {
         const delta = await call('/api/sync/list?id=two', { headers: { 'X-API-Key': activeKey } });
         assert.equal(delta.data.partial, true);
         assert.deepEqual(delta.data.cards.map(c => c.remote_id), ['two']);
+        const inventory = await call('/sync/list?inventory=1', { headers: { 'X-API-Key': activeKey } });
+        assert.equal(inventory.data.inventory, true);
+        assert.deepEqual(inventory.data.cards.sort((a,b) => a.remote_id.localeCompare(b.remote_id)), [
+            { remote_id: 'one', name: 'Edited' }, { remote_id: 'two', name: 'Second' }
+        ]);
+        const removed = await call('/v1/characters/two', {
+            method: 'DELETE', headers: { ...auth, 'If-Match': String(batch.data.revision) }
+        });
+        assert.equal(removed.status, 200);
+        let notice = '';
+        while (!notice.includes('\n\n')) {
+            const { value, done } = await reader.read();
+            assert.ok(!done);
+            notice += value;
+        }
+        assert.equal(notice.trim(), 'data: {"removed":["two"]}');
     } finally {
         await reader.cancel();
     }

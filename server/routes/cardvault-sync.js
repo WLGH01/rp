@@ -221,10 +221,10 @@ export const createCardvaultSyncHandler = ({ config, dataRepo, usersRepo, eventB
             });
             eventBus.subscribe(user.id, {
                 res,
-                onCardsAdded(ids) {
+                onInventoryChange(change) {
                     if (!timingSafeEqualString(providedKey, getActiveSyncKey())
                         || resolveTargetUser()?.id !== user.id) return res.end();
-                    res.write('data: ' + JSON.stringify({ added: ids }) + '\n\n');
+                    res.write('data: ' + JSON.stringify(change) + '\n\n');
                 }
             });
             res.write(': ready\n\n');
@@ -282,6 +282,11 @@ export const createCardvaultSyncHandler = ({ config, dataRepo, usersRepo, eventB
         }
 
         if (isList) {
+            if (url.searchParams.get('inventory') === '1') {
+                return sendJson(req, res, config, 200, {
+                    ok: true, inventory: true, cards: dataRepo.characterInventory(user.id)
+                });
+            }
             const ids = [...new Set(url.searchParams.getAll('id'))];
             if (ids.length > 100) return sendJson(req, res, config, 400, { ok: false });
             const chars = ids.length

@@ -352,6 +352,10 @@ export const createDataRepo = (db, config) => {
         return base;
     };
 
+    const characterInventory = userId => prep(
+        'SELECT uuid AS remote_id, name FROM characters WHERE user_id = ?'
+    ).all(String(userId));
+
     const listCharacters = (userId, { summary = false } = {}) => db.prepare(`
         SELECT uuid, name, avatar_file, card_json, is_favorite, sort_order, updated_at
         FROM characters WHERE user_id = ? ORDER BY sort_order ASC, created_at ASC
@@ -977,7 +981,7 @@ export const createDataRepo = (db, config) => {
         getDecryptedSecrets,
         getSettingsBundle,
         saveSettingsBundle,
-        listCharacters,
+        characterInventory, listCharacters,
         getCharacter,
         revisionOf, checkRevision, replaceCharacters,
         upsertCharacter,

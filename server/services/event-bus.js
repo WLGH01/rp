@@ -6,7 +6,7 @@ export const createUserEventBus = () => {
     // userId -> Set<{ res, clientId, heartbeat }>
     const channels = new Map();
 
-    const subscribe = (userId, { res, clientId = '', onCardsAdded = null }) => {
+    const subscribe = (userId, { res, clientId = '', onInventoryChange = null }) => {
         const key = String(userId || '');
         if (!key) return () => {};
         let subscribers = channels.get(key);
@@ -15,7 +15,7 @@ export const createUserEventBus = () => {
             channels.set(key, subscribers);
         }
         const entry = {
-            res, onCardsAdded,
+            res, onInventoryChange,
             clientId: String(clientId || ''),
             heartbeat: setInterval(() => {
                 if (res.writableEnded || res.destroyed) return;
@@ -40,10 +40,12 @@ export const createUserEventBus = () => {
         for (const entry of subscribers) {
             if (excludeClientId && entry.clientId && entry.clientId === excludeClientId) continue;
             if (entry.res.writableEnded || entry.res.destroyed) continue;
-            if (entry.onCardsAdded) {
-                // Only forward committed additions. Never expose chat/settings events.
-                if (addedIds.length) {
-                    try { entry.onCardsAdded(addedIds); } catch { entry.res.destroy(); }
+            if (entry.onInventoryChange) {
+                // Never expose chat/settings events or full character payloads.
+                const removed = event.entity === 'characters' && event.deletedUuid;
+                if (addedIds.length || removed) {
+                    const change = removed ? { removed: [removed] } : { added: addedIds };
+                    try { entry.onInventoryChange(change); } catch { entry.res.destroy(); }
                 }
                 continue;
             }

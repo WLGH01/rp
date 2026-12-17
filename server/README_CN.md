@@ -63,4 +63,4 @@ node tools/test-server-multitenant.mjs
 
 ### CardVault 新卡通知
 
-使用现有同步密钥连接 GET /api/sync/events。单张或批量新增成功后，SSE 只发送当前同步用户的新增角色 UUID 列表。编辑、聊天和 CardVault 自身部署不会触发回传。GET /api/sync/list?id=UUID 可重复传入 id（最多 100 个），返回 partial=true，不能用于判断远端删除。反向代理需允许 SSE 长连接且关闭响应缓冲。
+使用现有同步密钥连接 GET /api/sync/events。单张或批量新增成功后，SSE 只发送当前同步用户的新增或移除角色 UUID 列表。GET /api/sync/list?inventory=1 仅返回角色 ID 与名称，供同步中心核对部署状态。编辑、聊天和 CardVault 自身部署不会触发回传。GET /api/sync/list?id=UUID 可重复传入 id（最多 100 个），返回 partial=true，不能用于判断远端删除。反向代理需允许 SSE 长连接且关闭响应缓冲。
