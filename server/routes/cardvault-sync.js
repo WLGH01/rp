@@ -1,5 +1,6 @@
 // CardVault <-> RP-Hub 服务端双向同步路由（通过 X-API-Key 恒定时间鉴权）。
 // 暴露端点（兼容 Nginx 去前缀与直连两种路径）：
+//   GET  /sync/events | /api/sync/events (SSE)
 //   GET  /sync/list   | /api/sync/list
 //   POST /sync/import | /api/sync/import
 //   POST /sync/delete | /api/sync/delete
@@ -188,12 +189,13 @@ export const createCardvaultSyncHandler = ({ config, dataRepo, usersRepo, eventB
 
     return async (req, res, url) => {
         const p = url.pathname;
+        const isEvents = req.method === 'GET' && (p === '/sync/events' || p === '/api/sync/events');
         const isList = req.method === 'GET' && SYNC_LIST_PATHS.has(p);
         const isImport = req.method === 'POST' && SYNC_IMPORT_PATHS.has(p);
         const isDelete = req.method === 'POST' && SYNC_DELETE_PATHS.has(p);
         const avatarMatch = req.method === 'GET' ? /^\/(?:api\/)?sync\/avatar\/([^/?#]+)$/.exec(p) : null;
 
-        if (!isList && !isImport && !isDelete && !avatarMatch) {
+        if (!isEvents && !isList && !isImport && !isDelete && !avatarMatch) {
             return false;
         }
 
@@ -209,6 +211,24 @@ export const createCardvaultSyncHandler = ({ config, dataRepo, usersRepo, eventB
                 ok: false,
                 error: 'RP-Hub 尚未初始化任何活跃用户账号，请先在 RP-Hub 完成首次注册'
             });
+        }
+
+        if (isEvents) {
+            res.writeHead(200, {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-cache, no-store',
+                'X-Accel-Buffering': 'no'
+            });
+            eventBus.subscribe(user.id, {
+                res,
+                onCardsAdded(ids) {
+                    if (!timingSafeEqualString(providedKey, getActiveSyncKey())
+                        || resolveTargetUser()?.id !== user.id) return res.end();
+                    res.write('data: ' + JSON.stringify({ added: ids }) + '\n\n');
+                }
+            });
+            res.write(': ready\n\n');
+            return true;
         }
 
         if (avatarMatch) {
@@ -262,9 +282,14 @@ export const createCardvaultSyncHandler = ({ config, dataRepo, usersRepo, eventB
         }
 
         if (isList) {
-            const chars = dataRepo.listCharacters(user.id);
+            const ids = [...new Set(url.searchParams.getAll('id'))];
+            if (ids.length > 100) return sendJson(req, res, config, 400, { ok: false });
+            const chars = ids.length
+                ? ids.map(id => dataRepo.getCharacter(user.id, id)).filter(Boolean)
+                : dataRepo.listCharacters(user.id);
             return sendJson(req, res, config, 200, {
                 ok: true,
+                partial: ids.length > 0,
                 cards: chars.map(toCardVaultItem)
             });
         }

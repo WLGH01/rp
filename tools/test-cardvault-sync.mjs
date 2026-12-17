@@ -197,6 +197,41 @@ try {
     const afterDel = await call('/sync/list', { headers: { 'X-API-Key': activeKey } });
     assert.equal(afterDel.data.cards.length, 0);
 
+    // A batch emits one event, excluding edits to existing cards.
+    assert.equal((await call('/sync/events')).status, 401);
+    const stream = await fetch(baseUrl + '/api/sync/events', {
+        headers: { 'X-API-Key': activeKey }, signal: AbortSignal.timeout(5000)
+    });
+    const reader = stream.body.pipeThrough(new TextDecoderStream()).getReader();
+    try {
+        const auth = { Authorization: 'Bearer ' + adminToken };
+        const state = await call('/v1/characters', { headers: auth });
+        const created = await call('/v1/characters', {
+            method: 'POST', headers: { ...auth, 'If-Match': String(state.data.revision) },
+            body: { uuid: 'one', name: 'First' }
+        });
+        assert.equal(created.status, 201);
+        const batch = await call('/v1/characters', {
+            method: 'PUT', headers: { ...auth, 'If-Match': String(created.data.revision) },
+            body: { characters: [{ uuid: 'one', name: 'Edited' }, { uuid: 'two', name: 'Second' }] }
+        });
+        assert.equal(batch.status, 200);
+        let events = '';
+        while (events.split('\n\n').length < 4) {
+            const { value, done } = await reader.read();
+            assert.ok(!done);
+            events += value;
+        }
+        assert.deepEqual(events.trim().split('\n\n'), [
+            ': ready', 'data: {"added":["one"]}', 'data: {"added":["two"]}'
+        ]);
+        const delta = await call('/api/sync/list?id=two', { headers: { 'X-API-Key': activeKey } });
+        assert.equal(delta.data.partial, true);
+        assert.deepEqual(delta.data.cards.map(c => c.remote_id), ['two']);
+    } finally {
+        await reader.cancel();
+    }
+
     console.log('RP-Hub CardVault sync integration test PASSED!');
 } finally {
     await app.close();

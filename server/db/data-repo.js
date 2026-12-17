@@ -390,7 +390,7 @@ export const createDataRepo = (db, config) => {
     `).get(uid, scope).revision;
     const invalid = message => { throw Object.assign(new Error(message), { statusCode: 400 }); };
     const isRecord = item => item && typeof item === 'object' && !Array.isArray(item);
-    const replaceCharacters = (userId, list, expected, order) => {
+    const replaceCharacters = (userId, list, expected, order, addedIds) => {
         const uid = String(userId);
         if (!Array.isArray(list) || list.some(c => !isRecord(c) || typeof c.uuid !== 'string' || !c.uuid.trim() || c.uuid !== c.uuid.trim())
             || new Set(list.map(c => c.uuid)).size !== list.length) invalid('角色列表需要有效且唯一的 uuid');
@@ -427,6 +427,7 @@ export const createDataRepo = (db, config) => {
                         WHERE id = ? AND user_id = ?
                     `).run(name, avatarFile, JSON.stringify(card), isFav, idx, now, existing.id, uid);
                 } else {
+                    addedIds?.push(uuid);
                     db.prepare(`
                         INSERT INTO characters (id, user_id, uuid, name, avatar_file, card_json, is_favorite, sort_order, created_at, updated_at)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -439,7 +440,7 @@ export const createDataRepo = (db, config) => {
         });
     };
 
-    const upsertCharacter = (userId, rawCard) => {
+    const upsertCharacter = (userId, rawCard, addedIds) => {
         const uid = String(userId);
         if (!isRecord(rawCard) || (!rawCard.uuid && !rawCard.name)) invalid('角色卡格式错误');
         const uuid = String(rawCard.uuid || crypto.randomUUID()).trim();
@@ -471,6 +472,7 @@ export const createDataRepo = (db, config) => {
                 WHERE id = ? AND user_id = ?
             `).run(name, avatarFile, JSON.stringify(card), isFav, now, existing.id, uid);
         } else {
+            addedIds?.push(uuid);
             const maxSort = Number(db.prepare('SELECT COALESCE(MAX(sort_order), -1) AS m FROM characters WHERE user_id = ?').get(uid)?.m);
             db.prepare(`
                 INSERT INTO characters (id, user_id, uuid, name, avatar_file, card_json, is_favorite, sort_order, created_at, updated_at)

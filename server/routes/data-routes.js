@@ -98,16 +98,18 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
             }
             if (req.method === 'PUT') {
                 const body = await readJsonBody(req, config.maxJsonBodyBytes);
-                const saved = dataRepo.replaceCharacters(uid, body?.characters ?? body, req.headers['if-match'], body?.order);
-                eventBus.publish(uid, { entity: 'characters', count: saved.count }, { excludeClientId: clientId });
+                const addedIds = [];
+                const saved = dataRepo.replaceCharacters(uid, body?.characters ?? body, req.headers['if-match'], body?.order, addedIds);
+                eventBus.publish(uid, { entity: 'characters', count: saved.count }, { excludeClientId: clientId, addedIds });
                 const returnSummary = url.searchParams.get('mode') === 'summary';
                 return sendJson(req, res, config, 200, { ok: true, ...saved, characters: dataRepo.listCharacters(uid, { summary: returnSummary }) });
             }
             if (req.method === 'POST') {
                 const body = await readJsonBody(req, config.maxJsonBodyBytes);
                 dataRepo.checkRevision(uid, 'cards', '', req.headers['if-match']);
-                const card = dataRepo.upsertCharacter(uid, body?.character ?? body);
-                eventBus.publish(uid, { entity: 'characters', uuid: card.uuid }, { excludeClientId: clientId });
+                const addedIds = [];
+                const card = dataRepo.upsertCharacter(uid, body?.character ?? body, addedIds);
+                eventBus.publish(uid, { entity: 'characters', uuid: card.uuid }, { excludeClientId: clientId, addedIds });
                 return sendJson(req, res, config, 201, { ok: true, revision: dataRepo.revisionOf(uid, 'cards'), character: card });
             }
         }

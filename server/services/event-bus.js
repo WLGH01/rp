@@ -6,7 +6,7 @@ export const createUserEventBus = () => {
     // userId -> Set<{ res, clientId, heartbeat }>
     const channels = new Map();
 
-    const subscribe = (userId, { res, clientId = '' }) => {
+    const subscribe = (userId, { res, clientId = '', onCardsAdded = null }) => {
         const key = String(userId || '');
         if (!key) return () => {};
         let subscribers = channels.get(key);
@@ -15,7 +15,7 @@ export const createUserEventBus = () => {
             channels.set(key, subscribers);
         }
         const entry = {
-            res,
+            res, onCardsAdded,
             clientId: String(clientId || ''),
             heartbeat: setInterval(() => {
                 if (res.writableEnded || res.destroyed) return;
@@ -33,13 +33,20 @@ export const createUserEventBus = () => {
         return cleanup;
     };
 
-    const publish = (userId, event, { excludeClientId = '' } = {}) => {
+    const publish = (userId, event, { excludeClientId = '', addedIds = [] } = {}) => {
         const subscribers = channels.get(String(userId || ''));
         if (!subscribers || subscribers.size === 0) return;
         const payload = `event: sync\ndata: ${JSON.stringify({ ...event, ts: Date.now() })}\n\n`;
         for (const entry of subscribers) {
             if (excludeClientId && entry.clientId && entry.clientId === excludeClientId) continue;
             if (entry.res.writableEnded || entry.res.destroyed) continue;
+            if (entry.onCardsAdded) {
+                // Only forward committed additions. Never expose chat/settings events.
+                if (addedIds.length) {
+                    try { entry.onCardsAdded(addedIds); } catch { entry.res.destroy(); }
+                }
+                continue;
+            }
             try { entry.res.write(payload); } catch { }
         }
     };
