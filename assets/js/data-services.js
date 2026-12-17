@@ -803,6 +803,7 @@
     const injectContextMessages = ({
         messages,
         worldInfoGroups,
+        pinImageRules = false,
         safeTargetLimit = 1
     }) => {
         const groups = worldInfoGroups || {};
@@ -824,9 +825,19 @@
             return Math.max(targetIndex, safeTargetLimit);
         };
 
-        const depthEntries = Array.isArray(groups.at_depth) ? groups.at_depth : [];
+        const depthEntries = Array.isArray(groups.at_depth) ? groups.at_depth.slice() : [];
         depthEntries.sort((a, b) => (a.order || 0) - (b.order || 0));
+        // ACP 将两条内置静态生图规则固定在角色资料之后。按深度作为 user 插入会随每轮移动并改写历史。
+        const pinned = pinImageRules ? depthEntries.filter(entry =>
+            entry.constant && ['自动生图', '生图Tag词典'].includes(entry.comment)) : [];
+        if (pinned.length) {
+            finalMessages.splice(safeTargetLimit, 0, {
+                role: 'system', content: joinEntries(pinned), _worldInfoEntries: pinned
+            });
+            safeTargetLimit += 1;
+        }
         depthEntries.forEach(entry => {
+            if (pinned.includes(entry)) return;
             finalMessages.splice(findDepthIndex(entry.depth !== undefined ? entry.depth : 4), 0, {
                 role: 'user',
                 content: `[${entry.comment || 'Entry'}]\n${entry.content}`,
@@ -935,7 +946,8 @@
         const archivedUntilMessageId = String(raw.archivedUntilMessageId || '').trim();
         const archivedFloors = Math.max(0, Math.floor(Number(raw.archivedFloors) || 0));
         const updatedAt = Math.max(0, Number(raw.updatedAt) || 0);
-        if (!summary && !archivedUntilMessageId && archivedFloors === 0) return null;
+        // 首次归档前的有效快照为空，仅有时间戳，撤销后恢复全部原文。
+        if (!summary && !archivedUntilMessageId && archivedFloors === 0 && !updatedAt) return null;
         return { summary, archivedUntilMessageId, archivedFloors, updatedAt };
     };
 
@@ -990,7 +1002,15 @@
         };
     };
 
+    const formatRolloverLine = (msg, charName, userName) => {
+        const speaker = String(msg.name || (msg.role === 'user' ? userName : charName)).trim();
+        const cleaned = stripAcpRolloverThinking(msg.content || '');
+        return cleaned ? `[${speaker}]\n${cleaned}` : '';
+    };
     const collectRpHubRolloverPlan = (history = [], {
+        charName = '角色',
+        userName = '用户',
+        maxTranscriptChars = 60000,
         existingRollover = null,
         keepFloors = 4,
         triggerInterval = 30,
@@ -1042,11 +1062,30 @@
             else if (hitContextWatermark) triggeredBy = 'context_watermark';
             else if (hitFloorInterval) triggeredBy = 'floor_interval';
         }
+        // 每次只总结一批完整消息，归档点不能越过实际交给模型的正文。
+        let oversized = false;
+        if (triggeredBy) {
+            const budget = Math.max(8000, Math.floor(Number(maxTranscriptChars) || 60000));
+            let used = 0;
+            for (let i = 0; i < summarizeIndices.length; i++) {
+                const line = formatRolloverLine(list[summarizeIndices[i]], charName, userName);
+                if (!line) continue;
+                const size = line.length + (used ? 2 : 0);
+                if (used + size > budget) {
+                    retainedIndices.unshift(...summarizeIndices.splice(i));
+                    oversized = !used;
+                    if (oversized) triggeredBy = '';
+                    break;
+                }
+                used += size;
+            }
+        }
         const shouldRollover = Boolean(triggeredBy);
         const lastArchivedIndex = summarizeIndices.length > 0 ? summarizeIndices[summarizeIndices.length - 1] : -1;
 
         return {
             shouldRollover,
+            oversized,
             triggeredBy,
             priorVisibleCount,
             visibleCount: visibleIndices.length,
@@ -1070,12 +1109,8 @@
 
         for (const msg of (Array.isArray(messagesToSummarize) ? messagesToSummarize : [])) {
             if (!msg) continue;
-            const speaker = msg.name
-                ? String(msg.name).trim()
-                : (msg.role === 'user' ? String(userName || '用户').trim() : String(charName || '角色').trim());
-            const cleaned = stripAcpRolloverThinking(msg.content || '');
-            if (!cleaned) continue;
-            lines.push(`[${speaker}]\n${cleaned}`);
+            const line = formatRolloverLine(msg, charName, userName);
+            if (line) lines.push(line);
         }
 
         let transcript = lines.join('\n\n') || '（无正文）';

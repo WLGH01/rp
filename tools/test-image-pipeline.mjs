@@ -2012,6 +2012,23 @@ assertTrue('两者唯一的差别是「只有官方教 @位置」',
     !v5Rules.includes('定位可选') && v5RulesOfficial.includes('定位可选'));
 const worldbookV45 = builtinPrompts.buildAutoImageGenPrompt({ count: 3, provider: 'novelai', model: 'nai-diffusion-4-5-full' });
 const worldbookGeneric = builtinPrompts.buildAutoImageGenPrompt(3);
+for (const [provider, model, syntax, marker] of [
+    ['novelai', 'nai-diffusion-4-5-full', '公共场景 | 角色1', 'NovelAI V4.5'],
+    ['novelai-official', 'nai-diffusion-4-5-curated', '公共场景 | 角色1', '位置按网格对齐'],
+    ['novelai', 'nai-diffusion-5-full', '公共场景 | 角色1', '网关不写 @ 坐标'],
+    ['novelai-official', 'nai-diffusion-5-full', '公共场景 | 角色1', '按实际位置取值'],
+    ['novelai', 'nai-diffusion-3', '禁止使用 | 分栏', 'NovelAI V3'],
+    ['comfyui', 'mock', '禁止使用 | 分栏', 'ComfyUI'],
+    ['stable-diffusion', 'xl', '禁止使用 | 分栏', '只用紧凑标签'],
+    ['stable-diffusion', 'anima', '禁止使用 | 分栏', '标签与英文短句混合']
+]) {
+    const rule = builtinPrompts.buildAutoImageGenPrompt({ provider, model, count: 3, version: 'plus' });
+    const tail = builtinPrompts.buildNextResponsePrompt({ autoImageGenEnabled: true, imageProvider: provider,
+        imageModel: model, imageGenCount: 3, imageWorldbookVersion: 'plus' });
+    assertTrue('Plus 世界书与每轮提醒使用同一语法 ' + model, [rule, tail].every(t =>
+        t.includes(syntax) && t.includes(marker) && t.includes('image###英文Tag###') && !t.includes('不少于 60')));
+    assertTrue('Plus 保留场景校对与张数 ' + model, rule.includes('连续性') && tail.includes('3 张图'));
+}
 assertTrue('世界书里带上模型约束段', worldbookV45.includes('<模型约束 · NovelAI V4.5>'));
 assertTrue('旧签名（只传数量）仍然可用，且不带模型段', worldbookGeneric.includes('image###英文Tag###') && !worldbookGeneric.includes('<模型约束'));
 assertTrue('模型约束段不能把世界书写爆（V4.5 增量 ≤ 1200 字）',

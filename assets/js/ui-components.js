@@ -2524,7 +2524,7 @@
             'update:time-filter', 'update:show-time-filter',
             'update:page', 'update:help-topic', 'update:console-tab',
             'refresh-acp-quota', 'refresh-acp-usage', 'refresh-acp-status', 'refresh-acp-sessions',
-            'reconnect-acp', 'reset-acp-session', 'set-acp-session-policy', 'set-acp-trailing-dedup',
+            'reconnect-acp', 'reset-acp-session', 'toggle-fresh-acp-chat', 'set-acp-session-policy', 'set-acp-trailing-dedup',
             'update:acp-trailing-interval', 'update:acp-compat-prefill', 'toggle-acp-keepalive-now',
             'update:acp-auto-rollover', 'update:acp-rollover-interval', 'update:acp-rollover-keep', 'update:acp-rollover-prompt',
             'run-acp-rollover', 'edit-acp-rollover', 'undo-acp-rollover',
@@ -2713,9 +2713,9 @@
                 return found ? `${found.name}${found.enabled ? '' : '（已停用）'}` : '已删除条目';
             };
             const sessionPolicyOptions = Object.freeze([
-                { value: 'sticky', label: '常规增量（推荐）', desc: '同一个聊天一直续写，最省额度、响应最快；上下文接近上限时温和提醒，不擅自重开。' },
-                { value: 'auto_clean', label: '大改自动洗白', desc: '平时照常增量续写；遇到预设/设定大改或历史分叉时自动重开干净会话。' },
-                { value: 'stateless', label: '每轮无状态（实验）', desc: '每发一条消息都重开新会话并重发全部历史，零记忆错乱但无法复用缓存，额度消耗显著增加。' }
+                { value: 'sticky', label: '常规增量（推荐）', desc: '历史中的系统注记内容和顺序不变时，允许注入位置随对话移动。前置设定或已确认的历史内容改变时重建会话。' },
+                { value: 'auto_clean', label: '严格校验', desc: '在常规增量基础上，额外校验历史中系统注记的位置。注记移动到其他楼层也会重建会话。' },
+                { value: 'stateless', label: '每轮无状态（实验）', desc: '每轮新建会话并重发当前完整上下文，适合排查会话复用问题，输入用量可能增加。' }
             ]);
             const trailingDedupOptions = Object.freeze([
                 { value: 'off', label: '关闭' },
@@ -3164,7 +3164,7 @@
                                     <div class="usage-acp-quota-row__head">
                                         <span>{{ bucket.window === 'weekly' ? '每周剩余' : (bucket.window === '5h' ? '5 小时剩余' : bucket.name) }}</span>
                                         <span class="font-mono font-semibold">
-                                            {{ Math.round((Number(bucket.remainingFraction) || 0) * 100) }}%
+                                            {{ Number.isFinite(bucket.remainingFraction) ? Math.round(bucket.remainingFraction * 100) + '%' : '未知' }}
                                             <small v-if="formatQuotaReset(bucket.resetTime)">({{ formatQuotaReset(bucket.resetTime) }})</small>
                                         </span>
                                     </div>
@@ -3177,7 +3177,7 @@
                             </div>
                         </div>
                         <div v-if="acpState.quotaUpdatedAt" class="usage-acp-quota-time">
-                            额度更新于 {{ formatShortClock(acpState.quotaUpdatedAt) }}（手动触发 · 绝不后台轮询）
+                            额度快照更新于 {{ formatShortClock(acpState.quotaUpdatedAt) }} · 手动刷新。各时间窗口分别计算，不能相加。Token 用量不等于官方额度。
                         </div>
                     </section>
 
@@ -3394,7 +3394,13 @@
                     <section class="usage-acp-card" aria-label="会话保鲜策略">
                         <div class="usage-acp-card__head">
                             <div class="usage-acp-card__title"><strong>会话保鲜策略</strong></div>
+                            <button type="button" class="usage-range-button" :class="{ 'is-filtered': acpRolloverStats.pendingFresh }"
+                                :disabled="!hasCurrentChat || acpRolloverBusy || acpRolloverStats.generating"
+                                @click="$emit('toggle-fresh-acp-chat')">
+                                {{ acpRolloverStats.pendingFresh ? '已预约新开 · 点击取消' : '强制新开会话' }}
+                            </button>
                         </div>
+                        <p class="usage-control-desc">仅当前分支下次 ACP 对话生效。跳过一次自动总结，保留聊天和已有摘要，重新发送当前有效上下文。刷新页面会取消预约。</p>
                         <div class="usage-control-segment">
                             <button v-for="opt in sessionPolicyOptions" :key="opt.value" type="button"
                                 class="usage-range-button"
@@ -3414,7 +3420,7 @@
                         <label class="usage-debug-switch mt-2">
                             <input type="checkbox" :checked="Boolean(acpSettings.acpCompatAssistantPrefill)"
                                 @change="$emit('update:acp-compat-prefill', $event.target.checked)">
-                            <span>兼容末尾 assistant 预填（自动剥离预设尾部预填楼层，避免增量引擎误判历史分叉）</span>
+                            <span>兼容末尾 assistant 预填（将用户消息后的匿名短助手文本作为预填提示，保留前后系统注记。匿名短回复也可能被识别为预填）</span>
                         </label>
                     </section>
 
@@ -3426,9 +3432,10 @@
                             </div>
                             <div class="usage-acp-card__actions">
                                 <button type="button" class="usage-range-button"
-                                    :class="{ 'is-filtered': acpState.pendingKeepAliveNow }"
+                                    :disabled="!hasCurrentChat || acpRolloverStats.generating"
+                                    :class="{ 'is-filtered': acpRolloverStats.pendingRefresh }"
                                     @click="$emit('toggle-acp-keepalive-now')">
-                                    {{ acpState.pendingKeepAliveNow ? '✓ 已预约下轮立刻保活（点击取消）' : '⚡ 立刻保活（下轮强制刷新）' }}
+                                    {{ acpRolloverStats.pendingRefresh ? '已预约刷新 · 点击取消' : '下轮刷新完整尾注' }}
                                 </button>
                             </div>
                         </div>
@@ -3449,7 +3456,7 @@
                             </label>
                         </div>
                         <p class="usage-control-desc">
-                            已升级为段落级语义增量去重：动态注记/世界书中仅发送新增或变化的段落，重复段落自动剔除；「平衡」模式保留短格式锚点，点「⚡ 立刻保活」可在下一轮强制刷新一次完整尾注而不破坏前缀缓存。
+                            只处理新增消息旁和末尾的系统注记，按空行分段比对。关闭时每轮全发，平衡保留短注记和关键格式，完全去重只发未见段落。刷新会在本分支下轮重发这些注记，不会重发全部预设或延长连接时间。
                         </p>
                     </section>
 
@@ -3463,7 +3470,7 @@
                                 </span>
                             </div>
                             <div class="usage-acp-card__actions">
-                                <button type="button" class="usage-range-button" :disabled="acpRolloverBusy || !hasCurrentChat"
+                                <button type="button" class="usage-range-button" :disabled="acpRolloverBusy || !hasCurrentChat || acpRolloverStats.generating || !acpRolloverStats.readyToArchive"
                                     @click="$emit('run-acp-rollover')">
                                     {{ acpRolloverBusy ? '总结中...' : '立即总结归档' }}
                                 </button>
@@ -3486,12 +3493,12 @@
                                 <span>开启自动长会话归档（楼层达 {{ acpSettings.acpRolloverFloorInterval || 30 }} 楼 或 上下文占用达 75% / 380K 时自动触发）</span>
                             </label>
                             <span v-if="hasCurrentChat" class="text-xs text-gray-500">
-                                当前活跃未归档：{{ acpRolloverStats.unarchivedVisibleFloors || 0 }} 楼
+                                未归档 {{ acpRolloverStats.unarchivedVisibleFloors || 0 }} 条 · 待总结 {{ acpRolloverStats.readyToArchive || 0 }} 条
                             </span>
                         </div>
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs pt-2">
                             <label v-if="acpSettings.acpAutoRolloverEnabled" class="flex items-center justify-between gap-2 rounded-lg bg-gray-50/80 border border-gray-200/80 px-3 py-1.5">
-                                <span class="text-gray-600 font-medium">自动触发条数</span>
+                                <span class="text-gray-600 font-medium">自动触发条数（含保留部分）</span>
                                 <input type="number" min="4" max="500" step="1"
                                     :value="acpSettings.acpRolloverFloorInterval || 30"
                                     @change="$emit('update:acp-rollover-interval', Number($event.target.value))"

@@ -2465,6 +2465,7 @@ window.RPHubUtils = {
                 label: `${count} 张`
             }))),
             imageWorldbookVersions: Object.freeze([
+                { value: 'plus', label: '修改版 Plus（剧情还原 · 人物一致）' },
                 { value: 'modified', label: '修改版（增强硬规则 · 推荐）' },
                 { value: 'original', label: '原版（RP-Hub 原版 · 含自动模型切换）' }
             ]),

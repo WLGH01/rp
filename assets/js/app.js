@@ -658,7 +658,7 @@ const app = createApp({
             acpDeduplicateTrailingNotes: false,
             acpTrailingDedupMode: 'off',
             acpTrailingRefreshInterval: 5,
-            // 会话保鲜策略：sticky（常规增量）| auto_clean（大改自动洗白）| stateless（每轮无状态）
+            // 会话保鲜策略：sticky（常规增量）| auto_clean（严格校验）| stateless（每轮无状态）
             acpSessionPolicy: 'sticky',
             // 兼容末尾 assistant 预填（开启后自动剥离末尾预填，避免增量引擎误判历史分叉）
             acpCompatAssistantPrefill: false,
@@ -772,7 +772,7 @@ const app = createApp({
             // 默认与内置默认负面词一致（网关与官方共用同一份，保证两边发出去的文本相同）。
             naiGatewayNegativePrompt: window.RPHubConfig?.uiOptions?.naiDefaultNegative || '',
             imageGenCount: 2,
-            // 生图世界书版本：'modified'（当前修改版）| 'original'（STA1N156/RP-Hub 原版，同样支持按模型自动切换）
+            // 生图世界书版本：modified / original / plus
             imageWorldbookVersion: 'modified',
             // 是否启用「生图Tag词典」世界书（开启时随「自动生图」一并生效，关闭后不再注入词典）
             imageTagLexiconEnabled: true,
@@ -1613,6 +1613,7 @@ let removedProviderConfigCleared = false;
             sessions: [],
             freshnessHint: null,
             pendingKeepAliveNow: false,
+            pendingKeepAliveKeys: [],
             pendingTailTrigger: false,
             reconnecting: false,
             quota: null,
@@ -1710,6 +1711,7 @@ let removedProviderConfigCleared = false;
             }
             if (typeof payload.pendingKeepAliveNow === 'boolean') {
                 acpState.pendingKeepAliveNow = payload.pendingKeepAliveNow;
+                acpState.pendingKeepAliveKeys = payload.pendingKeepAliveKeys || [];
             }
             if (typeof payload.pendingTailTrigger === 'boolean') {
                 acpState.pendingTailTrigger = payload.pendingTailTrigger;
@@ -1726,8 +1728,9 @@ let removedProviderConfigCleared = false;
             if (Number.isFinite(Number(payload.quotaCachedAt)) && Number(payload.quotaCachedAt) > 0) {
                 acpState.quotaUpdatedAt = Number(payload.quotaCachedAt);
             }
-            if (payload.contextUsage && Number(payload.contextUsage.size) > 0) {
-                acpState.lastContextUsage = payload.contextUsage;
+            if (Array.isArray(payload.sessions) && !isGenerating.value) {
+                const current = payload.sessions.find(s => s.conversationKey === getCurrentAcpConversationKey());
+                acpState.lastContextUsage = current?.contextUsage || null;
             }
             if (typeof payload.debugLogging === 'boolean') {
                 acpState.diagnosticDebug = payload.debugLogging;
@@ -1771,12 +1774,12 @@ let removedProviderConfigCleared = false;
             if (acpState.quotaLoading) return null;
             const now = Date.now();
             if (acpState.quotaCooldownUntil > now) {
-                acpState.quotaCooldownNotice = '30秒后可再次查询';
+                acpState.quotaCooldownNotice = `${Math.ceil((acpState.quotaCooldownUntil - now) / 1000)} 秒后可再次查询`;
                 clearTimeout(acpQuotaCooldownHintTimer);
                 acpQuotaCooldownHintTimer = setTimeout(() => {
                     acpState.quotaCooldownNotice = '';
                 }, 2800);
-                if (!silent) showToast('查询冷却中，30 秒后可再次查询官方额度', 'info');
+                if (!silent) showToast(acpState.quotaCooldownNotice, 'info');
                 return null;
             }
             const conn = resolveAcpConnectionConfig();
@@ -1836,7 +1839,7 @@ let removedProviderConfigCleared = false;
         const setAcpSessionPolicy = (policy) => {
             const next = ['sticky', 'auto_clean', 'stateless'].includes(policy) ? policy : 'sticky';
             settings.acpSessionPolicy = next;
-            const labels = { sticky: '常规增量（推荐）', auto_clean: '大改自动洗白', stateless: '每轮无状态（实验）' };
+            const labels = { sticky: '常规增量（推荐）', auto_clean: '严格校验', stateless: '每轮无状态（实验）' };
             showToast(`已切换会话保鲜策略：${labels[next]}`, 'success');
         };
         const sanitizeAcpNumberSettings = () => {
@@ -1975,6 +1978,17 @@ let removedProviderConfigCleared = false;
             });
         };
         const getCurrentAcpConversationKey = () => `${currentCharacter.value?.uuid || 'global'}::${activeStoryBranchId.value || 'main'}`;
+        const pendingFreshAcpChats = reactive(new Set());
+        const toggleFreshAcpChat = () => {
+            if (!currentCharacter.value?.uuid || isConversationBusy.value || acpRolloverBusy.value) return;
+            const key = getCurrentAcpConversationKey();
+            if (pendingFreshAcpChats.delete(key)) {
+                showToast('已取消强制新开', 'info');
+            } else {
+                pendingFreshAcpChats.add(key);
+                showToast('本分支下次 ACP 主对话将新开会话，跳过一次自动总结', 'success');
+            }
+        };
         const resetCurrentAcpSession = async (silent = false) => {
             try {
                 const conn = resolveAcpConnectionConfig();
@@ -1986,6 +2000,7 @@ let removedProviderConfigCleared = false;
                 });
                 acpState.lastSessionId = '';
                 acpState.lastSessionReused = false;
+                acpState.lastContextUsage = null;
                 await refreshAcpSessions({ silent: true });
                 if (!silent) showToast('已重置当前对话的 Antigravity ACP 会话，下一条消息将重新同步完整上下文', 'success');
             } catch (error) {
@@ -2026,6 +2041,7 @@ let removedProviderConfigCleared = false;
                 if (!conversationKey || conversationKey === getCurrentAcpConversationKey()) {
                     acpState.lastSessionId = '';
                     acpState.lastSessionReused = false;
+                    acpState.lastContextUsage = null;
                 }
                 await refreshAcpSessions({ silent: true });
                 showToast(
@@ -2113,6 +2129,7 @@ let removedProviderConfigCleared = false;
                     acpState.promptLayers.loaded = true;
                     if (typeof data.pendingKeepAliveNow === 'boolean') {
                         acpState.pendingKeepAliveNow = data.pendingKeepAliveNow;
+                        acpState.pendingKeepAliveKeys = data.pendingKeepAliveKeys || [];
                     }
                 }
                 return data;
@@ -2176,16 +2193,19 @@ let removedProviderConfigCleared = false;
         const toggleAcpKeepAliveNow = async () => {
             const conn = resolveAcpConnectionConfig();
             if (!conn.endpoint || !acpProvider.setKeepAliveNow) return;
-            const next = !acpState.pendingKeepAliveNow;
+            const conversationKey = acpState.pendingKeepAliveNow ? '' : getCurrentAcpConversationKey();
+            const next = !currentAcpRolloverStats.value.pendingRefresh;
             try {
                 const res = await acpProvider.setKeepAliveNow({
+                    conversationKey,
                     endpoint: conn.endpoint,
                     bridgeToken: conn.bridgeToken,
                     enabled: next
                 });
-                acpState.pendingKeepAliveNow = Boolean(res?.pendingKeepAliveNow);
+                if (Array.isArray(res?.pendingKeepAliveKeys)) acpState.pendingKeepAliveKeys = res.pendingKeepAliveKeys;
+                else acpState.pendingKeepAliveNow = Boolean(res?.pendingKeepAliveNow);
                 showToast(
-                    acpState.pendingKeepAliveNow ? '已预约下轮立刻保活（下一轮将强制刷新一次完整尾注）' : '已取消下轮立刻保活预约',
+                    res?.pendingKeepAliveNow ? '已预约下轮刷新完整尾注' : '已取消尾注刷新',
                     'success'
                 );
             } catch (error) {
@@ -2193,6 +2213,7 @@ let removedProviderConfigCleared = false;
             }
         };
         const refreshAcpUsageDashboard = async ({ period = 'today', silent = true } = {}) => {
+            const conversationKey = getCurrentAcpConversationKey();
             const conn = resolveAcpConnectionConfig();
             if (!conn.endpoint || !acpProvider.fetchUsageDashboard) return null;
             try {
@@ -2201,14 +2222,12 @@ let removedProviderConfigCleared = false;
                     bridgeToken: conn.bridgeToken,
                     period,
                     model: String(settings.model || ''),
-                    conversationKey: getCurrentAcpConversationKey()
+                    conversationKey
                 });
-                if (data && data.ok !== false) {
+                if (data && data.ok !== false && conversationKey === getCurrentAcpConversationKey()) {
                     acpState.usageDashboard = data;
                     if (data.cacheFreshness) acpState.cacheFreshness = data.cacheFreshness;
-                    if (data.contextUsage && Number(data.contextUsage.size) > 0) {
-                        acpState.lastContextUsage = data.contextUsage;
-                    }
+                    acpState.lastContextUsage = data.contextUsage?.size > 0 ? data.contextUsage : null;
                 }
                 return data;
             } catch (error) {
@@ -2318,6 +2337,10 @@ let removedProviderConfigCleared = false;
             ).length;
             return {
                 unarchivedVisibleFloors,
+                pendingFresh: pendingFreshAcpChats.has(getCurrentAcpConversationKey()),
+                pendingRefresh: acpState.pendingKeepAliveNow || acpState.pendingKeepAliveKeys.includes(getCurrentAcpConversationKey()),
+                generating: isConversationBusy.value,
+                readyToArchive: Math.max(0, unarchivedVisibleFloors - settings.acpRolloverKeepFloors),
                 archivedFloors: rollover.archivedFloors,
                 summaryLength: rollover.summary.length,
                 hasSummary: Boolean(rollover.summary),
@@ -2342,6 +2365,7 @@ let removedProviderConfigCleared = false;
             return { model: mainModel, providerId: settings.modelProviderId, target: mainTarget };
         };
         const requestAcpRolloverSummaryText = async (plan) => {
+            const sourceKey = getCurrentAcpConversationKey();
             const { model, providerId, target } = resolveAcpRolloverSummaryTarget();
             const messagesToSummarize = plan.summarizeIndices.map(idx => chatHistory.value[idx]).filter(Boolean);
             const requestMessages = buildRpHubRolloverSummaryMessages({
@@ -2360,6 +2384,7 @@ let removedProviderConfigCleared = false;
                 allowUserInitiatedAcpRollover: true,
                 ...(target.kind === 'acp' ? { reasoningEffort: 'minimal', resetSession: true } : {})
             }, 'acp_rollover');
+            if (sourceKey !== getCurrentAcpConversationKey()) throw new Error('已切换角色或分支，未写入本次总结');
             const cleaned = stripAcpRolloverThinking(result?.content || '');
             if (!cleaned) throw new Error('模型未返回有效的前情总结内容');
             return cleaned;
@@ -2368,12 +2393,12 @@ let removedProviderConfigCleared = false;
             const branch = currentStoryBranch.value;
             if (!branch) return;
             const prev = normalizeAcpRolloverState(branch.acpRollover);
-            const prevSnap = (prev.summary || prev.archivedUntilMessageId || prev.archivedFloors > 0)
+            const prevSnap = (summary || prev.summary || prev.archivedUntilMessageId || prev.archivedFloors > 0)
                 ? {
                     summary: prev.summary,
                     archivedUntilMessageId: prev.archivedUntilMessageId,
                     archivedFloors: prev.archivedFloors,
-                    updatedAt: prev.updatedAt
+                    updatedAt: prev.updatedAt || Date.now()
                 }
                 : null;
             const cleanSummary = String(summary || '').trim();
@@ -2429,12 +2454,15 @@ let removedProviderConfigCleared = false;
             try {
                 await ensureConversationMessageIds();
                 const plan = collectRpHubRolloverPlan(chatHistory.value, {
+                    charName: currentCharacter.value?.name || '角色',
+                    userName: user.name || '用户',
                     existingRollover: currentAcpRolloverState.value,
                     keepFloors: settings.acpRolloverKeepFloors,
                     triggerInterval: 0,
                     excludeLastUserMessage: false,
                     includeManual: true
                 });
+                if (plan.oversized) throw new Error('首条待归档正文超过 6 万字符，已保留原文，未移动归档点');
                 if (!plan.shouldRollover) {
                     showToast(`当前未归档楼层仅 ${plan.visibleCount} 条，尚无早于「保留最近 ${settings.acpRolloverKeepFloors} 条」的对话可归档`, 'warning');
                     return;
@@ -2509,10 +2537,13 @@ let removedProviderConfigCleared = false;
             }
         };
         const maybeAutoAcpRolloverBeforeSend = async () => {
+            if (pendingFreshAcpChats.has(getCurrentAcpConversationKey())) return;
             if (!settings.acpAutoRolloverEnabled || acpRolloverBusy.value || !currentCharacter.value) return;
             if (!isCurrentChatModelAcp.value) return;
             await ensureConversationMessageIds();
             const plan = collectRpHubRolloverPlan(chatHistory.value, {
+                charName: currentCharacter.value?.name || '角色',
+                userName: user.name || '用户',
                 existingRollover: currentAcpRolloverState.value,
                 keepFloors: settings.acpRolloverKeepFloors,
                 triggerInterval: settings.acpRolloverFloorInterval,
@@ -2520,6 +2551,7 @@ let removedProviderConfigCleared = false;
                 includeManual: false,
                 contextUsage: acpState.lastContextUsage
             });
+            if (plan.oversized) showToast('待归档单条消息超长，本次保留原文并跳过总结', 'warning');
             if (!plan.shouldRollover) return;
 
             acpRolloverBusy.value = true;
@@ -4118,7 +4150,7 @@ let removedProviderConfigCleared = false;
                     conversationKey,
                     assistantName: isMainChat ? String(currentCharacter.value?.name || '') : '',
                     chatLabel: isMainChat ? String(currentCharacter.value?.name || '') : '',
-                    resetSession: Boolean(rest.resetSession) || !isMainChat,
+                    resetSession: Boolean(rest.resetSession) || !isMainChat || (type === 'chat' && pendingFreshAcpChats.has(conversationKey)),
                     sessionPolicy: isMainChat ? String(settings.acpSessionPolicy || 'sticky') : 'stateless',
                     deduplicateTrailingNotes: isMainChat && settings.acpTrailingDedupMode !== 'off',
                     trailingDedupMode: isMainChat ? String(settings.acpTrailingDedupMode || 'off') : 'off',
@@ -4131,11 +4163,14 @@ let removedProviderConfigCleared = false;
                     onDelta: rest.onDelta,
                     onSession: (info) => {
                         if (!isMainChat) return;
+                        if (type === 'chat' && info?.sessionId && !info.reused) pendingFreshAcpChats.delete(conversationKey);
+                        if (conversationKey !== getCurrentAcpConversationKey()) return;
+                        if (!info?.reused) acpState.lastContextUsage = null;
                         acpState.lastSessionId = String(info?.sessionId || '');
                         acpState.lastSessionReused = Boolean(info?.reused);
                     },
                     onContextUsage: (ctx) => {
-                        if (!isMainChat || !ctx || !(ctx.size > 0)) return;
+                        if (!isMainChat || conversationKey !== getCurrentAcpConversationKey() || !ctx || !(ctx.size > 0)) return;
                         acpState.lastContextUsage = ctx;
                     },
                     onFreshnessHint: (hint) => {
@@ -4147,7 +4182,7 @@ let removedProviderConfigCleared = false;
                         showToast(`输入较大，已按语义分 ${info.chunkCount} 片送入以防止规则截断`, 'info');
                     },
                     onUsage: (usage, metrics) => {
-                        if (isMainChat) {
+                        if (isMainChat && conversationKey === getCurrentAcpConversationKey()) {
                             acpState.lastTurnMeta = {
                                 timestamp: Date.now(),
                                 ...(metrics || {})
@@ -4170,6 +4205,12 @@ let removedProviderConfigCleared = false;
                             ...metrics
                         });
                     }
+                }).then(result => {
+                    if (isMainChat) {
+                        acpState.pendingKeepAliveKeys = acpState.pendingKeepAliveKeys.filter(key => key !== conversationKey);
+                        acpState.pendingKeepAliveNow = false;
+                    }
+                    return result;
                 });
             }
             // 「默认」这一档对 Gemini 补 medium：缺省时该网关不回传思考（见 core-utils 的
@@ -4829,7 +4870,7 @@ let removedProviderConfigCleared = false;
                     settings.naiOfficialResolution = '832x1216';
                 }
                 settings.imageGenCount = Math.min(8, Math.max(2, Math.round(Number(settings.imageGenCount) || 2)));
-                settings.imageWorldbookVersion = settings.imageWorldbookVersion === 'original' ? 'original' : 'modified';
+                if (!['modified', 'original', 'plus'].includes(settings.imageWorldbookVersion)) settings.imageWorldbookVersion = 'modified';
                 settings.imageTagLexiconEnabled = settings.imageTagLexiconEnabled !== false;
                 // Fonts are chosen per context now; drop the retired global font setting.
                 delete settings.fontFamily;
@@ -8936,6 +8977,16 @@ let removedProviderConfigCleared = false;
         const currentStoryBranch = computed(() => (
             storyBranches.value.find(branch => branch.id === activeStoryBranchId.value) || null
         ));
+        watch(getCurrentAcpConversationKey, () => {
+            acpState.lastContextUsage = null;
+            acpState.lastSessionId = '';
+            acpState.lastSessionReused = false;
+            acpState.freshnessHint = null;
+            acpState.lastTurnMeta = null;
+            showAcpRolloverModal.value = false;
+            acpRolloverPendingPlan.value = null;
+            if (isCurrentChatModelAcp.value) refreshAcpUsageDashboard({ silent: true });
+        });
         const storyRouteMap = computed(() => createStoryRouteMap({
             branches: storyBranches.value,
             activeBranchId: activeStoryBranchId.value,
@@ -10174,7 +10225,9 @@ let removedProviderConfigCleared = false;
             }
 
             // 若开启「长会话自动静默总结换新 ACP 会话」且当前未归档消息达到阈值，先无感归档并重置 ACP 会话
+            const sendingBranch = getCurrentAcpConversationKey();
             await maybeAutoAcpRolloverBeforeSend();
+            if (sendingBranch !== getCurrentAcpConversationKey()) return;
 
             // Single player
             await generateResponse(startTime);
@@ -11323,6 +11376,7 @@ let removedProviderConfigCleared = false;
             messages = injectContextMessages({
                 messages,
                 worldInfoGroups: wiGroups,
+                pinImageRules: isAcpRequest,
                 safeTargetLimit
             });
             if (activeToolDepth === 0) messages = appendActiveToolReminderToLatestUserMessage(messages);
@@ -15950,8 +16004,8 @@ let removedProviderConfigCleared = false;
             if (!text) return '';
             const ts = Date.parse(text);
             if (!Number.isFinite(ts)) return text;
-            const diffMs = ts - Date.now();
-            if (diffMs <= 0) return '即将重置';
+            const diffMs = ts - quotaClock.value;
+            if (diffMs <= 0) return '已过重置时间，请刷新';
             const totalMin = Math.ceil(diffMs / 60000);
             if (totalMin < 60) return `${totalMin}m 后重置`;
             const hours = Math.floor(totalMin / 60);
@@ -16126,7 +16180,10 @@ let removedProviderConfigCleared = false;
             };
         });
 
-        // 根据当前聊天所选 ACP 模型匹配对应的额度分组，未命中时回落为所有分组中的最低剩余比例
+        // 只显示可匹配到当前模型的有效额度，避免把其他模型的最低值显示在聊天栏。
+        const quotaClock = ref(Date.now());
+        const quotaClockTimer = setInterval(() => { quotaClock.value = Date.now(); }, 30000);
+        onBeforeUnmount(() => clearInterval(quotaClockTimer));
         const acpCurrentModelQuotaPercent = computed(() => {
             const groups = Array.isArray(acpState.quota) ? acpState.quota : [];
             if (!groups.length) return null;
@@ -16135,8 +16192,8 @@ let removedProviderConfigCleared = false;
                 let lowest = null;
                 list.forEach(group => {
                     (Array.isArray(group?.buckets) ? group.buckets : []).forEach(bucket => {
-                        const frac = Number(bucket?.remainingFraction);
-                        if (!Number.isFinite(frac)) return;
+                        const frac = bucket?.remainingFraction;
+                        if (!Number.isFinite(frac) || frac < 0 || frac > 1 || Date.parse(bucket.resetTime) <= quotaClock.value) return;
                         const pct = Math.max(0, Math.min(100, Math.round(frac * 100)));
                         if (lowest === null || pct < lowest) lowest = pct;
                     });
@@ -16144,6 +16201,9 @@ let removedProviderConfigCleared = false;
                 return lowest;
             };
             if (modelLower) {
+                const compact = value => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+                const exact = groups.filter(g => compact(g.name) && compact(g.name) === compact(modelLower));
+                if (exact.length) return pickMinBucketPct(exact);
                 const familyMatchers = [
                     { modelRe: /claude|sonnet|opus|haiku/, groupRe: /claude/i },
                     { modelRe: /gemini/, groupRe: /gemini/i },
@@ -16152,11 +16212,14 @@ let removedProviderConfigCleared = false;
                 const hit = familyMatchers.find(m => m.modelRe.test(modelLower));
                 if (hit) {
                     const matchedGroups = groups.filter(g => hit.groupRe.test(String(g?.name || '')));
-                    const matchedPct = pickMinBucketPct(matchedGroups);
-                    if (matchedPct !== null) return matchedPct;
+                    const variant = modelLower.match(/flash|pro|opus|sonnet|haiku/)?.[0];
+                    const specific = variant && matchedGroups.filter(g => String(g.name).toLowerCase().includes(variant));
+                    if (specific?.length === 1) return pickMinBucketPct(specific);
+                    const shared = matchedGroups.filter(g => !/flash|\bpro\b|opus|sonnet|haiku/i.test(g.name));
+                    if (shared.length === 1) return pickMinBucketPct(shared);
                 }
             }
-            return pickMinBucketPct(groups);
+            return null;
         });
 
         // 聊天框折叠栏胶囊：始终反映当前聊天所用模型/通道的额度与用量
@@ -17648,7 +17711,7 @@ let removedProviderConfigCleared = false;
             tokenUsageTrend, tokenUsageChatBreakdown, acpConsoleTab, acpConsoleExpanded, openUsageConsoleTab,
             acpCacheFreshnessDisplay, refreshAcpUsageDashboard, refreshAcpDiagnosticLogs,
             clearAcpDiagnosticLogs, toggleAcpDiagnosticDebug, copyAcpDiagnosticReport,
-            setAcpSessionPolicy, refreshAcpSessions, resetAcpSessionByKey, reconnectAcpRuntime,
+            setAcpSessionPolicy, refreshAcpSessions, resetAcpSessionByKey, reconnectAcpRuntime, toggleFreshAcpChat,
             openAcpPromptInspector, closeAcpPromptInspector,
             refreshAcpPromptLayers, saveAcpPromptLayers, toggleAcpPromptLayerTailTrigger, toggleAcpKeepAliveNow,
             undoLastAcpRollover,

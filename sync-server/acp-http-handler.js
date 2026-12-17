@@ -368,7 +368,7 @@ export const createAcpHttpHandler = ({
                 return respondJson(req, res, error.statusCode || 400, { ok: false, error: error.message });
             }
             try {
-                const data = acpBridge.setKeepAliveNow(body?.enabled !== false);
+                const data = acpBridge.setKeepAliveNow(body?.enabled !== false, body?.conversationKey);
                 return respondJson(req, res, 200, data);
             } catch (error) {
                 return respondJson(req, res, error?.statusCode || 400, {

@@ -90,10 +90,39 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         '[最终检查]\n检查人物、时间线和因果连续，完成分析并闭合标签后直接输出正文，不泄露分析过程。'
     ].filter(Boolean).join('\n\n');
 
+    // 世界书与每轮提醒共用语法，避免同一请求给出互相矛盾的分栏要求。
+    const plusImageSyntax = (provider, model) => {
+        const name = String(model || '').trim().toLowerCase();
+        const nai = !provider || provider === 'novelai' || provider === 'novelai-official';
+        const tags = '英文标签用英文逗号加空格分隔。';
+        if (nai && /^nai-diffusion-[45]/.test(name)) {
+            const v5 = name.startsWith('nai-diffusion-5');
+            const version = v5 ? 'V5' : name.startsWith('nai-diffusion-4-5') ? 'V4.5' : 'V4';
+            const interaction = v5
+                ? '复杂互动可用一句简短英文说明施动者、接收者和空间关系。'
+                : '用精简的具体动作与姿态标签，优先保留辨识特征，不用长句和 V5 专属标签。';
+            const position = provider === 'novelai-official'
+                ? `站位明确时可在角色段首加 @0.3,0.5 形式的坐标，${v5 ? '按实际位置取值' : '位置按网格对齐'}。`
+                : '网关不写 @ 坐标，依靠角色段顺序表达站位。';
+            return `NovelAI ${version}：${tags}单人平铺，禁止分栏。多人用「公共场景 | 角色1 | 角色2」；人数只在公共段写，按画面从左到右每人一段，以 girl、boy 或 other 描述本人，个人特征只写在本人段内。${position}${interaction}`;
+        }
+        const anima = provider === 'stable-diffusion' && name === 'anima';
+        const label = provider === 'comfyui' ? 'ComfyUI' : anima ? 'Anima' :
+            provider === 'stable-diffusion' ? (name === 'xl' ? 'SDXL' : 'Stable Diffusion') :
+            /^nai-diffusion-(furry-)?3/.test(name) ? 'NovelAI V3' : '通用';
+        const style = anima ? '采用标签与英文短句混合，标签固定人数和外观，短句说明动作方向与空间关系。'
+            : label === 'SDXL' ? '只用紧凑标签，将主体、辨识特征与关键动作放在最前面，避免叙述句。'
+            : label === 'NovelAI V3' ? '优先用简短标签写清主体，省略次要背景，禁止角色段语法。' : '';
+        return `${label}：${tags}只写一行，禁止使用 | 分栏、坐标和 :: 权重。多人按左右站位分别紧邻描述各自的外貌、服装和动作。${style}`;
+    };
+
     const buildNextResponseImageRule = ({ imageGenCount = 2, imageProvider = '', imageModel = '', imageWorldbookVersion = 'modified' } = {}) => {
         const count = Math.min(8, Math.max(2, Number(imageGenCount) || 2));
         const provider = String(imageProvider || '').trim();
         const model = String(imageModel || '').trim().toLowerCase();
+        if (imageWorldbookVersion === 'plus') {
+            return `正文中按顺序分散插入 ${count} 张图，紧跟对应段落，每张单独一行 image###英文Tag###，不计入正文字数。每张只画刚发生的一个瞬间，逐人核对身份、当前衣着、手中物品和动作方向，不为凑数量添加细节。${plusImageSyntax(provider, model)}`;
+        }
         if (imageWorldbookVersion === 'original') {
             let syntaxRule = '每个 tag 之间用英文逗号「, 」分隔（严禁用 | 分隔单个 tag）；单人画面不要使用 |，仅 2 人及以上才用 | 分栏「公共场景 | 角色1 | 角色2」';
             if (provider === 'stable-diffusion') {
@@ -1152,11 +1181,30 @@ image###英文Tag###
 特别提示：出现user或主角参与时，禁止出现主角的脸部和头部；必须使用第一视角(POV）相关提示词，并作为Character Prompt添加。禁止出现用户/主角名字（包括中文、英文、拼音和{{user}}）；同人角色本人的官方角色名仍按上方规则放在最前面。\n</auto_image_gen>`;
     };
 
+    const buildPlusAutoImageGenPrompt = ({ count, model, provider, tagLookupTool }) => {
+        const total = Math.min(8, Math.max(2, Number(count) || 2));
+        return `${AUTO_IMAGE_GEN_MECHANICS(total)}
+
+<画面校对>
+每张图都是独立生成的静帧。只输出最终标签，以下检查在内部完成。
+1. 选帧：紧贴上一段最后一个明确的可见动作。先确定地点、时间、入镜人数和主体。一张图只选一个时刻，不把动作的起点与终点、回忆与现实、预想与现状拼在一起。对话中提及的人不自动入镜。
+2. 认人：逐人核对角色卡里的固定特征，如发色、发型、眼睛、标志性配饰。衣着、伤痕、携带物和位置以截至本段最近一次明确变化为准。没变化就沿用，已脱下、交出、离场的内容不再带入。每张图重写可见的身份特征，不能用 same as before 代替。
+3. 动作：明确谁在做什么、面向谁、手与什么物体接触、物体现在归谁。比如递杯时只给一人持杯，另一人伸手接；交接完成后只给接收方持杯。不要多画一只杯子。示例道具不带入实际画面。
+4. 取景：手部细节选近景，互动选能同时看清双方的中景，全身运动选全景。每张只选一个景别和一个视角。背影省略瞳色，特写省略画外服装。第一人称只写确实可见的部分，不能凭空加一个旁观者。
+5. 用词：先写主体与关键动作，再写能区分人物的外貌、当前服饰、空间关系，最后补必要背景与光线。用可见表情和姿态表达情绪。未知细节留空，不堆无关画质词、作者名、同义词或否定词。词典仅供查词，不是画面内容。
+6. 连续性：相邻画面推进动作或改变观察重点，保持场景、左右站位和物件归属连续。输出前删掉重复、互斥、被遮挡或正文没有依据的标签。
+</画面校对>
+<输出语法>${plusImageSyntax(provider, model)}</输出语法>${tagLookupTool ? `\n仅在关键概念拼写不确定时使用工具 ${tagLookupTool} 查词，不引入无关标签。` : ''}`;
+    };
+
     const buildAutoImageGenPrompt = (options) => {
         // 兼容旧签名：buildAutoImageGenPrompt(3)
         const { count: imageGenCount, model = '', provider = '', tagLookupTool = '', version = 'modified' } = typeof options === 'object' && options !== null
             ? options
             : { count: options };
+        if (version === 'plus') {
+            return buildPlusAutoImageGenPrompt({ count: imageGenCount, model, provider, tagLookupTool });
+        }
         if (version === 'original') {
             return buildOriginalAutoImageGenPrompt({ count: imageGenCount, model, provider, tagLookupTool });
         }

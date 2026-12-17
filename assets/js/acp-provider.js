@@ -334,12 +334,12 @@
         });
     };
 
-    const setKeepAliveNow = ({ endpoint = '', bridgeToken = '', enabled = true, signal } = {}) => {
+    const setKeepAliveNow = ({ endpoint = '', bridgeToken = '', enabled = true, conversationKey = '', signal } = {}) => {
         const base = resolveAcpBaseUrl(endpoint);
         return fetchControlJson(`${base}/keepalive-now`, {
             method: 'POST',
             bridgeToken,
-            body: { enabled: Boolean(enabled) },
+            body: { enabled: Boolean(enabled), conversationKey },
             timeoutMs: 10000,
             signal
         });

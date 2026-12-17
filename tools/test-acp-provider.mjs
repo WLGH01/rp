@@ -33,6 +33,7 @@ import {
     detectAcpLogAbortSignal,
     evaluateSessionFreshness,
     extractSanitizedUpstreamCode,
+    normalizeQuotaFraction,
     sanitizeLogText
 } from '../sync-server/acp-runtime.js';
 import {
@@ -166,6 +167,57 @@ check('正常续聊命中前缀指纹，增量发送；编辑历史自动判定�
     // 显式 resetSession -> fresh
     const planReset = planAcpTurn({ messages: turn2Messages, previousSession: prevSession, resetSession: true });
     assert.equal(planReset.mode, 'fresh');
+});
+
+check('额度区分未知与耗尽，异常数据不冒充百分比', () => {
+    for (const v of [null, undefined, '', ' ', false, -1, 1.1, 'bad']) assert.equal(normalizeQuotaFraction(v), null);
+    assert.equal(normalizeQuotaFraction(0), 0);
+    assert.equal(normalizeQuotaFraction('0.35'), 0.35);
+});
+
+check('历史中间注记的增删改触发重建，同文移动按会话策略处理', () => {
+    const u = { role: 'user', content: '开场' };
+    const a = { role: 'assistant', content: '回应' };
+    const note = { role: 'system', content: '旧设定' };
+    const next = { role: 'user', content: '下一轮' };
+    for (const sessionPolicy of ['sticky', 'auto_clean']) {
+        const first = planAcpTurn({ messages: [u, note, a, u], sessionPolicy });
+        const previousSession = {
+            sessionId: 'notes', systemHash: first.systemHash,
+            ...computeNextConfirmedPrefix({ dialogueEntries: first.dialogueEntries, assistantText: a.content, sessionPolicy })
+        };
+        const plan = (...history) => planAcpTurn({ messages: [...history, next], previousSession, sessionPolicy });
+        assert.equal(plan(u, note, a, u, a).mode, 'reuse');
+        assert.equal(plan(u, a, u, a).recreateReason, 'history_diverged');
+        assert.equal(plan(u, note, a, note, u, a).mode, 'fresh');
+        const edited = plan(u, { ...note, content: '新设定' }, a, u, a);
+        assert.equal(edited.recreateReason, 'history_diverged');
+        assert.match(edited.promptBlocks[0].text, /新设定/);
+        assert.equal(plan(u, a, note, u, a).mode, sessionPolicy === 'sticky' ? 'reuse' : 'fresh');
+        assert.equal(plan(u, a, u, a, note).mode, sessionPolicy === 'sticky' ? 'reuse' : 'fresh');
+    }
+});
+
+check('预填前后注记在首轮和增量均保留，真实角色回复与工具调用不作预填', () => {
+    const u = { role: 'user', content: '问题' };
+    const a = { role: 'assistant', content: '引子' };
+    const messages = [u, { role: 'system', content: '前规则' }, a, { role: 'system', content: '后规则' }];
+    const options = { compatAssistantPrefill: true, trailingDedupMode: 'full' };
+    const first = planAcpTurn({ messages, ...options });
+    assert.match(first.promptBlocks[0].text, /前规则[\s\S]*后规则[\s\S]*Prefill Hint/);
+    const previousSession = {
+        sessionId: 'prefill', systemHash: first.systemHash, sentSystemNoteHashes: first.sentSystemNoteHashes,
+        ...computeNextConfirmedPrefix({ dialogueEntries: first.dialogueEntries, assistantText: '正文' })
+    };
+    const second = planAcpTurn({ ...options, previousSession, messages: [
+        u, { role: 'assistant', content: '正文' }, u, { role: 'system', content: '新规则' }, ...messages.slice(1)
+    ] });
+    assert.equal(second.mode, 'reuse');
+    assert.match(second.promptBlocks[0].text, /新规则[\s\S]*Prefill Hint/);
+    assert.doesNotMatch(second.promptBlocks[0].text, /前规则|后规则/);
+    for (const reply of [{ ...a, name: '角色' }, { ...a, tool_calls: [{ function: { name: 'lookup' } }] }]) {
+        assert.equal(planAcpTurn({ ...options, messages: [u, reply] }).prefillStripped, false);
+    }
 });
 
 check('开启 CoT 剥离与每轮动态尾部块（<next_response>/记忆召回/UI 状态）时仍能稳定复用 ACP 会话', () => {
@@ -858,6 +910,19 @@ try {
         assert.equal(res.usage.prompt_tokens_details.cached_tokens, 750);
     });
 
+    await checkAsync('强制新开只影响指定分支，未建立的分支没有上下文占用', async () => {
+        const args = { conversationKey: 'force::branch', messages: baseMessages, model: 'gemini-4-carbon-low' };
+        const first = await bridge.runChatTurn(args);
+        const fresh = await bridge.runChatTurn({ ...args, resetSession: true, messages: [
+            ...baseMessages, { role: 'assistant', content: first.content }, { role: 'user', content: '继续' }
+        ] });
+        assert.notEqual(fresh.sessionId, first.sessionId);
+        assert.equal(fresh.recreateReason, 'reset');
+        assert.equal(bridge.sessions.get('char-alice::main').sessionId, firstSessionId);
+        assert.equal(bridge.getUsageDashboard({ conversationKey: 'not-created' }).contextUsage, null);
+        await bridge.resetSession(args.conversationKey);
+    });
+
     await checkAsync('历史消息被编辑时自动分叉并重建干净的 ACP 会话', async () => {
         const res = await bridge.runChatTurn({
             conversationKey: 'char-alice::main',
@@ -1209,6 +1274,9 @@ await checkAsync('index.html / app.js / docker 配置接线完整', async () => 
     }
     assert.ok(dockerfile.includes('https://antigravity.google/cli/install.sh') && dockerfile.includes('ACP_BINARY=/usr/local/bin/agy'), 'Dockerfile 必须通过官方安装脚本内置 agy');
     assert.ok(dockerfile.includes('ARG AGY_CACHE_BUST') && dockerfile.includes('/usr/local/bin/agy --version'), 'Dockerfile 必须支持 AGY_CACHE_BUST 刷新并打印 agy 版本');
+    const manifestStep = dockerfile.indexOf('/manifests/linux_${TARGETARCH}_musl.json');
+    assert.ok(dockerfile.includes('ARG TARGETARCH') && manifestStep > 0 && manifestStep < dockerfile.indexOf('https://antigravity.google/cli/install.sh'),
+        '安装 agy 前应按目标架构检查官方清单，避免新版发布后复用旧安装层');
     const acpPoolSrc = await fs.readFile(path.join(ROOT, 'server/acp/acp-pool.js'), 'utf8');
     assert.ok(acpPoolSrc.includes('acp-home') && acpPoolSrc.includes('config.usersDir'), 'acp-pool.js 必须按 user_id 隔离持久化 ACP 目录');
     assert.ok(entrypoint.includes('/app/server/index.js'), 'entrypoint.sh 必须启动多租户服务端 server/index.js');
@@ -1875,6 +1943,11 @@ await checkAsync('AcpPromptLayersStore 三层编排、AGENTS.md 同步与 24KB �
     try {
         const ws = path.join(plTmp, 'ws');
         const store = new AcpPromptLayersStore({ dataDir: plTmp, workspaceDir: ws });
+        store.setPendingKeepAliveNow(true, 'alice');
+        assert.equal(store.resolveTurnInjection('bob').forceKeepAlive, false);
+        assert.equal(store.resolveTurnInjection('alice').forceKeepAlive, true);
+        store.commitTurn('alice', { consumedKeepAlive: true });
+        assert.equal(store.resolveTurnInjection('alice').forceKeepAlive, false);
         const saved = store.updateConfig({
             agents: [{ id: 'a1', name: '核心铁律', content: '禁止 OOC', enabled: true }],
             systemPrompt: [{ id: 's1', name: '文风总纲', content: '保持电影感描写', enabled: true }],
@@ -1957,6 +2030,28 @@ await checkAsync('长会话总结（data-services.js）：上下文水位双触�
         buildRpHubRolloverSummaryMessages,
         normalizeAcpRolloverState
     } = dsSandbox.window.RPHubStoryBranches;
+    assert.ok(normalizeAcpRolloverState({ previousSnapshot: { updatedAt: 123 } }).previousSnapshot);
+    const { injectContextMessages } = dsSandbox.window.RPHubContextUtils;
+    const inject = (history, pinImageRules) => injectContextMessages({
+        messages: [{ role: 'system', content: '规则' }, { role: 'user', content: '角色' }, ...history],
+        worldInfoGroups: { at_depth: [
+            { constant: true, comment: '生图Tag词典', content: '词典', depth: 4, order: 101 },
+            { constant: true, comment: '自动生图', content: '画图', depth: 4, order: 100 }
+        ] }, safeTargetLimit: 2, pinImageRules
+    });
+    const turns = Array.from({ length: 7 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: String(i) }));
+    const pinned = inject(turns, true);
+    assert.equal(pinned[2].role, 'system');
+    assert.match(pinned[2].content, /画图[\s\S]*词典/);
+    assert.equal(inject(turns, false)[2].content, '0');
+    const p = planAcpTurn({ messages: pinned });
+    const again = planAcpTurn({
+        messages: inject([...turns, { role: 'assistant', content: '答' }, { role: 'user', content: '新' }], true),
+        previousSession: { sessionId: 'img', systemHash: p.systemHash,
+            ...computeNextConfirmedPrefix({ dialogueEntries: p.dialogueEntries, assistantText: '答' }) }
+    });
+    assert.equal(again.mode, 'reuse');
+    assert.equal(again.promptBlocks[0].text, '新');
 
     const history = [];
     for (let i = 0; i < 10; i += 1) {
@@ -1973,6 +2068,15 @@ await checkAsync('长会话总结（data-services.js）：上下文水位双触�
     assert.equal(planWatermark.triggeredBy, 'context_watermark');
 
     // 超长正文预算保护
+    const batch = collectRpHubRolloverPlan(history.map(m => ({ ...m, content: '字'.repeat(3500) })),
+        { includeManual: true, keepFloors: 2, maxTranscriptChars: 8000 });
+    assert.deepEqual([...batch.summarizeIndices], [0, 1]);
+    assert.equal(batch.nextArchivedUntilMessageId, 'a-0');
+    assert.equal(batch.retainedIndices.length, 18);
+    const tooLong = collectRpHubRolloverPlan([{ id: 'long', role: 'user', content: '字'.repeat(65000) }],
+        { includeManual: true, keepFloors: 0, excludeLastUserMessage: false });
+    assert.equal(tooLong.shouldRollover, false);
+    assert.equal(tooLong.oversized, true);
     const hugeMsgs = [{ role: 'user', content: '很长的剧情描写。'.repeat(12000) }];
     const built = buildRpHubRolloverSummaryMessages({ messagesToSummarize: hugeMsgs, maxTranscriptChars: 10000 });
     assert.ok(built[1].content.includes('中间部分较长已省略'));

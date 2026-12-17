@@ -165,6 +165,7 @@ export const splitRphubMessages = (messages = []) => {
         dialogueEntries.push({
             role,
             name,
+            hasToolCalls: role === 'assistant' && Array.isArray(raw.tool_calls) && raw.tool_calls.length > 0,
             text: normalizeLineEndings(text),
             trimmedText: trimmed,
             images,
@@ -224,7 +225,7 @@ const hashEntry = (entry) => sha256(JSON.stringify({
 /**
  * 计算前 count 条对话条目的累积指纹，用于安全判断是否可以复用 ACP 会话。
  */
-export const computePrefixHash = (entries, count = entries.length) => {
+const buildPrefixDigest = (entries, count, sessionPolicy) => {
     const hash = crypto.createHash('sha256');
     const limit = Math.max(0, Math.min(entries.length, Number(count) || 0));
     hash.update(`len:${limit}\n`);
@@ -232,7 +233,34 @@ export const computePrefixHash = (entries, count = entries.length) => {
         hash.update(hashEntry(entries[i]));
         hash.update('\n');
     }
-    return hash.digest('hex');
+    // 单独按顺序签入历史注记。常规模式允许深度注入随轮次平移，严格模式还绑定楼层。
+    // 无注记时保留旧指纹，避免升级使普通会话全部失效。
+    for (let i = 0; i < limit; i += 1) {
+        for (const note of entries[i].precedingSystemNotes || []) {
+            if (sessionPolicy === 'auto_clean') hash.update(`at:${i}:`);
+            hash.update(`note:${sha256(note)}\n`);
+        }
+    }
+    return hash;
+};
+
+export const computePrefixHash = (entries, count = entries.length, sessionPolicy = 'sticky') =>
+    buildPrefixDigest(entries, count, sessionPolicy).digest('hex');
+
+const matchesConfirmedPrefix = (entries, previous, sessionPolicy) => {
+    const count = previous.confirmedPrefixCount;
+    const hash = buildPrefixDigest(entries, count, sessionPolicy);
+    if (hash.copy().digest('hex') === previous.confirmedPrefixHash) return true;
+    if (sessionPolicy !== 'sticky') return false;
+    // 原来位于历史末端的深度注记可能已移入新增消息。只接受原有序列完整匹配，
+    // 后续新增注记仍由增量发送逻辑处理，不把本轮尾注或预填计入历史。
+    for (let i = count; i < entries.length; i += 1) {
+        for (const note of entries[i].precedingSystemNotes || []) {
+            hash.update(`note:${sha256(note)}\n`);
+            if (hash.copy().digest('hex') === previous.confirmedPrefixHash) return true;
+        }
+    }
+    return false;
 };
 
 const formatRoleHeader = (entry) => {
@@ -362,12 +390,12 @@ export const resolveTrailingDedupPolicy = ({
     const parsedRefresh = Math.floor(Number(trailingRefreshInterval) || 0);
     const refreshInterval = mode === 'off'
         ? 0
-        : (parsedRefresh > 0 ? Math.max(2, Math.min(50, parsedRefresh)) : 0);
+        : (parsedRefresh > 0 ? Math.min(50, parsedRefresh) : 0);
     return { mode, refreshInterval };
 };
 
 const isProtectedShortTailAnchor = (cleanNote) => (
-    cleanNote.length <= BALANCED_SHORT_ANCHOR_MAX_CHARS || CORE_TAIL_ANCHOR_RE.test(cleanNote)
+    cleanNote.length <= BALANCED_SHORT_ANCHOR_MAX_CHARS
 );
 
 const collectSystemNoteHashes = ({ entries = [], trailingNotes = [] }) => {
@@ -410,7 +438,7 @@ const takeUnseenSystemNotes = (notes, seenHashes, { mode = 'off', forceRefresh =
             continue;
         }
 
-        if (seenHashes.has(wholeDigest)) {
+        if (seenHashes.has(wholeDigest) && !(mode === 'balanced' && CORE_TAIL_ANCHOR_RE.test(clean))) {
             continue;
         }
 
@@ -446,13 +474,16 @@ const stripTrailingAssistantPrefill = (dialogueEntries, { compatAssistantPrefill
     if (
         last?.role === 'assistant'
         && prev?.role === 'user'
+        && !last.name
+        && !last.hasToolCalls
         && last.trimmedText
         && last.trimmedText.length <= 1500
         && !last.images?.length
     ) {
         return {
             entries: dialogueEntries.slice(0, -1),
-            prefillText: last.trimmedText
+            prefillText: last.trimmedText,
+            prefillNotes: last.precedingSystemNotes
         };
     }
     return { entries: dialogueEntries, prefillText: '' };
@@ -463,6 +494,7 @@ const stripTrailingAssistantPrefill = (dialogueEntries, { compatAssistantPrefill
  */
 export const planAcpTurn = ({
     messages,
+    sessionPolicy = 'sticky',
     previousSession = null,
     resetSession = false,
     deduplicateTrailingNotes = false,
@@ -473,8 +505,9 @@ export const planAcpTurn = ({
     extraTailReminder = ''
 }) => {
     const parsed = splitRphubMessages(messages);
-    const { leadingSystem, trailingSystemNotes, systemPrompt, systemHash } = parsed;
+    const { leadingSystem, systemPrompt, systemHash } = parsed;
     const stripped = stripTrailingAssistantPrefill(parsed.dialogueEntries, { compatAssistantPrefill });
+    const trailingSystemNotes = [...(stripped.prefillNotes || []), ...parsed.trailingSystemNotes];
     const dialogueEntries = stripped.entries;
     const prefillText = stripped.prefillText;
     const cleanTailReminder = trimNormalized(extraTailReminder);
@@ -501,7 +534,7 @@ export const planAcpTurn = ({
         && previousSession.systemHash === systemHash
         && previousSession.confirmedPrefixCount > 0
         && dialogueEntries.length > previousSession.confirmedPrefixCount
-        && computePrefixHash(dialogueEntries, previousSession.confirmedPrefixCount) === previousSession.confirmedPrefixHash
+        && matchesConfirmedPrefix(dialogueEntries, previousSession, sessionPolicy)
     );
 
     if (canReuse) {
@@ -589,7 +622,7 @@ export const planAcpTurn = ({
  * 下一次 RPHub 正常续聊时，会带着 [...dialogueEntries, { role: 'assistant', content: assistantText }, newUserMsg]，
  * 前 inputEntryCount + 1 条正好与这里算出的指纹吻合。
  */
-export const computeNextConfirmedPrefix = ({ dialogueEntries, assistantText, assistantName = '' }) => {
+export const computeNextConfirmedPrefix = ({ dialogueEntries, assistantText, assistantName = '', sessionPolicy = 'sticky' }) => {
     const nextEntries = [
         ...(Array.isArray(dialogueEntries) ? dialogueEntries : []),
         {
@@ -604,7 +637,7 @@ export const computeNextConfirmedPrefix = ({ dialogueEntries, assistantText, ass
     ];
     return {
         confirmedPrefixCount: nextEntries.length,
-        confirmedPrefixHash: computePrefixHash(nextEntries, nextEntries.length)
+        confirmedPrefixHash: computePrefixHash(nextEntries, nextEntries.length, sessionPolicy)
     };
 };
 

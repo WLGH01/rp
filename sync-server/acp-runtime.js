@@ -50,6 +50,12 @@ const ACP_SESSIONS_STORE_VERSION = 1;
 const ACP_FRESHNESS_CONTEXT_RATIO = 0.85;
 const ACP_FRESHNESS_CONTEXT_ABS_TOKENS = 450_000;
 
+export const normalizeQuotaFraction = (value) => {
+    if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
+    const fraction = Number(value);
+    return Number.isFinite(fraction) && fraction >= 0 && fraction <= 1 ? fraction : null;
+};
+
 export const normalizeAcpSessionPolicy = (raw) => {
     const val = String(raw || '').trim().toLowerCase();
     if (val === 'auto_clean' || val === 'stateless') return val;
@@ -1088,7 +1094,7 @@ export class AcpRuntimeBridge {
                             id: String(bucket?.id || ''),
                             name: String(bucket?.name || ''),
                             window: String(bucket?.window || ''),
-                            remainingFraction: Number(bucket?.remaining_fraction),
+                            remainingFraction: normalizeQuotaFraction(bucket?.remaining_fraction),
                             resetTime: String(bucket?.reset_time || '')
                         }))
                     }));
@@ -1226,6 +1232,7 @@ export class AcpRuntimeBridge {
             contextUsage: this.lastContextUsage,
             freshnessHint: this.lastFreshnessHint,
             pendingKeepAliveNow: Boolean(this.promptLayersStore?.pendingKeepAliveNow),
+            pendingKeepAliveKeys: [...this.promptLayersStore.pendingKeepAliveKeys],
             pendingTailTrigger: Boolean(this.promptLayersStore?.pendingManualTrigger),
             diagnosticCount: this.diagnosticLog.list({ limit: 1 }).totalAll,
             debugLogging: this.diagnosticLog.isDebugEnabled(),
@@ -1305,8 +1312,8 @@ export class AcpRuntimeBridge {
         return this.promptLayersStore.setPendingManualTrigger(Boolean(enabled));
     }
 
-    setKeepAliveNow(enabled = true) {
-        const res = this.promptLayersStore.setPendingKeepAliveNow(Boolean(enabled));
+    setKeepAliveNow(enabled = true, conversationKey = '') {
+        const res = this.promptLayersStore.setPendingKeepAliveNow(Boolean(enabled), conversationKey);
         this.diagnosticLog.record({
             level: 'info',
             category: 'session',
@@ -1320,8 +1327,8 @@ export class AcpRuntimeBridge {
         const sessionEntry = key ? this.sessions.get(key) : null;
         let activeSessionId = sessionEntry?.sessionId || '';
         let activeLastTurnAt = sessionEntry?.lastTurnAt || null;
-        let activeContextUsage = sessionEntry?.contextUsage || this.lastContextUsage || null;
-        if (!activeSessionId && this.sessions.size > 0) {
+        let activeContextUsage = key ? (sessionEntry?.contextUsage || null) : this.lastContextUsage;
+        if (!key && this.sessions.size > 0) {
             let latestEntry = null;
             for (const entry of this.sessions.values()) {
                 if (!latestEntry || (entry.updatedAt || 0) > (latestEntry.updatedAt || 0)) {
@@ -1813,6 +1820,7 @@ export class AcpRuntimeBridge {
 
             let plan = planAcpTurn({
                 messages,
+                sessionPolicy: effectivePolicy,
                 previousSession: existing,
                 resetSession: effectiveReset,
                 deduplicateTrailingNotes: Boolean(deduplicateTrailingNotes),
@@ -1886,6 +1894,7 @@ export class AcpRuntimeBridge {
                         latestContextUsage = null;
                         currentPlan = planAcpTurn({
                             messages,
+                            sessionPolicy: effectivePolicy,
                             previousSession: null,
                             resetSession: true,
                             deduplicateTrailingNotes: Boolean(deduplicateTrailingNotes),
@@ -2247,6 +2256,7 @@ export class AcpRuntimeBridge {
                 } else {
                     // 正常完成：推进前缀指纹，供下一轮无缝续聊并原子持久化元信息
                     const nextPrefix = computeNextConfirmedPrefix({
+                        sessionPolicy: effectivePolicy,
                         dialogueEntries: currentPlan.dialogueEntries,
                         assistantText: fullText,
                         assistantName

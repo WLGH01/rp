@@ -186,6 +186,7 @@ export class AcpPromptLayersStore {
         this.config = createEmptyPromptLayersConfig();
         this.pendingManualTrigger = false;
         this.pendingKeepAliveNow = false;
+        this.pendingKeepAliveKeys = new Set();
         this.tailTurnCounterByKey = new Map();
         this.lastAppliedSystemHash = '';
         if (this.persist) this._load();
@@ -254,6 +255,7 @@ export class AcpPromptLayersStore {
             compiled: compiled.stats,
             pendingManualTrigger: this.pendingManualTrigger,
             pendingKeepAliveNow: this.pendingKeepAliveNow,
+            pendingKeepAliveKeys: [...this.pendingKeepAliveKeys],
             systemPromptNeedsSessionRefresh: Boolean(compiled.systemPrompt) && currentSysHash !== this.lastAppliedSystemHash
         };
     }
@@ -297,7 +299,13 @@ export class AcpPromptLayersStore {
         return { ok: true, pendingManualTrigger: this.pendingManualTrigger };
     }
 
-    setPendingKeepAliveNow(enabled) {
+    setPendingKeepAliveNow(enabled, conversationKey = '') {
+        const key = String(conversationKey || '').trim();
+        if (key) {
+            if (enabled) this.pendingKeepAliveKeys.add(key);
+            else this.pendingKeepAliveKeys.delete(key);
+            return { ok: true, pendingKeepAliveNow: this.pendingKeepAliveKeys.has(key), pendingKeepAliveKeys: [...this.pendingKeepAliveKeys] };
+        }
         this.pendingKeepAliveNow = Boolean(enabled);
         return { ok: true, pendingKeepAliveNow: this.pendingKeepAliveNow };
     }
@@ -330,7 +338,7 @@ export class AcpPromptLayersStore {
         return {
             tailText: shouldInjectTail ? tailText : '',
             tailReason,
-            forceKeepAlive: this.pendingKeepAliveNow
+            forceKeepAlive: this.pendingKeepAliveNow || this.pendingKeepAliveKeys.has(conversationKey)
         };
     }
 
@@ -343,6 +351,7 @@ export class AcpPromptLayersStore {
             this.tailTurnCounterByKey.set(conversationKey, prev + 1);
         }
         if (consumedKeepAlive) {
+            this.pendingKeepAliveKeys.delete(conversationKey);
             this.pendingKeepAliveNow = false;
         }
     }

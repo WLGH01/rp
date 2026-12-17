@@ -6,7 +6,7 @@
 # 镜像自带站点文件与 nginx 配置，开箱即用；需要自定义时再用 bind mount 覆盖（挂载优先于镜像内文件）。
 #
 # 构建上下文必须是仓库根目录：
-#   docker build -f docker/Dockerfile -t rp-hub:local .
+#   docker build --build-arg AGY_CACHE_BUST="$(date +%s)" -f docker/Dockerfile -t rp-hub:local .
 # 直接拉取预构建镜像（本仓库推送到 main 时自动构建）：
 #   docker pull ghcr.io/wlgh01/rp:latest
 
@@ -21,12 +21,20 @@ RUN apk add --no-cache nodejs bash curl ca-certificates tar libstdc++ libgcc \
 
 # 通过 Google 官方安装脚本内置 Antigravity CLI（agy，官方自动匹配 linux_amd64_musl / linux_arm64_musl 并校验 SHA-512），
 # 让 Unraid / Docker 容器开箱即可使用原生 Google Antigravity ACP Provider。
-# 变更 AGY_CACHE_BUST 默认值（或构建时传入 --build-arg AGY_CACHE_BUST=...）即可打破旧层缓存，拉取最新官方 agy。
-ARG AGY_CACHE_BUST=2026-12-15-1.5.31
+# 每次构建由 BuildKit 检查官方平台清单，版本或校验值变化后自动重新执行安装层。
+# 保留 AGY_CACHE_BUST 供本地手动强制重装。清单地址与官方 install.sh 一致。
+ARG TARGETARCH
+ADD https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_${TARGETARCH}_musl.json /tmp/agy-release.json
+ARG AGY_CACHE_BUST=local
 RUN echo "Installing official agy CLI (cache-bust=${AGY_CACHE_BUST})..." \
-    && curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin \
+    && node -e "const m=require('/tmp/agy-release.json'); if (!m.version || !m.sha512) process.exit(1); console.log('Official agy release:', m.version)" \
+    && curl -fsSL --retry 3 --connect-timeout 20 https://antigravity.google/cli/install.sh -o /tmp/install-agy.sh \
+    && bash /tmp/install-agy.sh --dir /usr/local/bin \
+    && rm -f /tmp/install-agy.sh /tmp/agy-release.json \
     && rm -rf /root/.cache/antigravity \
-    && echo "Installed agy version: $(/usr/local/bin/agy --version)" \
+    && agy_version="$(/usr/local/bin/agy --version)" \
+    && test -n "$agy_version" \
+    && echo "Installed agy version: $agy_version" \
     && /usr/local/bin/agy --help >/dev/null
 
 # 站点文件与 nginx 配置烘焙进镜像（bind mount 可覆盖它们）。

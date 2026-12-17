@@ -974,6 +974,14 @@
                                                 {{ acpState.quotaLoading ? '查询中' : (acpState.quota && acpState.quota.length ? '刷新' : '查询额度') }}
                                             </button>
                                         </div>
+                                        <div v-if="currentCharacter?.uuid" class="flex items-center gap-2 text-[11px]">
+                                            <button type="button" @click="toggleFreshAcpChat()" :disabled="isConversationBusy || acpRolloverBusy"
+                                                class="flex-none px-2 py-1 rounded-lg border font-semibold disabled:opacity-50"
+                                                :class="currentAcpRolloverStats.pendingFresh ? 'bg-teal-50 text-teal-700 border-teal-200' : 'bg-white text-gray-600 border-gray-200'">
+                                                {{ currentAcpRolloverStats.pendingFresh ? '取消新开' : '强制新开会话' }}
+                                            </button>
+                                            <span class="text-gray-500">{{ currentAcpRolloverStats.pendingFresh ? '已预约本分支下轮新开，刷新页面会取消' : '下轮跳过总结，保留聊天与已有摘要' }}</span>
+                                        </div>
                                         <div v-if="acpState.quotaError" class="rounded-lg bg-amber-50 border border-amber-200/80 px-2.5 py-1.5 text-[11px] text-amber-800">
                                             {{ acpState.quotaError }}
                                         </div>
@@ -1016,7 +1024,7 @@
                                                     <div class="flex items-center justify-between text-[11px] text-gray-500 gap-1">
                                                         <span class="truncate">{{ bucket.window === 'weekly' ? '每周剩余' : (bucket.window === '5h' ? '5 小时剩余' : bucket.name) }}</span>
                                                         <span class="font-mono font-semibold text-gray-700 tabular-nums flex-none">
-                                                            {{ Math.round((Number(bucket.remainingFraction) || 0) * 100) }}%
+                                                            {{ Number.isFinite(bucket.remainingFraction) ? Math.round(bucket.remainingFraction * 100) + '%' : '未知' }}
                                                             <span v-if="formatAcpQuotaResetTime(bucket.resetTime)" class="text-[10px] font-normal text-gray-400 ml-0.5">({{ formatAcpQuotaResetTime(bucket.resetTime) }})</span>
                                                         </span>
                                                     </div>
@@ -2896,7 +2904,7 @@
                                                 menu-class="text-sm">
                                             </custom-select>
                                             <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                <span class="font-bold text-teal-700">修改版</span>包含增强硬规则与信息量下限；<span class="font-bold text-teal-700">原版</span>保留 RP-Hub 原版生图世界书写法。两个版本均支持按当前生图模型自动切换 NovelAI V5 / V4.5 / V3、SDXL、Anima 等提示词约束。
+                                                <span class="font-bold text-teal-700">修改版 Plus</span>按当前段落核对人物、衣着和动作，不强制凑标签。修改版强调信息量下限，原版保留原有写法。切换版本后对新生成的提示词生效。
                                             </p>
                                         </div>
 
@@ -5199,6 +5207,7 @@
                             @refresh-acp-sessions="refreshAcpSessions({ silent: false })"
                             @reconnect-acp="reconnectAcpRuntime()"
                             @reset-acp-session="resetAcpSessionByKey($event)"
+                            @toggle-fresh-acp-chat="toggleFreshAcpChat()"
                             @set-acp-session-policy="setAcpSessionPolicy($event)"
                             @set-acp-trailing-dedup="setAcpTrailingDedupMode($event)"
                             @update:acp-trailing-interval="settings.acpTrailingRefreshInterval = $event; sanitizeAcpNumberSettings()"
@@ -5362,6 +5371,7 @@
                 @refresh-acp-sessions="refreshAcpSessions({ silent: false })"
                 @reconnect-acp="reconnectAcpRuntime()"
                 @reset-acp-session="resetAcpSessionByKey($event)"
+                @toggle-fresh-acp-chat="toggleFreshAcpChat()"
                 @set-acp-session-policy="setAcpSessionPolicy($event)"
                 @set-acp-trailing-dedup="setAcpTrailingDedupMode($event)"
                 @update:acp-trailing-interval="settings.acpTrailingRefreshInterval = $event; sanitizeAcpNumberSettings()"
