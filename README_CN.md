@@ -25,6 +25,8 @@
 
 ### 方式一：Docker Compose（推荐）
 
+> 升级已有实例前请备份整个数据卷。Compose 现在会读取 `.env` 的 `APP_SECRET_KEY`。若此前使用自动生成的 `/data/.secret.key`，请保留该文件并让变量留空。更换密钥会导致已保存的凭据无法解密。更新前后端后，请刷新所有已打开的页面。
+
 ```bash
 cp .env.example .env
 # 建议编辑 .env 设置 64 位随机 APP_SECRET_KEY

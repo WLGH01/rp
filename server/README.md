@@ -26,6 +26,8 @@ Zero-dependency Node.js 22+ backend powered by native **`node:sqlite` (WAL mode)
 
 ## API Overview
 
+The character list and each chat branch have separate revisions. Read the list or chat and send its `revision` as the `If-Match` header. Character PUT, POST and DELETE use the list revision. Chat PUT and DELETE use the branch revision. A missing header means revision 0. On 409, preserve local edits and reconcile them with a fresh read. Character PUT updates only supplied cards, so an empty list is a no-op. Use the individual DELETE endpoint to remove a card.
+
 ### Public Endpoints
 - `GET /v1/health` — Liveness & multi-tenant mode check
 - `GET /v1/auth/bootstrap` — Check whether first admin setup is required & public registration status

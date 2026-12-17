@@ -84,6 +84,10 @@
             font-size: inherit !important;
             }
         </component>
+        <div v-if="serverAuth.syncConflict" role="alert"
+            class="fixed top-2 left-1/2 -translate-x-1/2 z-[100200] rounded-xl bg-amber-100 text-amber-950 shadow-lg px-4 py-2 text-sm w-max max-w-[95vw]">
+            其他设备已更新数据，部分修改未保存，自动同步已暂停。请先复制或导出本地修改，再刷新页面。
+        </div>
         <!-- Toast Notification Container -->
         <div class="fixed top-5 left-1/2 -translate-x-1/2 z-[100200] pointer-events-none">
             <transition-group name="toast" tag="div" class="toast-stack">
@@ -4274,8 +4278,8 @@
                                     </div>
                                     <div class="rounded-xl bg-gray-50 border border-gray-100 p-3">
                                         <div class="text-gray-400 font-bold mb-1">多端实时推送（SSE）</div>
-                                        <div class="font-bold" :class="serverAuth.sseStatus === 'connected' ? 'text-emerald-600' : 'text-amber-600'">
-                                            {{ serverAuth.sseStatus === 'connected' ? '已连接（实时同步中）' : '重连中...' }}
+                                        <div class="font-bold" :class="!serverAuth.syncConflict && serverAuth.sseStatus === 'connected' ? 'text-emerald-600' : 'text-amber-600'">
+                                            {{ serverAuth.syncConflict ? '版本冲突，已暂停' : serverAuth.sseStatus === 'connected' ? '已连接（实时同步中）' : '重连中...' }}
                                         </div>
                                         <div class="text-gray-400 mt-0.5">在线会话：{{ serverAuth.sessions.length }} 台设备</div>
                                     </div>
@@ -6202,6 +6206,7 @@
     <script defer src="assets/js/api-utils.js"></script>
     <script defer src="assets/js/acp-provider.js"></script>
     <script defer src="assets/js/server-client.js"></script>
+    <script defer src="assets/js/remote-sync.js"></script>
     <script defer src="assets/js/data-services.js"></script>
     <script defer src="assets/js/tavern-helper.js"></script>
     <script defer src="assets/js/runtime-services.js"></script>

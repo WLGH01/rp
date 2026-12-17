@@ -2,18 +2,8 @@
 (function () {
     const META = typeof document !== 'undefined' ? document.querySelector('meta[name="rphub-sync-api"]') : null;
     const API_BASE = String(META?.content || '/api').trim().replace(/\/+$/, '');
-    const CLIENT_ID = (() => {
-        try {
-            let id = sessionStorage.getItem('rphub_client_id');
-            if (!id) {
-                id = (crypto?.randomUUID?.() || `tab_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`);
-                sessionStorage.setItem('rphub_client_id', id);
-            }
-            return id;
-        } catch {
-            return `tab_${Date.now()}`;
-        }
-    })();
+    // A duplicated tab inherits sessionStorage but must receive the original tab's events.
+    const CLIENT_ID = globalThis.crypto?.randomUUID?.() || 'tab_' + Date.now() + '_' + Math.random();
 
     const SETTINGS_BUNDLE_KEYS = new Set([
         'settings',
@@ -39,6 +29,7 @@
     let cachedSecretStatus = { top: {}, apiProviderKeys: {} };
     let settingsRevision = 1;
     let eventSource = null;
+    let onConflict;
 
     // 最近访问的角色会话内存 LRU 缓存（上限 5 个，切卡秒开且严格控内存）
     const MAX_CHAR_SESSION_CACHE = 5;
@@ -69,9 +60,11 @@
     const invalidateCharacterSession = (charUuid = '') => {
         const key = String(charUuid || '').trim().split('::branch::')[0];
         if (!key) {
+            charSessionInFlight.clear();
             charSessionCache.clear();
             return;
         }
+        charSessionInFlight.delete(key);
         charSessionCache.delete(key);
     };
 
@@ -85,11 +78,11 @@
         if (charSessionInFlight.has(key)) return charSessionInFlight.get(key);
         const promise = apiRequest(`/v1/character-session/${encodeURIComponent(key)}`, { timeoutMs: 30_000 })
             .then((res) => {
-                setCachedCharSession(key, res);
+                if (charSessionInFlight.get(key) === promise) setCachedCharSession(key, res);
                 return res;
             })
             .finally(() => {
-                charSessionInFlight.delete(key);
+                if (charSessionInFlight.get(key) === promise) charSessionInFlight.delete(key);
             });
         charSessionInFlight.set(key, promise);
         return promise;
@@ -119,6 +112,7 @@
             try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
             if (!res.ok) {
                 const err = new Error(data?.error || `HTTP ${res.status}`);
+                if (res.status === 409 && data?.currentRevision !== undefined) onConflict?.();
                 err.status = res.status;
                 err.data = data;
                 throw err;
@@ -251,18 +245,74 @@
         return res?.character || null;
     };
 
-    const upsertCharacter = async (character) => {
-        const res = await apiRequest('/v1/characters', {
-            method: 'POST',
-            body: { character },
-            timeoutMs: 30_000
-        });
-        return res?.character || null;
+    // Only adopt a version together with the data actually shown by this tab.
+    const chatVersions = new Map();
+    const acceptChat = (scope, revision) => chatVersions.set(String(scope), revision);
+    let cardVersion = 0;
+    let cardSnapshot = new Map();
+    let cardQueue = Promise.resolve();
+    let pendingWrites = 0;
+    let writeEpoch = 0;
+    const readBundle = () => apiRequest('/v1/settings');
+    const acceptBundle = bundle => {
+        cachedBundle = bundle;
+        cachedSecretStatus = bundle.secretStatus || { top: {}, apiProviderKeys: {} };
+        settingsRevision = Number(bundle.revision) || 1;
     };
+    const snapshot = list => new Map(list.map((c, index) => [c.uuid, [index, JSON.stringify(c)]]));
+    const readCards = () => apiRequest('/v1/characters?mode=summary');
+    const acceptCards = (res, list = res.characters) => {
+        cardVersion = res.revision;
+        cardSnapshot = snapshot(list);
+    };
+    const hasPendingWrites = () => pendingWrites > 0;
+    const trackWrite = async fn => {
+        writeEpoch++;
+        pendingWrites++;
+        try { return await fn(); }
+        finally { pendingWrites--; }
+    };
+    const queueCards = fn => trackWrite(() => {
+        const task = cardQueue.then(fn);
+        cardQueue = task.catch(() => {});
+        return task;
+    });
+    const cardRequest = async (path, method, body) => {
+        const res = await apiRequest(path, { method, body, headers: { 'If-Match': String(cardVersion) } });
+        cardVersion = res.revision;
+        invalidateCharacterSession();
+        return res;
+    };
+    const saveCards = value => {
+        if (!Array.isArray(value)) throw new TypeError('角色列表格式错误');
+        const list = JSON.parse(JSON.stringify(value));
+        return queueCards(async () => {
+            const next = snapshot(list);
+            const changes = list.filter((c, i) => {
+                const before = cardSnapshot.get(c.uuid);
+                return !before || before[0] !== i || before[1] !== next.get(c.uuid)[1];
+            });
+            if (!changes.length) return;
+            const res = await cardRequest('/v1/characters?mode=summary', 'PUT', {
+                characters: changes, order: list.map(c => c.uuid)
+            });
+            cardSnapshot = next;
+            return res;
+        });
+    };
+    const upsertCharacter = character => queueCards(async () => {
+        const res = await cardRequest('/v1/characters', 'POST', { character });
+        return res.character;
+    });
+    const deleteCharacter = uuid => queueCards(async () => {
+        await cardRequest('/v1/characters/' + encodeURIComponent(uuid), 'DELETE');
+        cardSnapshot.delete(uuid);
+    });
 
     const clearSettingsSecret = async (secretKey) => {
         const res = await apiRequest('/v1/settings', {
             method: 'PUT',
+            headers: { 'If-Match': String(settingsRevision) },
             body: { clearSecrets: [secretKey] }
         });
         if (res.secretStatus) cachedSecretStatus = res.secretStatus;
@@ -280,11 +330,9 @@
     const ensureBundleLoaded = async (force = false) => {
         if (cachedBundle && !force) return cachedBundle;
         if (bundlePromise && !force) return bundlePromise;
-        bundlePromise = apiRequest('/v1/settings')
+        bundlePromise = readBundle()
             .then((bundle) => {
-                cachedBundle = bundle;
-                cachedSecretStatus = bundle.secretStatus || { top: {}, apiProviderKeys: {} };
-                settingsRevision = Number(bundle.revision) || 1;
+                acceptBundle(bundle);
                 return cachedBundle;
             })
             .finally(() => {
@@ -300,11 +348,31 @@
     };
 
     // --- 服务端细粒度存储适配器（注入 window.RPHubStorage，彻底替代 IndexedDB 主存储与整包同步）---
-    const createServerStorageAdapter = () => {
+    const createServerStorageAdapter = conflict => {
+        onConflict = conflict;
+        chatVersions.clear();
+        cardVersion = 0;
+        cardSnapshot.clear();
+        const writeScope = (name, id, method, body, options) => trackWrite(async () => {
+            // Explicit branch deletion/import can target a branch never opened in this tab.
+            if (name === 'chat' && !chatVersions.has(String(id)) && (method === 'DELETE' || options?.importing)) {
+                const page = await apiRequest('/v1/scoped/chat/' + encodeURIComponent(id) + '?limit=1');
+                acceptChat(id, page.revision);
+            }
+            invalidateCharacterSession(id);
+            const res = await apiRequest('/v1/scoped/' + encodeURIComponent(name) + '/' + encodeURIComponent(id), {
+                method, body,
+                headers: name === 'chat' ? { 'If-Match': String(chatVersions.get(String(id)) ?? 0) } : {}
+            });
+            if (name === 'chat') acceptChat(id, res.revision);
+            invalidateCharacterSession(id);
+            return res;
+        });
         let pendingSettingsPatch = {};
         let flushTimer = null;
         let flushResolvers = [];
 
+        let settingsQueue = Promise.resolve();
         const flushSettingsBundle = async () => {
             const patch = pendingSettingsPatch;
             pendingSettingsPatch = {};
@@ -326,22 +394,9 @@
                     headers: settingsRevision > 0 ? { 'If-Match': String(settingsRevision) } : {},
                     body: patch
                 });
-                let res;
-                try {
-                    res = await sendPut();
-                } catch (err) {
-                    if (err?.status === 409) {
-                        // 仅在本地确实已加载过服务端配置时，才允许同步版本号重试一次
-                        if (Number.isFinite(Number(err?.data?.currentRevision))) {
-                            settingsRevision = Number(err.data.currentRevision);
-                        } else {
-                            await ensureBundleLoaded(true).catch(() => {});
-                        }
-                        res = await sendPut();
-                    } else {
-                        throw err;
-                    }
-                }
+                const task = settingsQueue.then(sendPut);
+                settingsQueue = task.catch(() => {});
+                const res = await task;
                 if (res.secretStatus) cachedSecretStatus = res.secretStatus;
                 if (res.revision) settingsRevision = res.revision;
                 if (cachedBundle) Object.assign(cachedBundle, patch, { revision: settingsRevision, secretStatus: cachedSecretStatus });
@@ -352,8 +407,13 @@
         };
 
         const queueSettingsField = (field, value) => new Promise((resolve, reject) => {
-            pendingSettingsPatch[field] = value;
-            flushResolvers.push({ resolve, reject });
+            pendingSettingsPatch[field] = value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+            writeEpoch++;
+            pendingWrites++;
+            flushResolvers.push({
+                resolve: value => { pendingWrites--; resolve(value); },
+                reject: err => { pendingWrites--; reject(err); }
+            });
             clearTimeout(flushTimer);
             flushTimer = setTimeout(flushSettingsBundle, 80);
         });
@@ -375,7 +435,8 @@
                     }
                 }
                 if (name === 'characters') {
-                    const res = await apiRequest('/v1/characters?mode=summary');
+                    const res = await readCards();
+                    acceptCards(res);
                     return Array.isArray(res.characters) && res.characters.length ? res.characters : undefined;
                 }
                 if (COLLECTION_KEYS.has(name)) {
@@ -401,7 +462,7 @@
                 if (name === 'active_profile_id') return queueSettingsField('activeProfileId', value);
                 if (name === 'last_active_char') return queueSettingsField('lastActiveCharUuid', String(value ?? ''));
                 if (name === 'characters') {
-                    return apiRequest('/v1/characters?mode=summary', { method: 'PUT', body: { characters: value } });
+                    return saveCards(value);
                 }
                 if (COLLECTION_KEYS.has(name)) {
                     return apiRequest(`/v1/collections/${encodeURIComponent(name)}`, { method: 'PUT', body: { data: value } });
@@ -424,8 +485,9 @@
                     return apiRequest(`/v1/collections/${encodeURIComponent(name)}`, { method: 'PUT', body: { data: null } });
                 }
             },
-            getScopedStoredValue: async (name, id) => {
+            getScopedStoredValue: async (name, id, { adopt = false } = {}) => {
                 const res = await apiRequest(`/v1/scoped/${encodeURIComponent(name)}/${encodeURIComponent(id)}`);
+                if (adopt && name === 'chat') acceptChat(id, res.revision);
                 return res.data ?? undefined;
             },
             getChatMessagesPage: async (scopeId, { limit = 60, beforeSeq = null } = {}) => {
@@ -433,19 +495,8 @@
                 if (beforeSeq !== null && beforeSeq !== undefined) qs.set('beforeSeq', String(beforeSeq));
                 return apiRequest(`/v1/scoped/chat/${encodeURIComponent(scopeId)}?${qs.toString()}`);
             },
-            setScopedStoredValue: async (name, id, value) => {
-                invalidateCharacterSession(id);
-                return apiRequest(`/v1/scoped/${encodeURIComponent(name)}/${encodeURIComponent(id)}`, {
-                    method: 'PUT',
-                    body: { data: value }
-                });
-            },
-            deleteScopedStoredValue: async (name, id) => {
-                invalidateCharacterSession(id);
-                return apiRequest(`/v1/scoped/${encodeURIComponent(name)}/${encodeURIComponent(id)}`, {
-                    method: 'DELETE'
-                });
-            },
+            setScopedStoredValue: (name, id, value, options) => writeScope(name, id, 'PUT', { data: value }, options),
+            deleteScopedStoredValue: (name, id) => writeScope(name, id, 'DELETE'),
             listScopedKeys: async () => {
                 const res = await apiRequest('/v1/scoped-keys');
                 return Array.isArray(res.keys) ? res.keys : [];
@@ -459,13 +510,19 @@
         if (typeof EventSource === 'undefined') return;
         const url = `${API_BASE}/v1/events?clientId=${encodeURIComponent(CLIENT_ID)}`;
         eventSource = new EventSource(url, { withCredentials: true });
-        eventSource.addEventListener('ready', () => onStateChange?.('connected'));
+        let connected = false;
+        eventSource.addEventListener('ready', () => {
+            onStateChange?.('connected');
+            if (connected) {
+                invalidateCharacterSession();
+                onSyncEvent?.({ entity: 'reconnect' });
+            }
+            connected = true;
+        });
         eventSource.addEventListener('sync', (evt) => {
             try {
                 const payload = JSON.parse(evt.data);
-                if (payload?.entity === 'settings') {
-                    invalidateBundleCache();
-                } else if (payload?.entity === 'chat' || payload?.entity === 'classic_memories' || payload?.entity === 'branches') {
+                if (payload?.entity === 'chat' || payload?.entity === 'classic_memories' || payload?.entity === 'branches') {
                     invalidateCharacterSession(payload?.scopeId || '');
                 } else if (payload?.entity === 'characters') {
                     invalidateCharacterSession('');
@@ -522,7 +579,8 @@
         upsertImageCacheEntry,
         pruneImageCache,
         fetchCharacterDetail,
-        upsertCharacter,
+        readBundle, acceptBundle, writeEpoch: () => writeEpoch,
+        upsertCharacter, deleteCharacter, readCards, acceptCards, acceptChat, hasPendingWrites,
         clearSettingsSecret,
         getSecretStatus,
         isProviderKeyConfiguredOnServer,

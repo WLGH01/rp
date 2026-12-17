@@ -204,6 +204,29 @@ export const openDatabase = (config) => {
 
     const db = new DatabaseSync(config.dbPath);
     db.exec(SCHEMA_SQL);
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_revisions'").get()) {
+        runTransaction(db, () => db.exec(`
+        CREATE TABLE IF NOT EXISTS sync_revisions (
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL, scope TEXT NOT NULL, revision INTEGER NOT NULL,
+            PRIMARY KEY(user_id, kind, scope)
+        );
+        INSERT OR IGNORE INTO sync_revisions SELECT DISTINCT user_id, 'cards', '', 1 FROM characters;
+        INSERT OR IGNORE INTO sync_revisions
+            SELECT DISTINCT user_id, 'chat', CASE WHEN branch_id = 'main' THEN character_uuid
+                ELSE character_uuid || '::branch::' || branch_id END, 1 FROM chat_messages;
+        `));
+    }
+    // Include CardVault writes and explicit deletes in the same version as browser writes.
+    for (const op of ['INSERT', 'UPDATE', 'DELETE']) {
+        const row = op === 'DELETE' ? 'OLD' : 'NEW';
+        db.exec(`CREATE TRIGGER IF NOT EXISTS cards_revision_${op} AFTER ${op} ON characters
+            WHEN EXISTS (SELECT 1 FROM users WHERE id = ${row}.user_id)
+            BEGIN
+                INSERT INTO sync_revisions VALUES (${row}.user_id, 'cards', '', 1)
+                ON CONFLICT(user_id, kind, scope) DO UPDATE SET revision = revision + 1;
+            END;`);
+    }
     try { db.exec('PRAGMA optimize;'); } catch { }
     return db;
 };

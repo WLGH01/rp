@@ -14,12 +14,19 @@ services:
       # 如需自定义 nginx 反代（/llm/、/sd/、/mimo/），可按需取消下面注释：
       # - ./docker/default.conf:/etc/nginx/conf.d/default.conf:ro
     environment:
-      - TZ=Asia/Shanghai
-      - DATA_DIR=/data
-      - ALLOW_REGISTRATION=false
-      - TRUST_PROXY=true
-      # 生产环境建议取消注释并填入 64 位随机十六进制密钥（openssl rand -hex 32）：
-      # - APP_SECRET_KEY=replace-with-64-hex-random-secret
-      # 如需跨域访问，填入逗号分隔的允许源：
-      # - CORS_ORIGINS=https://rp.example.com
+      TZ: ${TZ:-Asia/Shanghai}
+      DATA_DIR: /data
+      ALLOW_REGISTRATION: "${ALLOW_REGISTRATION:-false}"
+      TRUST_PROXY: "${TRUST_PROXY:-true}"
+      APP_SECRET_KEY: "${APP_SECRET_KEY:-}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-}"
+      SESSION_TTL_DAYS: "${SESSION_TTL_DAYS:-30}"
+      DEFAULT_STORAGE_QUOTA_MB: "${DEFAULT_STORAGE_QUOTA_MB:-1024}"
+      ACP_BINARY: "${ACP_BINARY:-/usr/local/bin/agy}"
+      ACP_IDLE_TIMEOUT_MS: "${ACP_IDLE_TIMEOUT_MS:-900000}"
+      ACP_PROBE_COOLDOWN_MS: "${ACP_PROBE_COOLDOWN_MS:-60000}"
+      AUTO_BACKUP_ENABLED: "${AUTO_BACKUP_ENABLED:-true}"
+      AUTO_BACKUP_KEEP: "${AUTO_BACKUP_KEEP:-3}"
+      CARDVAULT_SYNC_USER: "${CARDVAULT_SYNC_USER:-}"
+      CARDVAULT_SYNC_API_KEY: "${CARDVAULT_SYNC_API_KEY:-}"
     restart: unless-stopped

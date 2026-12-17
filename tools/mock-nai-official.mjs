@@ -32,6 +32,7 @@ let busyRemaining = 0;
 let stallRemaining = 0;
 let stallMs = 300;
 // 账号级并发：inFlight 用来复刻「全局并发 1」，maxInFlight 用来断言客户端确实没并发。
+let statsEpoch = 0;
 let inFlight = 0;
 let maxInFlight = 0;
 // subscription 里 usage（V5 充能）的形态：normal / empty / bonus / absent。
@@ -109,6 +110,7 @@ http.createServer(async (request, response) => {
         failMode = '';
         busyRemaining = 0;
         stallRemaining = 0;
+        statsEpoch++; // Timed-out requests can finish after a reset.
         inFlight = 0;
         maxInFlight = 0;
         usageMode = 'normal';
@@ -188,6 +190,7 @@ http.createServer(async (request, response) => {
     }
 
     if (p === '/ai/generate-image' && request.method === 'POST') {
+        const epoch = statsEpoch;
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
         try {
@@ -268,7 +271,7 @@ http.createServer(async (request, response) => {
         response.end(zip);
         return;
         } finally {
-            inFlight -= 1;
+            if (epoch === statsEpoch) inFlight -= 1;
         }
     }
 

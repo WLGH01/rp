@@ -94,20 +94,21 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
         if (p === '/v1/characters') {
             if (req.method === 'GET') {
                 const summary = url.searchParams.get('mode') === 'summary';
-                return sendJson(req, res, config, 200, { ok: true, characters: dataRepo.listCharacters(uid, { summary }) });
+                return sendJson(req, res, config, 200, { ok: true, revision: dataRepo.revisionOf(uid, 'cards'), characters: dataRepo.listCharacters(uid, { summary }) });
             }
             if (req.method === 'PUT') {
                 const body = await readJsonBody(req, config.maxJsonBodyBytes);
-                const saved = dataRepo.replaceCharacters(uid, body?.characters ?? body);
+                const saved = dataRepo.replaceCharacters(uid, body?.characters ?? body, req.headers['if-match'], body?.order);
                 eventBus.publish(uid, { entity: 'characters', count: saved.count }, { excludeClientId: clientId });
                 const returnSummary = url.searchParams.get('mode') === 'summary';
                 return sendJson(req, res, config, 200, { ok: true, ...saved, characters: dataRepo.listCharacters(uid, { summary: returnSummary }) });
             }
             if (req.method === 'POST') {
                 const body = await readJsonBody(req, config.maxJsonBodyBytes);
+                dataRepo.checkRevision(uid, 'cards', '', req.headers['if-match']);
                 const card = dataRepo.upsertCharacter(uid, body?.character ?? body);
                 eventBus.publish(uid, { entity: 'characters', uuid: card.uuid }, { excludeClientId: clientId });
-                return sendJson(req, res, config, 201, { ok: true, character: card });
+                return sendJson(req, res, config, 201, { ok: true, revision: dataRepo.revisionOf(uid, 'cards'), character: card });
             }
         }
         const charItemMatch = /^\/v1\/characters\/([^/]+)$/.exec(p);
@@ -119,9 +120,10 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
                 return sendJson(req, res, config, 200, { ok: true, character });
             }
             if (req.method === 'DELETE') {
+                dataRepo.checkRevision(uid, 'cards', '', req.headers['if-match']);
                 const deleted = dataRepo.deleteCharacter(uid, uuid);
                 eventBus.publish(uid, { entity: 'characters', deletedUuid: uuid }, { excludeClientId: clientId });
-                return sendJson(req, res, config, 200, { ok: true, deleted });
+                return sendJson(req, res, config, 200, { ok: true, revision: dataRepo.revisionOf(uid, 'cards'), deleted });
             }
         }
 
@@ -138,7 +140,9 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
         const scopedMatch = /^\/v1\/scoped\/(chat|classic_memories|branches)\/(.+)$/.exec(p);
         if (scopedMatch) {
             const name = scopedMatch[1];
-            const scopeId = decodeURIComponent(scopedMatch[2]);
+            const scopeId = decodeURIComponent(scopedMatch[2]).replace(/::branch::main$/, '');
+            if (!scopeId || scopeId.split('::branch::').length > 2)
+                return sendJson(req, res, config, 400, { ok: false, error: '无效的分支标识' });
             if (req.method === 'GET') {
                 if (name === 'chat') {
                     const limitParam = url.searchParams.get('limit');
@@ -150,13 +154,13 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
                         });
                         return sendJson(req, res, config, 200, {
                             ok: true,
-                            data: page.messages,
+                            revision: dataRepo.revisionOf(uid, 'chat', scopeId), data: page.messages,
                             total: page.total,
                             oldestSeq: page.oldestSeq,
                             hasMore: page.hasMore
                         });
                     }
-                    return sendJson(req, res, config, 200, { ok: true, data: dataRepo.getChatMessages(uid, scopeId) });
+                    return sendJson(req, res, config, 200, { ok: true, revision: dataRepo.revisionOf(uid, 'chat', scopeId), data: dataRepo.getChatMessages(uid, scopeId) });
                 }
                 if (name === 'classic_memories') return sendJson(req, res, config, 200, { ok: true, data: dataRepo.getMemories(uid, scopeId) });
                 const state = dataRepo.getBranchesState(uid, scopeId);
@@ -165,16 +169,17 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
             if (req.method === 'PUT') {
                 const body = await readJsonBody(req, config.maxJsonBodyBytes);
                 let resMeta;
-                if (name === 'chat') resMeta = dataRepo.saveChatMessages(uid, scopeId, body?.data ?? body);
+                if (name === 'chat') resMeta = dataRepo.saveChatMessages(uid, scopeId, body?.data ?? body, req.headers['if-match']);
                 else if (name === 'classic_memories') resMeta = dataRepo.saveMemories(uid, scopeId, body?.data ?? body);
                 else resMeta = dataRepo.saveBranchesState(uid, scopeId, body?.data ?? body);
-                eventBus.publish(uid, { entity: name, scopeId }, { excludeClientId: clientId });
+                if (resMeta.changed !== false) eventBus.publish(uid, { entity: name, scopeId }, { excludeClientId: clientId });
                 return sendJson(req, res, config, 200, { ok: true, ...resMeta });
             }
             if (req.method === 'DELETE') {
-                dataRepo.deleteScopeData(uid, name, scopeId);
+                if (name === 'chat') dataRepo.checkRevision(uid, name, scopeId, req.headers['if-match']);
+                const revision = dataRepo.deleteScopeData(uid, name, scopeId);
                 eventBus.publish(uid, { entity: name, scopeId, deleted: true }, { excludeClientId: clientId });
-                return sendJson(req, res, config, 200, { ok: true });
+                return sendJson(req, res, config, 200, { ok: true, revision });
             }
         }
 

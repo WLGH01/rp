@@ -1235,6 +1235,7 @@ let removedProviderConfigCleared = false;
             user: null,
             currentSessionId: '',
             sessions: [],
+            syncConflict: false,
             sseStatus: 'disconnected', // 'connected' | 'reconnecting' | 'disconnected'
             busy: false,
             error: '',
@@ -1314,52 +1315,64 @@ let removedProviderConfigCleared = false;
                 }
             }
         };
-        const handleRemoteSyncEvent = async (evt) => {
-            if (!evt || !_initComplete) return;
-            if (evt.entity === 'full_reload') {
-                serverClient?.invalidateCharacterSession?.();
-                showToast('另一台设备已导入数据，正在刷新页面...', 'info');
-                setTimeout(() => window.location.reload(), 600);
-                return;
-            }
-            if ((evt.entity === 'chat' || evt.entity === 'classic_memories' || evt.entity === 'branches') && evt.scopeId) {
-                serverClient?.invalidateCharacterSession?.(evt.scopeId);
-            }
-            if (evt.entity === 'chat' && !isGenerating.value && currentCharacter.value?.uuid) {
-                const targetCharUuid = currentCharacter.value.uuid;
-                const activeScope = getStoryBranchScopeId(targetCharUuid);
-                if (evt.scopeId === activeScope) {
-                    try {
-                        const refreshedHistory = await loadStoredChatHistory(currentCharacter.value, currentCharacterIndex.value, activeScope);
-                        // 防止异步拉取期间用户已切换角色或分支导致覆盖新会话
-                        if (currentCharacter.value?.uuid === targetCharUuid && getStoryBranchScopeId(targetCharUuid) === activeScope && !isGenerating.value) {
-                            chatHistory.value = refreshedHistory;
-                            await scrollChatToBottom();
+        let pendingCardSave = false;
+        let pendingLocalSettings = false;
+        const handleRemoteSyncEvent = window.createRemoteSync({
+            stopped: () => serverAuth.syncConflict,
+            busy: () => !_initComplete || pendingCardSave || pendingLocalSettings
+                || serverClient.hasPendingWrites() || chatHistorySaveTimer || _isApplyingCharacterScopedData
+                || storyBranchSwitching.value || switchingCharacterIndex.value !== -1 || isConversationBusy.value || isClassicBatchExtracting.value
+                || suspendCharacterAutoSave,
+            version: () => [serverClient.writeEpoch(), _characterSwitchEpoch, getCurrentStoryBranchScopeId()].join('/'),
+            warn: error => {
+                console.warn('Remote sync failed', error);
+                showToast('同步暂时失败，将自动重试', 'warning');
+            },
+            client: serverClient,
+            activeId: () => currentCharacter.value?.uuid,
+            apply: async ({ id, cards, detail, bundle, session }) => {
+                _isApplyingCharacterScopedData = true;
+                suspendCharacterAutoSave = true;
+                try {
+                    if (cards) {
+                        const list = cards.characters;
+                        const index = list.findIndex(c => c.uuid === id);
+                        if (index >= 0 && detail) list[index] = detail;
+                        serverClient.acceptCards(cards);
+                        characters.value = list;
+                        if (id && index < 0) clearCurrentCharacterData();
+                        else if (id) {
+                            currentCharacterIndex.value = index;
+                            if (detail) applyCharacterScopedResources(detail);
                         }
-                    } catch { }
-                }
-            } else if (evt.entity === 'classic_memories' && !isGenerating.value && !isClassicBatchExtracting.value && currentCharacter.value?.uuid) {
-                const targetCharUuid = currentCharacter.value.uuid;
-                const activeScope = getStoryBranchScopeId(targetCharUuid);
-                if (evt.scopeId === activeScope) {
-                    try {
-                        await loadCharacterMemories(activeScope, ' (remote sync)');
-                    } catch { }
-                }
-            } else if (evt.entity === 'settings') {
-                serverClient.ensureBundleLoaded(true).then((bundle) => {
-                    syncSecretStatusFromServer();
-                    if (bundle?.settings && typeof bundle.settings === 'object') {
-                        const safeKeys = ['model', 'modelProviderId', 'apiProviderId', 'imageProvider', 'imageModel', 'ttsEnabled', 'ttsProvider', 'immersiveMode', 'fontSize'];
-                        safeKeys.forEach((k) => {
-                            if (bundle.settings[k] !== undefined && settings[k] !== bundle.settings[k]) {
-                                settings[k] = bundle.settings[k];
-                            }
-                        });
                     }
-                }).catch(() => {});
+                    if (bundle) {
+                        serverClient.acceptBundle(bundle);
+                        syncSecretStatusFromServer();
+                        window.applyRemoteSettings(bundle, { settings, memorySettings, worldInfoSettings, user });
+                        if (Array.isArray(bundle.userProfiles)) userProfiles.value = bundle.userProfiles;
+                        if (bundle.activeProfileId != null) activeProfileId.value = bundle.activeProfileId;
+                    }
+                    if (session && currentCharacter.value?.uuid === id) {
+                        storyBranches.value = normalizeStoryBranches(currentCharacter.value, session.branches);
+                        selectedStoryBranchId.value = activeStoryBranchId.value = session.activeBranchId;
+                        chatHistory.value = session.chat.length ? prepareLoadedChatHistoryForDisplay(session.chat)
+                            : createInitialChatHistory(currentCharacter.value);
+                        serverClient.acceptChat(session.scopeId, session.revision);
+                        classicMemories.value = numberClassicMemories(prepareClassicMemoriesForRuntime(session.memories));
+                        _classicMemoriesLoaded = true;
+                        resetChatRenderWindow();
+                        loadGlobalUiTemplateRuntimeForCharacter(currentCharacter.value);
+                        clearStoryBranchTransientContext();
+                    }
+                } finally {
+                    await nextTick();
+                    suspendCharacterAutoSave = false;
+                    _isApplyingCharacterScopedData = false;
+                }
+                if (session) await scrollChatToBottom();
             }
-        };
+        });
         const submitServerAuth = async () => {
             if (serverAuth.busy) return;
             const { username, displayName, password, confirmPassword, inviteCode, rememberMe } = serverAuth.form;
@@ -4480,7 +4493,7 @@ let removedProviderConfigCleared = false;
 
                 // Save Chat State
                 if (currentCharacterIndex.value >= 0) {
-                    await setStoredValue('last_active_char', currentCharacterIndex.value);
+                    await setStoredValue('last_active_char', serverAuth.enabled ? currentCharacter.value.uuid : currentCharacterIndex.value);
                     await saveChatHistoryNow();
                 }
 
@@ -4506,7 +4519,7 @@ let removedProviderConfigCleared = false;
                     saveGlobalUiTemplateRuntimeForCharacter(currentCharacter.value, activeStoryBranchId.value);
                 }
                 if (!getMainDb()) await initDB();
-                await saveChatHistoryNow(storyScopeId, historySource);
+                if (!await saveChatHistoryNow(storyScopeId, historySource)) return false;
                 await saveClassicMemoriesNow(storyScopeId, classicMemorySource);
                 if (saveTemplateRuntime) {
                     await saveCharactersNow();
@@ -4918,7 +4931,10 @@ let removedProviderConfigCleared = false;
 
                 // Load Last Active Character Index
                 if (lastCharIndex !== undefined) {
-                    lastActiveCharacterId.value = lastCharIndex;
+                    // Keep old numeric selections readable after moving server sessions to UUIDs.
+                    lastActiveCharacterId.value = typeof lastCharIndex === 'string' && serverAuth.enabled
+                        ? characters.value.findIndex(card => card.uuid === lastCharIndex)
+                        : lastCharIndex;
                 }
 
                 // Load Memory Settings
@@ -7709,7 +7725,7 @@ let removedProviderConfigCleared = false;
                 if (isSdProvider.value) {
                     publish({ status: 'running', generationProgress: { percent: 10 } });
                     // URL 里的 tag 就是 AI 输出的画图标签（正则的 $1 捕获）；backendTag 是
-                    // 可选的规范化结果（见 resolveBackendImageTag）。
+                    // 沿用正文中的原始 tag。
                     const tags = backendTag;
                     const { imageUrl, width, height } = await generateWithSd({ tags });
                     const job = { status: 'done', imageUrl, directImage: true, width, height };
@@ -8188,10 +8204,11 @@ let removedProviderConfigCleared = false;
 
         // Debounced Save
         const debouncedSave = debounce(() => {
-            saveData({ saveMemories: false, saveCharacters: false });
+            saveData({ saveMemories: false, saveCharacters: false }).finally(() => { pendingLocalSettings = false; });
         }, 1000);
         const debouncedCharacterSave = debounce(() => {
-            saveCharactersNow().catch(error => console.error('Save characters failed:', error));
+            saveCharactersNow().catch(error => console.error('Save characters failed:', error))
+                .finally(() => { pendingCardSave = false; });
         }, 1000);
         let suspendCharacterAutoSave = false;
 
@@ -8206,10 +8223,11 @@ let removedProviderConfigCleared = false;
             char?.uiTemplates,
             char?.recentGenerationTimes
         ]), () => {
-            if (_initComplete && !suspendCharacterAutoSave) debouncedCharacterSave();
+            if (_initComplete && !suspendCharacterAutoSave) { pendingCardSave = true; debouncedCharacterSave(); }
         });
         watch([settings, presets, regexScripts, globalRegexScripts, worldInfo, globalWorldInfo, globalUiTemplates, activeTools, user, recentGenerationTimes], () => {
             if (!_initComplete || _isApplyingCharacterScopedData) return;
+            pendingLocalSettings = true;
             debouncedSave();
         }, { deep: true });
 
@@ -10735,10 +10753,6 @@ let removedProviderConfigCleared = false;
         const getEnabledActiveTools = () => normalizeActiveTools()
             .filter(tool => tool.enabled !== false && tool.callName);
 
-        // 判断生图 Tag 查询工具是否启用了「另配模型辅助查词」模式。
-        const getAuxTagLookupTool = () => normalizeActiveTools()
-            .find(tool => tool.enabled !== false && isAuxTagLookupTool(tool)) || null;
-
         const isWebActiveTool = (tool) => tool?.type === ACTIVE_TOOL_WEB_TYPE
             || normalizeActiveToolBaseCallName(tool?.callName) === 'tool_web'
             || ['tool_web', 'tool_web_add', 'tool_web_cover'].includes(tool?.id)
@@ -10752,9 +10766,7 @@ let removedProviderConfigCleared = false;
             || normalizeActiveToolBaseCallName(tool?.callName) === 'tool_tag'
             || tool?.id === 'tool_tag';
 
-        // 「另配模型」模式（mode === 'aux'）下，这条工具**不进主模型上下文** ——
-        // 它由本站自己在出图前跑一次，所以不能在请求里注册成 function，否则白白多一份
-        // 工具说明书（每轮 150~250 token，工具一多就是 500~1500）。
+        // 两种模式都支持 tool_tag，辅助模型只负责翻译单个查询词。
         const isAuxTagLookupTool = (tool) => isTagActiveTool(tool) && tool?.mode === 'aux';
 
         const appendActiveToolReminderToLatestUserMessage = (msgArray) => {
@@ -12660,7 +12672,7 @@ let removedProviderConfigCleared = false;
         //
         // 两种用法（工具面板里选）：
         //   main —— 主模型自己 function calling 调用（工具说明书会进主上下文）；
-        //   aux  —— 另配一个模型，只在真出图前站内跑一次（主上下文零开销，推荐）。
+        //   aux  —— 查询中文或未命中的词时调用辅助模型翻译。
         const DANBOORU_TAGS_ENDPOINT = 'https://danbooru.donmai.us/tags.json';
         const DANBOORU_CATEGORY_NAMES = { 0: 'general', 1: 'artist', 3: 'copyright', 4: 'character', 5: 'meta' };
         const ACTIVE_TOOL_TAG_LOOKUP_MAX = 20;
@@ -12978,15 +12990,8 @@ let removedProviderConfigCleared = false;
             return lookups;
         };
 
-        // 出图前的规范化缓存：同一段 tag 只规范化一次（重渲染/重试不重复烧 token）。
-        const imageTagNormalizeCache = new Map();
-        const IMAGE_TAG_NORMALIZE_CACHE_MAX = 300;
-
-        // 返回「真正发给出图后端」的 tag：
-        // 两种模式（主模型 / 另配模型）都已在生成前按单词调用 tool_tag，出图阶段直接原样使用正文 tag。
-        const resolveBackendImageTag = async (rawTag) => String(rawTag || '').trim();
-
-        const parseNativeActiveToolCall = (call, tools) => {            const tool = tools.find(item => item.callName === call.function.name);
+        const parseNativeActiveToolCall = (call, tools) => {
+            const tool = tools.find(item => item.callName === call.function.name);
             const parsed = { tool, callLabel: call.function.name, query: '', reason: '', raw: call.function.arguments };
             try {
                 if (!tool) throw new Error('该工具未开启或不存在');
@@ -13805,7 +13810,8 @@ let removedProviderConfigCleared = false;
             }
             const allBranchScopeIds = [...branchScopeIds];
             const ids = [...new Set([char?.uuid, legacyIndex, ...allBranchScopeIds].filter(id => id !== undefined && id !== null))];
-            await Promise.all(ids.flatMap(id => CHARACTER_SCOPED_STORAGE_NAMES
+            if (serverAuth.enabled && char?.uuid) await serverClient.deleteCharacter(char.uuid);
+            else await Promise.all(ids.flatMap(id => CHARACTER_SCOPED_STORAGE_NAMES
                 .map(name => deleteScopedStoredValue(name, id))));
 
             if (!char?.uuid) return;
@@ -13821,7 +13827,7 @@ let removedProviderConfigCleared = false;
                 saveMemorySettingsNow(),
                 setStoredValue('global_ui_templates', globalUiTemplates.value),
                 currentCharacterIndex.value >= 0
-                    ? setStoredValue('last_active_char', currentCharacterIndex.value)
+                    ? setStoredValue('last_active_char', serverAuth.enabled ? currentCharacter.value.uuid : currentCharacterIndex.value)
                     : deleteStoredValue('last_active_char')
             ]);
         };
@@ -14069,7 +14075,7 @@ let removedProviderConfigCleared = false;
                     model: autoImageGenModel,
                     version: settings.imageWorldbookVersion,
                     // 只有「主模型自己调用」的那种模式才需要在世界书里教它调工具；
-                    // 「另配模型」模式由站内自己跑（见 resolveBackendImageTag），不进主上下文。
+                    // 两种模式均使用已启用的工具名。
                     tagLookupTool: getEnabledActiveTools().find(isTagActiveTool)?.callName || ''
                 }),
                 constant: true,
@@ -14337,8 +14343,6 @@ let removedProviderConfigCleared = false;
         // 「不确定某个概念的准确 tag 时先调用 `tool_tag`」也要跟着出现 / 消失。
         // activeTools 不在上面那个 watch 的依赖里，所以这里单独盯它。
         //
-        // 只认「主模型自己调用」（mode !== 'aux'）的那条，与 getEnabledActiveTools 的过滤口径一致：
-        // aux 模式由站内自己跑，按设计不进主上下文，也就不该出现在世界书里。
         // 依赖取 [callName, mode] 的 JSON：activeTools 是 ref([]) 且 normalizeActiveTools 会整体
         // 重写它，直接依赖数组本身会反复触发；序列化成稳定字符串后，只有真正影响世界书的那几个
         // 字段变了才会重建（enabled 的变化同样会改变这份签名）。
@@ -14479,7 +14483,7 @@ let removedProviderConfigCleared = false;
             let lastError = null;
             for (let attempt = 1; attempt <= 3; attempt++) {
                 try {
-                    return await getScopedStoredValue('chat', id);
+                    return await getScopedStoredValue('chat', id, { adopt: true });
                 } catch (error) {
                     lastError = error;
                     if (attempt === 3 || !isRetryableChatStorageError(error)) throw error;
@@ -14588,7 +14592,7 @@ let removedProviderConfigCleared = false;
             };
             saveGlobalUiTemplateRuntimeForCharacter();
             await flushPendingChatHistorySave();
-            await saveChatHistoryNow(storyScopeId, historySource);
+            if (!await saveChatHistoryNow(storyScopeId, historySource)) return false;
             if (classicMemoriesLoadedAtSnapshot) {
                 await saveClassicMemoriesNow(storyScopeId, classicMemorySource);
             }
@@ -14679,10 +14683,8 @@ let removedProviderConfigCleared = false;
                         storyBranchSwitching.value = true;
                         if (!getMainDb()) await initDB();
                         const scopeId = getStoryBranchScopeId(char.uuid, target.id);
-                        await Promise.all([
-                            deleteScopedStoredValue('chat', scopeId),
-                            deleteScopedStoredValue('classic_memories', scopeId)
-                        ]);
+                        await deleteScopedStoredValue('chat', scopeId);
+                        await deleteScopedStoredValue('classic_memories', scopeId);
                         getUiTemplatesForRuntime(char).forEach(template => {
                             if (!template.runtimeByCharacter) return;
                             delete template.runtimeByCharacter[scopeId];
@@ -14967,10 +14969,13 @@ let removedProviderConfigCleared = false;
             const previousCharacterIndex = currentCharacterIndex.value;
             abortClassicBatchExtraction();
             if (previousCharacterIndex !== -1) {
-                // 不阻塞新角色卡读取，后台异步落盘上一个角色的快照；
-                // 并挂到 _characterSwitchSavePromise，确保下一次切回该角色时先等落盘完成。
-                const prevSave = saveCurrentStoryBranchState(switchEpoch).catch(() => {});
-                _characterSwitchSavePromise = _characterSwitchSavePromise.then(() => prevSave, () => prevSave);
+                if (serverAuth.enabled) {
+                    // Keep the old conversation visible if its save conflicts.
+                    if (!await saveCurrentStoryBranchState(switchEpoch)) return;
+                } else {
+                    const prevSave = saveCurrentStoryBranchState(switchEpoch).catch(() => {});
+                    _characterSwitchSavePromise = _characterSwitchSavePromise.then(() => prevSave, () => prevSave);
+                }
             }
             if (!isLatestSwitch()) return;
 
@@ -14987,6 +14992,7 @@ let removedProviderConfigCleared = false;
                     // C/S 服务端模式：单次合并请求（或命中 LRU 缓存秒开）拿齐分支 + 聊天记录 + 记忆
                     const session = await serverClient.fetchCharacterSession(char.uuid);
                     if (!isLatestSwitch()) return;
+                    serverClient.acceptChat(session.scopeId, session.revision);
                     const savedBranches = session?.branches || null;
                     const branches = normalizeStoryBranches(char, savedBranches);
                     const requestedActiveId = String(session?.activeBranchId || savedBranches?.activeBranchId || STORY_BRANCH_MAIN_ID);
@@ -15071,7 +15077,7 @@ let removedProviderConfigCleared = false;
                 if (isNewImport) showAutoImageGenModal.value = true;
             }
 
-            const saveLastActiveChar = () => setStoredValue('last_active_char', index).catch(() => {});
+            const saveLastActiveChar = () => setStoredValue('last_active_char', serverAuth.enabled ? char.uuid : index).catch(() => {});
             _characterSwitchSavePromise = _characterSwitchSavePromise.then(saveLastActiveChar, saveLastActiveChar);
             if (typeof syncTavernHelperRuntime === 'function') syncTavernHelperRuntime();
             tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.CHAT_CHANGED, char?.uuid || String(index));
@@ -15287,7 +15293,7 @@ let removedProviderConfigCleared = false;
                                     'chat',
                                     getStoryBranchScopeId(char.uuid, branch.id),
                                     chatByBranch.get(branch.id),
-                                    { clone: false }
+                                    { clone: false, importing: true }
                                 )),
                                 setScopedStoredValue('branches', char.uuid, {
                                     version: 1,
@@ -17335,7 +17341,10 @@ let removedProviderConfigCleared = false;
         };
 
         const activateServerSessionAndLoad = async (initialMe = null) => {
-            enableServerStorage(serverClient.createServerStorageAdapter());
+            serverAuth.syncConflict = false;
+            enableServerStorage(serverClient.createServerStorageAdapter(() => {
+                serverAuth.syncConflict = true;
+            }));
             serverClient.invalidateBundleCache();
             if (initialMe?.user) {
                 serverAuth.user = initialMe.user;

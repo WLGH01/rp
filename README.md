@@ -24,6 +24,8 @@
 
 ## Quick Start (Docker Compose)
 
+> Back up the data volume before upgrading. Compose now passes `APP_SECRET_KEY` from `.env`. If the instance used the generated `/data/.secret.key`, keep the file and leave the variable empty. Changing the key prevents decryption of stored credentials. Reload all open tabs after upgrading both the server and client.
+
 1. Copy `.env.example` and review settings (recommended to set a 64-char hex `APP_SECRET_KEY`):
 
 ```bash

@@ -4,6 +4,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const port = Number(process.argv[2]) || 8788;
@@ -27,15 +28,16 @@ const MIME = {
     '.ttf': 'font/ttf'
 };
 
-http.createServer((request, response) => {
-    const urlPath = decodeURIComponent(new URL(request.url || '/', 'http://localhost').pathname);
+export const createDevServer = (syncPort = SYNC_PORT) => http.createServer((request, response) => {
+    const url = new URL(request.url || '/', 'http://localhost');
+    const urlPath = decodeURIComponent(url.pathname);
 
     // /api/* 反代到同步服务，模拟 unraid 上 nginx 的行为。
     if (urlPath === '/api' || urlPath.startsWith('/api/')) {
-        const target = `http://127.0.0.1:${SYNC_PORT}${urlPath.replace(/^\/api/, '') || '/'}`;
+        const target = `http://127.0.0.1:${syncPort}${url.pathname.slice(4) || '/'}${url.search}`;
         const proxy = http.request(target, {
             method: request.method,
-            headers: { ...request.headers, host: `127.0.0.1:${SYNC_PORT}` }
+            headers: { ...request.headers, host: `127.0.0.1:${syncPort}` }
         }, upstream => {
             response.writeHead(upstream.statusCode || 502, upstream.headers);
             upstream.pipe(response);
@@ -72,6 +74,8 @@ http.createServer((request, response) => {
             'Cache-Control': 'no-store'
         }).end(data);
     });
-}).listen(port, '127.0.0.1', () => {
+});
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) createDevServer().listen(port, '127.0.0.1', () => {
     console.log(`RP-Hub 本地验证服务: http://127.0.0.1:${port}/`);
 });

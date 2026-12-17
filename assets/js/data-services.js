@@ -212,8 +212,8 @@
         enableServerStorage,
         getLegacyDb: () => legacyDb,
         getMainDb: () => mainDb,
-        getScopedStoredValue: (name, id) => serverAdapter
-            ? serverAdapter.getScopedStoredValue(name, id)
+        getScopedStoredValue: (name, id, options) => serverAdapter
+            ? serverAdapter.getScopedStoredValue(name, id, options)
             : dbGetWithLegacy(scopedStorageKey(name, id), legacyScopedStorageKey(name, id)),
         getStoredValue: (name) => serverAdapter
             ? serverAdapter.getStoredValue(name)

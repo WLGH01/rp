@@ -374,16 +374,33 @@ export const createDataRepo = (db, config) => {
         return { ...card, uuid: row.uuid, name: card.name || row.name };
     };
 
-    const replaceCharacters = (userId, list = []) => {
+    const revisionOf = (uid, kind, scope = '') => prep(
+        'SELECT revision FROM sync_revisions WHERE user_id=? AND kind=? AND scope=?'
+    ).get(String(uid), kind, scope)?.revision ?? 0;
+    const checkRevision = (uid, kind, scope, expected) => {
+        const currentRevision = revisionOf(uid, kind, scope);
+        if (String(expected ?? 0) !== String(currentRevision)) {
+            throw Object.assign(new Error('数据已在其他设备更新，请保留本地修改并刷新后重试'), { statusCode: 409, currentRevision });
+        }
+    };
+    const bumpChat = (uid, scope) => prep(`
+        INSERT INTO sync_revisions VALUES (?, 'chat', ?, 1)
+        ON CONFLICT(user_id, kind, scope) DO UPDATE SET revision = revision + 1
+        RETURNING revision
+    `).get(uid, scope).revision;
+    const invalid = message => { throw Object.assign(new Error(message), { statusCode: 400 }); };
+    const isRecord = item => item && typeof item === 'object' && !Array.isArray(item);
+    const replaceCharacters = (userId, list, expected, order) => {
         const uid = String(userId);
-        const items = Array.isArray(list) ? list : [];
+        if (!Array.isArray(list) || list.some(c => !isRecord(c) || typeof c.uuid !== 'string' || !c.uuid.trim() || c.uuid !== c.uuid.trim())
+            || new Set(list.map(c => c.uuid)).size !== list.length) invalid('角色列表需要有效且唯一的 uuid');
+        const positions = new Map(Array.isArray(order) ? order.map((id, i) => [id, i]) : []);
         const now = Date.now();
         return runTransaction(db, () => {
-            const incomingUuids = new Set();
-            items.forEach((rawCard, idx) => {
-                if (!rawCard || typeof rawCard !== 'object') return;
-                const uuid = String(rawCard.uuid || crypto.randomUUID()).trim();
-                incomingUuids.add(uuid);
+            checkRevision(uid, 'cards', '', expected);
+            list.forEach((rawCard, index) => {
+                const uuid = rawCard.uuid;
+                const idx = positions.get(uuid) ?? index;
                 const existing = db.prepare('SELECT id, card_json FROM characters WHERE user_id = ? AND uuid = ?').get(uid, uuid);
                 const candidate = (rawCard._summary && existing)
                     ? mergeSummaryIntoExistingCard(safeJsonParse(existing.card_json, {}), rawCard)
@@ -417,23 +434,16 @@ export const createDataRepo = (db, config) => {
                 }
             });
 
-            // 删除已从列表中移除的角色卡及其关联分支/聊天/记忆，防止留下孤儿数据
-            const existingRows = db.prepare('SELECT id, uuid FROM characters WHERE user_id = ?').all(uid);
-            for (const row of existingRows) {
-                if (!incomingUuids.has(row.uuid)) {
-                    db.prepare('DELETE FROM characters WHERE id = ? AND user_id = ?').run(row.id, uid);
-                    db.prepare('DELETE FROM story_branches WHERE user_id = ? AND character_uuid = ?').run(uid, row.uuid);
-                    db.prepare('DELETE FROM chat_messages WHERE user_id = ? AND character_uuid = ?').run(uid, row.uuid);
-                    db.prepare('DELETE FROM memories WHERE user_id = ? AND character_uuid = ?').run(uid, row.uuid);
-                }
-            }
-            return { count: incomingUuids.size, updatedAt: now };
+            // Missing cards are never deletions. Only DELETE removes a card and its history.
+            return { count: list.length, updatedAt: now, revision: revisionOf(uid, 'cards') };
         });
     };
 
     const upsertCharacter = (userId, rawCard) => {
         const uid = String(userId);
-        const uuid = String(rawCard?.uuid || crypto.randomUUID()).trim();
+        if (!isRecord(rawCard) || (!rawCard.uuid && !rawCard.name)) invalid('角色卡格式错误');
+        const uuid = String(rawCard.uuid || crypto.randomUUID()).trim();
+        if (!uuid) invalid('角色标识不能为空');
         const existing = db.prepare('SELECT id, sort_order, card_json FROM characters WHERE user_id = ? AND uuid = ?').get(uid, uuid);
         const candidate = (rawCard?._summary && existing)
             ? mergeSummaryIntoExistingCard(safeJsonParse(existing.card_json, {}), rawCard)
@@ -475,6 +485,9 @@ export const createDataRepo = (db, config) => {
         const uuid = String(charUuid || '');
         return runTransaction(db, () => {
             const res = db.prepare('DELETE FROM characters WHERE user_id = ? AND uuid = ?').run(uid, uuid);
+            if (!res.changes) return false;
+            db.prepare(`UPDATE sync_revisions SET revision = revision + 1 WHERE user_id=? AND kind='chat'
+                AND (scope=? OR instr(scope, ? || '::branch::')=1)`).run(uid, uuid, uuid);
             db.prepare('DELETE FROM story_branches WHERE user_id = ? AND character_uuid = ?').run(uid, uuid);
             db.prepare('DELETE FROM chat_messages WHERE user_id = ? AND character_uuid = ?').run(uid, uuid);
             db.prepare('DELETE FROM memories WHERE user_id = ? AND character_uuid = ?').run(uid, uuid);
@@ -573,13 +586,15 @@ export const createDataRepo = (db, config) => {
     };
 
     // 增量差异写入聊天消息：仅 UPDATE 变化行、INSERT 新增行、DELETE 截断尾部，避免每次保存全表 DELETE + 重插。
-    const saveChatMessages = (userId, scopeId, messages = []) => {
+    const saveChatMessages = (userId, scopeId, messages, expected) => {
+        if (!Array.isArray(messages) || messages.some(m => !isRecord(m) || !('content' in m || 'role' in m))) invalid('聊天记录格式错误');
         const uid = String(userId);
         const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
-        const list = Array.isArray(messages) ? messages : [];
+        const list = messages;
         const now = Date.now();
 
         return runTransaction(db, () => {
+            checkRevision(uid, 'chat', scopeId, expected);
             const existingRows = prep(`
                 SELECT id, seq, role, name, content, reasoning, meta_json
                 FROM chat_messages
@@ -600,10 +615,10 @@ export const createDataRepo = (db, config) => {
                 WHERE id = ? AND user_id = ?
             `);
 
+            let changed = false;
             let validCount = 0;
             for (let i = 0; i < list.length; i += 1) {
                 const msg = list[i];
-                if (!msg || typeof msg !== 'object') continue;
                 const seq = validCount++;
                 const { role, name, content, reasoning, ...rest } = msg;
                 const roleStr = String(role || 'user');
@@ -621,21 +636,24 @@ export const createDataRepo = (db, config) => {
                         || prev.reasoning !== reasoningStr
                         || prev.meta_json !== metaStr
                     ) {
+                        changed = true;
                         updateStmt.run(roleStr, nameStr, contentStr, reasoningStr, metaStr, now, prev.id, uid);
                     }
                 } else {
+                    changed = true;
                     const rowId = `${uid.slice(0, 8)}:${crypto.randomUUID()}`;
                     insertStmt.run(rowId, uid, charUuid, branchId, seq, roleStr, nameStr, contentStr, reasoningStr, metaStr, now, now);
                 }
             }
 
             if (existingRows.length > validCount) {
+                changed = true;
                 prep(`
                     DELETE FROM chat_messages
                     WHERE user_id = ? AND character_uuid = ? AND branch_id = ? AND seq >= ?
                 `).run(uid, charUuid, branchId, validCount);
             }
-            return { count: validCount, updatedAt: now };
+            return { count: validCount, updatedAt: now, changed, revision: changed ? bumpChat(uid, scopeId) : revisionOf(uid, 'chat', scopeId) };
         });
     };
 
@@ -643,7 +661,10 @@ export const createDataRepo = (db, config) => {
         const uid = String(userId);
         const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
         if (name === 'chat') {
-            db.prepare('DELETE FROM chat_messages WHERE user_id = ? AND character_uuid = ? AND branch_id = ?').run(uid, charUuid, branchId);
+            return runTransaction(db, () => {
+                db.prepare('DELETE FROM chat_messages WHERE user_id = ? AND character_uuid = ? AND branch_id = ?').run(uid, charUuid, branchId);
+                return bumpChat(uid, scopeId);
+            });
         } else if (name === 'classic_memories') {
             db.prepare('DELETE FROM memories WHERE user_id = ? AND character_uuid = ? AND branch_id = ?').run(uid, charUuid, branchId);
         } else if (name === 'branches') {
@@ -675,7 +696,8 @@ export const createDataRepo = (db, config) => {
     const saveMemories = (userId, scopeId, list = []) => {
         const uid = String(userId);
         const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
-        const items = Array.isArray(list) ? list : [];
+        if (!Array.isArray(list) || list.some(m => !isRecord(m))) invalid('记忆列表格式错误');
+        const items = list;
         const now = Date.now();
         return runTransaction(db, () => {
             db.prepare('DELETE FROM memories WHERE user_id = ? AND character_uuid = ? AND branch_id = ?').run(uid, charUuid, branchId);
@@ -856,6 +878,7 @@ export const createDataRepo = (db, config) => {
             branches: rawData,
             activeBranchId,
             scopeId,
+            revision: revisionOf(uid, 'chat', scopeId),
             chat,
             memories
         };
@@ -954,7 +977,7 @@ export const createDataRepo = (db, config) => {
         saveSettingsBundle,
         listCharacters,
         getCharacter,
-        replaceCharacters,
+        revisionOf, checkRevision, replaceCharacters,
         upsertCharacter,
         deleteCharacter,
         getBranchesState,

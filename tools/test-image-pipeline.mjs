@@ -1856,7 +1856,7 @@ assertEqual('非对象条目被过滤', imageUtils.selectImageCacheEntriesForPer
 assertTrue('app.js 不再按 100 条截断生图缓存', !appJs.includes('completedImageJobsByTag.entries()].slice(-100)'));
 assertTrue('app.js 改用 selectImageCacheEntriesForPersist', appJs.includes('imageUtils.selectImageCacheEntriesForPersist('));
 assertTrue('缓存写入时记 lastUsedAt（淘汰要按它排优先级）', /const entry = \{ \.\.\.job, sizeLabel[\s\S]{0,120}lastUsedAt: Date\.now\(\)/.test(appJs));
-assertTrue('命中缓存时刷新 lastUsedAt', /cachedJob\.lastUsedAt = now[\s\S]{0,120}persistCompletedImageJob\(\)/.test(appJs));
+assertTrue('命中缓存时刷新 lastUsedAt', /cachedJob\.lastUsedAt = now[\s\S]{0,120}persistSingleImageCacheEntry\(tagKey, cachedJob\)/.test(appJs));
 assertTrue('指纹按摘要存', appJs.includes('entry.imageFingerprint = imageUtils.hashImageCacheFingerprint('));
 assertTrue('同 tag 在途任务去重（首屏重复生图的防线）', appJs.includes('pendingImageTasksByTag'));
 assertTrue('去重表在任务结算后释放', /releasePendingTag[\s\S]{0,200}pendingImageTasksByTag\.delete\(requestTagKey\)/.test(appJs));
@@ -1902,9 +1902,9 @@ assertTrue('只有本会话新回复里出现过的 tag 才自动出图', appJs.
 assertTrue('同一张图本会话只自动跑一次', appJs.includes('attemptedImageTagKeys'));
 assertTrue('流式增量里登记新 tag', /if \(field === 'content'\) markLiveImageTagsByText\(message\.content\)/.test(appJs));
 assertTrue('非流式一次到齐也登记', /if \(content\) markLiveImageTagsByText\(content\)/.test(appJs));
-assertTrue('新卡开场白算新图', /markLiveImageTagsByText\(char\.first_mes\)/.test(appJs));
+assertTrue('新卡开场白算新图', /markLiveImageTagsByText\(greetings\[0\]\)/.test(appJs));
 const markLiveCalls = (appJs.match(/markLiveImageTagsByText\(/g) || []).length;
-assertEqual('登记入口只有三处（流式 / 非流式 / 开场白），历史加载那条路不许登记', markLiveCalls, 3);
+assertEqual('登记入口只有四处（流式 / 非流式 / 切换开场白 / 新开场白），历史加载不登记', markLiveCalls, 4);
 assertTrue('缓存没命中且不是本会话新图 → 走占位卡',
     /const isLiveImage[\s\S]{0,200}if \(!options\.fresh && !isLiveImage\) \{[\s\S]{0,300}renderUncachedImageCard/.test(appJs)
     || /const inFlightTask[\s\S]{0,400}if \(!options\.fresh && !inFlightTask && !isLiveImage\) \{[\s\S]{0,300}renderUncachedImageCard/.test(appJs));
@@ -2086,12 +2086,13 @@ const normalizerV45 = builtinPrompts.buildImageTagNormalizePrompt({ model: 'nai-
 assertTrue('另配模型用的规范器与词典同源', normalizerV45.includes('<tag_normalizer>') && normalizerV45.includes('【NSFW'));
 assertTrue('规范器要求：只输出一行、保留 | 分栏、不得臆造设定',
     normalizerV45.includes('只输出一行') && normalizerV45.includes('分栏') && normalizerV45.includes('不得臆造'));
-assertTrue('SD 不生成规范器提示词（规范器规则与 SD 语法相反，会改坏提示词）',
-    builtinPrompts.buildImageTagNormalizePrompt({ model: 'mock-model', provider: 'stable-diffusion' }) === '' &&
-    builtinPrompts.buildImageTagNormalizePrompt({ model: 'anima', provider: 'stable-diffusion' }) === '' &&
-    builtinPrompts.buildImageTagNormalizePrompt({ model: 'xl', provider: 'stable-diffusion' }) === '');
-assertEqual('ComfyUI 也不生成规范器提示词',
-    builtinPrompts.buildImageTagNormalizePrompt({ model: 'mock-model', provider: 'comfyui' }), '');
+for (const provider of ['stable-diffusion', 'comfyui']) {
+    for (const model of ['mock-model', 'anima', 'xl']) {
+        const prompt = builtinPrompts.buildImageTagNormalizePrompt({ model, provider });
+        assertTrue(provider + ' / ' + model + ' 使用独立的 SD 语法，保留权重和 LoRA',
+            prompt.includes('(tag:1.2)') && prompt.includes('<lora:...>') && prompt.includes('不要改写为 NovelAI'));
+    }
+}
 
 const worldbookWithTool = builtinPrompts.buildAutoImageGenPrompt({
     count: 2, model: 'nai-diffusion-4-5-full', provider: 'novelai', tagLookupTool: 'tool_tag'
@@ -2115,20 +2116,21 @@ assertTrue('工具栏里有「生图 Tag 查询」工具（默认关）',
 assertEqual('默认调用方式是主模型', tagToolDefault.mode, 'main');
 assertEqual('默认没配 MCP 端点（回落 Danbooru 官方接口）', tagToolDefault.mcpUrl, '');
 
-assertTrue('aux 模式不进请求上下文（工具说明书的开销就省在这里）',
-    /isAuxTagLookupTool\(tool\)/.test(appJs) && /\.filter\(tool => !isAuxTagLookupTool\(tool\)\)/.test(appJs));
-assertTrue('出图前用另配的模型规范化 tag',
-    /const backendTag = await resolveBackendImageTag\(rawTag\)/.test(appJs));
+assertTrue('主模型和辅助模型都通过已启用的 tool_tag 按词查询',
+    appJs.includes('.filter(tool => tool.enabled !== false && tool.callName)') &&
+    appJs.includes('await translateSingleTagQueryWithAuxModel(rawClean, tool, signal)'));
+assertTrue('出图时不再额外调用模型重写整行 tag', appJs.includes('const backendTag = rawTag;'));
 assertTrue('缓存 key 仍是 AI 原本写的 tag（规范化只影响发给后端的提示词）',
     /const tags = request\?\.searchParams\?\.get\('tag'\) \|\| '';/.test(appJs));
 assertTrue('MCP 端点走 JSON-RPC tools/call', appJs.includes("method: 'tools/call'"));
 assertTrue('留空回落到 Danbooru 官方标签接口', appJs.includes('https://danbooru.donmai.us/tags.json'));
-assertTrue('规范化失败绝不挡住出图（catch 后返回原 tag）',
-    /规范化失败，按原样出图[\s\S]{0,120}return tag;/.test(appJs));
+assertTrue('辅助翻译失败时仍保留原始查询词',
+    appJs.includes('if (auxTranslated) searchQuery = normalizeTagLookupQuery(auxTranslated) || rawClean;') &&
+    appJs.includes('另配模型单词转换失败'));
 assertTrue('工具面板能选调用方式 / 模型 / MCP 端点',
     uiJs.includes("'update:tag-mode'") && uiJs.includes("'update:mcp-url'") && mainIndex.includes(':tag-tool="isTagActiveTool'));
 assertTrue('工具栏上能看出当前是哪种调用方式',
-    mainIndex.includes('另配模型调用（') && mainIndex.includes('需要选择调用模型'));
+    mainIndex.includes('另配模型辅助查词（') && mainIndex.includes('需要选择调用模型'));
 assertTrue('「生图Tag词典」登记为系统世界书条目',
     sandbox.window.RPHubConfig.systemWorldInfoNames.includes('生图Tag词典'));
 assertTrue('世界书里会创建/更新词典条目', appJs.includes("const tagLexiconWIName = '生图Tag词典'"));
@@ -2182,10 +2184,8 @@ assertTrue('新增 activeTools watch：tag 工具变化时调用 enforceSpecialR
     /watch\(\(\) => JSON\.stringify\([\s\S]{0,700}isTagActiveTool\(tool\)[\s\S]{0,300}enforceSpecialRules\(\);/.test(appJs));
 assertTrue('watch 依赖取 [callName, mode]（稳定可比较，避免整体重写触发循环）',
     /\.map\(tool => \[tool\.callName, tool\.mode\]\)/.test(appJs));
-assertTrue('watch 过滤掉 aux 模式（与 getEnabledActiveTools 口径一致，aux 不进世界书）',
-    /isTagActiveTool\(tool\) && !isAuxTagLookupTool\(tool\)/.test(appJs));
-assertTrue('watch 也要求工具已启用（enabled !== false）',
-    /tool\?\.enabled !== false && isTagActiveTool\(tool\) && !isAuxTagLookupTool\(tool\)/.test(appJs));
+assertTrue('watch 只跟踪启用的 tag 工具，辅助模型切换也会更新世界书',
+    /\.filter\(tool => tool\?\.enabled !== false && isTagActiveTool\(tool\)\)\s*\.map\(tool => \[tool\.callName, tool\.mode\]\)/.test(appJs));
 // 24e. 世界书构建处仍然读的是「已启用的 tag 工具名」
 assertTrue('世界书构建处的工具名取自 getEnabledActiveTools().find(isTagActiveTool)',
     /tagLookupTool: getEnabledActiveTools\(\)\.find\(isTagActiveTool\)\?\.callName \|\| ''/.test(appJs));
@@ -2262,6 +2262,7 @@ const FORMAT_CONTRACT = [
     '围绕当前剧情中的具体场景和人物生成3张画面，每张图选择明确的剧情瞬间、视觉焦点和镜头。',
     '每个 image###…### 里只放**一行**英文 tag：不得换行、不得写 `\\n` 这类转义符号、不得写中文或 emoji、不得写 markdown 或解释。',
     '强制按“对应正文段落 → 该段图片 → 后续正文段落”的顺序穿插。第一张图片前、任意两张图片之间及最后一张图片后都必须有非空正文；严禁相邻输出图片、写完正文后再统一补图，或让图片成为整次回复的结尾。输出前必须检查并重排不符合此顺序的图片。',
+    '所有 image###…### 生图标签均不计入预设或用户要求的回复正文字数，不得因此压缩正文篇幅。',
     '',
     '<生图提示词硬规则>'
 ].join('\n');

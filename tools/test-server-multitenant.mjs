@@ -250,6 +250,7 @@ try {
         assert.equal(summaryRes.data.characters[0].rating, 9.4);
 
         const clearRatingRes = await api('/v1/characters?mode=summary', {
+            headers: { 'If-Match': String(summaryRes.data.revision) },
             method: 'PUT',
             token: adminToken,
             body: {
@@ -429,9 +430,24 @@ try {
 
         // 仅修改最后一条并新增第 6 条（验证增量 upsert）
         const msgs2 = [...msgs.slice(0, 4), { id: 'p5', role: 'user', content: '第5条-已编辑' }, { id: 'p6', role: 'assistant', content: '第6条' }];
-        const save2 = await api('/v1/scoped/chat/page-char-1', { method: 'PUT', token: adminToken, body: { data: msgs2 } });
+        const save2 = await api('/v1/scoped/chat/page-char-1', { method: 'PUT', token: adminToken, headers: { 'If-Match': String(save1.data.revision) }, body: { data: msgs2 } });
         assert.equal(save2.status, 200);
         assert.equal(save2.data.count, 6);
+
+        for (const method of ['PUT', 'DELETE']) {
+            const stale = await api('/v1/scoped/chat/page-char-1', {
+                method, token: adminToken, headers: { 'If-Match': String(save1.data.revision) },
+                body: method === 'PUT' ? { data: [] } : undefined
+            });
+            assert.equal(stale.status, 409);
+            assert.equal(stale.data.currentRevision, save2.data.revision);
+        }
+        const bad = await api('/v1/scoped/chat/page-char-1', {
+            method: 'PUT', token: adminToken, headers: { 'If-Match': String(save2.data.revision) }, body: { data: {} }
+        });
+        assert.equal(bad.status, 400);
+        const session = await api('/v1/character-session/page-char-1', { token: adminToken });
+        assert.equal(session.data.revision, save2.data.revision);
 
         // 分页拉取最新 2 条
         const page1 = await api('/v1/scoped/chat/page-char-1?limit=2', { token: adminToken });
@@ -449,11 +465,37 @@ try {
         assert.deepEqual(page2.data.data.map(m => m.content), ['第3条', '第4条']);
 
         // 截断删除后 3 条，验证尾部 DELETE
-        const save3 = await api('/v1/scoped/chat/page-char-1', { method: 'PUT', token: adminToken, body: { data: msgs.slice(0, 3) } });
+        const save3 = await api('/v1/scoped/chat/page-char-1', { method: 'PUT', token: adminToken, headers: { 'If-Match': String(save2.data.revision) }, body: { data: msgs.slice(0, 3) } });
         assert.equal(save3.status, 200);
         assert.equal(save3.data.count, 3);
         const full = await api('/v1/scoped/chat/page-char-1', { token: adminToken });
         assert.equal(full.data.data.length, 3);
+    });
+
+    await checkAsync('旧设备、空列表和格式错误的保存不能删除角色或聊天', async () => {
+        const get = async () => (await api('/v1/characters?mode=summary', { token: adminToken })).data;
+        const put = (revision, characters) => api('/v1/characters', {
+            token: adminToken, method: 'PUT', headers: { 'If-Match': String(revision) }, body: { characters }
+        });
+        const old = await get();
+        const added = await put(old.revision, [{ uuid: 'device-b', name: 'B' }]);
+        assert.equal(added.status, 200);
+        const rev = added.data.revision;
+        assert.equal((await api('/v1/scoped/chat/device-b', {
+            method: 'PUT', token: adminToken, body: { data: [{ content: 'keep' }] }
+        })).status, 200);
+        assert.equal((await put(old.revision, old.characters)).status, 409);
+        for (const bad of [{}, null, [null], [{}], [{uuid:'a'}, {uuid:'a'}]]) {
+            assert.equal((await put(rev, bad)).status, 400);
+        }
+        assert.equal((await put(rev, [])).status, 200);
+        assert.equal((await get()).characters.length, old.characters.length + 1);
+        const chat = async () => (await api('/v1/scoped/chat/device-b', { token: adminToken })).data.data;
+        assert.equal((await chat())[0].content, 'keep');
+        assert.equal((await api('/v1/characters/device-b', {
+            method: 'DELETE', token: adminToken, headers: { 'If-Match': String(rev) }
+        })).status, 200);
+        assert.equal((await chat()).length, 0);
     });
 
     await checkAsync('CORS_ORIGINS 白名单严格放行授权源、拒绝未知源', async () => {

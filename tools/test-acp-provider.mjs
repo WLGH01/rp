@@ -1200,8 +1200,13 @@ await checkAsync('index.html / app.js / docker 配置接线完整', async () => 
     assert.ok(appJs.includes('const acpProvider = window.RPHubAcpProvider;'), 'app.js 必须引入 RPHubAcpProvider');
     assert.ok(appJs.includes("if (target.kind === 'acp')"), 'app.js 统一出口必须原生分流到 ACP Provider');
     assert.ok(appJs.includes('isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession'), 'app.js return 白名单必须暴露 ACP 状态与方法');
-    assert.ok(nginxConf.includes('location /api/v1/acp/') && nginxConf.includes('proxy_buffering off;'), 'nginx 必须为 ACP SSE 关闭缓冲');
-    assert.ok(dockerfile.includes('sync-server/acp-runtime.js') && dockerfile.includes('sync-server/acp-http-handler.js') && dockerfile.includes('sync-server/acp-message-adapter.js'), 'Dockerfile 必须打包 ACP 桥接模块');
+    const streaming = nginxConf.match(/^\s*location ~ (\S+) \{([^}]+)\}/m);
+    assert.ok(streaming && new RegExp(streaming[1]).test('/api/v1/acp/chat') && streaming[2].includes('proxy_buffering off;'));
+    const copies = [...dockerfile.matchAll(/^COPY sync-server\/(\S+) \/app\/sync-server\/\s*$/gm)];
+    for (const file of ['acp-runtime.js', 'acp-http-handler.js', 'acp-message-adapter.js']) {
+        await fs.access(path.join(ROOT, 'sync-server', file));
+        assert.ok(copies.some(([, pattern]) => path.matchesGlob(file, pattern)), 'Dockerfile 应打包 ' + file);
+    }
     assert.ok(dockerfile.includes('https://antigravity.google/cli/install.sh') && dockerfile.includes('ACP_BINARY=/usr/local/bin/agy'), 'Dockerfile 必须通过官方安装脚本内置 agy');
     assert.ok(dockerfile.includes('ARG AGY_CACHE_BUST') && dockerfile.includes('/usr/local/bin/agy --version'), 'Dockerfile 必须支持 AGY_CACHE_BUST 刷新并打印 agy 版本');
     const acpPoolSrc = await fs.readFile(path.join(ROOT, 'server/acp/acp-pool.js'), 'utf8');
