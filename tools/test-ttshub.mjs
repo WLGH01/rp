@@ -36,6 +36,12 @@ try {
     direct.ttsHubKey = '';
     await tts.testConnection(direct);
     assert.equal(auth.at(-1), undefined);
+    for (const suffix of ['/indextts/tts', '/qwen/tts/', '/moss/tts', '/health']) {
+        const pasted = { ...settings, ttsProvider: 'indextts', ttsHubEndpoint: settings.ttsHubEndpoint + suffix.slice(1) };
+        assert.match(await tts.testConnection(pasted), /运行中/);
+        await tts.synthesize('测试', pasted);
+        assert.equal(requests.at(-1)[0], '/indextts/tts');
+    }
     for (const [provider, route] of [['indextts', 'indextts'], ['qwentts', 'qwen'], ['mosstts', 'moss']]) {
         settings.ttsProvider = provider;
         const status = await tts.testConnection(settings);

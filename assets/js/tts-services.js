@@ -1053,7 +1053,9 @@
 
     const hubApiDefault = 'http://127.0.0.1:9880';
     const hubRequest = async (settings, path, body) => {
-        const base = String(settings.ttsHubEndpoint || '').trim().replace(/\/+$/, '') || hubApiDefault;
+        // 网关面板可复制根地址或某个引擎的完整接口。保留反代前缀，按当前模型拼接路由。
+        const base = (String(settings.ttsHubEndpoint || '').trim() || hubApiDefault)
+            .replace(/\/+$/, '').replace(/\/(?:(?:indextts|qwen|moss)\/tts|health)$/i, '');
         const key = String(settings.ttsHubKey || '').trim();
         const headers = key ? { Authorization: 'Bearer ' + key } : {};
         if (body && !(body instanceof FormData)) {

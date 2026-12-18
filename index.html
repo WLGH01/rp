@@ -3650,7 +3650,7 @@
                                                 </label>
                                                 <label class="block font-bold" for="tts-hub-key">API Key（选填）</label>
                                                 <input id="tts-hub-key" type="password" autocomplete="off" v-model.trim="settings.ttsHubKey" class="w-full border rounded-lg p-2" placeholder="开启鉴权后，粘贴 TTSHub 的 API Key">
-                                                <p class="text-xs text-gray-500">地址留空直连 {{ hubApiDefault }}。三个模型共用此密钥，未开启鉴权时留空即可。</p>
+                                                <p class="text-xs text-gray-500">地址留空直连 {{ hubApiDefault }}，也可粘贴完整的合成地址。三个模型共用此密钥，未开启鉴权时留空即可。</p>
                                                 <details class="text-xs text-gray-500 leading-relaxed">
                                                     <summary class="cursor-pointer">Docker 部署如何连接本机引擎？</summary>
                                                     <p>在浏览器所在电脑启动新版 TTSHub，选择引擎或开启自动切换。把下方地址添加到 TTSHub「设置 → 浏览器跨域访问」并保存。浏览器询问时允许访问本地网络。</p>
@@ -3718,10 +3718,11 @@
                                                     placeholder="请选择音色" button-class="rounded-lg px-3 py-2 text-sm" menu-class="text-sm"></custom-select>
                                                 <p v-else class="text-gray-500">暂无音色，上传并保存参考音频后即可试听。三个模型共用已保存的音色。</p>
                                                 <div class="flex flex-wrap items-center gap-2">
-                                                    <label class="cursor-pointer rounded-lg bg-rose-50 px-3 py-2 font-bold text-rose-600">
+                                                    <button type="button" class="rounded-lg bg-rose-50 px-3 py-2 font-bold text-rose-600"
+                                                        :disabled="hubDraft.busy" @click="$refs.hubAudioInput.click()">
                                                         上传参考音频
-                                                        <input type="file" class="sr-only" accept=".wav,.mp3" :disabled="hubDraft.busy" @change="pickHubFile">
-                                                    </label>
+                                                    </button>
+                                                    <input ref="hubAudioInput" type="file" hidden class="hidden" accept=".wav,.mp3" :disabled="hubDraft.busy" @change="pickHubFile">
                                                     <span class="text-xs text-gray-500 truncate">{{ hubDraft.file?.name || 'WAV / MP3，最大 5 MB' }}</span>
                                                 </div>
                                                 <div v-if="hubDraft.file || hubVoice" class="flex flex-wrap items-center gap-2">
