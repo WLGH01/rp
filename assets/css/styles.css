@@ -1228,7 +1228,7 @@ label:is(:active, :focus-within) .settings-toggle::after { transition: transform
    Usage statistics
    ========================================================================== */
 
-.usage-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 1rem; }
+.usage-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; container: usage-bar / inline-size; }
 .usage-toolbar__filters { display: flex; align-items: center; gap: 0.5rem; flex: none; }
 .usage-range-button {
     display: inline-flex;
@@ -1353,9 +1353,9 @@ label:is(:active, :focus-within) .settings-toggle::after { transition: transform
 /* Console tabs, KPI chips, ACP freshness card, trend chart, expandable call rows & diagnostic logs */
 .usage-console-tabs {
     display: flex;
+    flex: 1 0 auto;
     gap: 0.375rem;
     padding: 0.25rem;
-    margin-bottom: 1rem;
     border-radius: 0.875rem;
     border: 1px solid var(--c-border-soft);
     background: var(--c-surface);
@@ -1397,7 +1397,30 @@ label:is(:active, :focus-within) .settings-toggle::after { transition: transform
 .usage-page .summary-facts { gap: .625rem 1.5rem; }
 .usage-page .usage-legend { gap: .25rem 1rem; margin-top: .5rem; }
 .usage-page .usage-meter { margin-top: .625rem; }
-.usage-page .usage-console-tabs, .usage-page .usage-toolbar { margin-bottom: .625rem; }
+.usage-page .usage-categories, .usage-page .usage-toolbar { margin-bottom: .625rem; }
+.usage-categories + .usage-toolbar .usage-console-tab { flex-basis: auto; white-space: nowrap; }
+@container usage-bar (max-width: 40rem) {
+    .usage-toolbar__filters { gap: .25rem; }
+    .usage-toolbar .usage-range-button { padding-inline: .375rem; font-size: .75rem; }
+    .usage-toolbar .usage-model-button { max-width: 7rem; }
+    .usage-categories + .usage-toolbar .usage-console-tab { padding-inline: .375rem; font-size: .75rem; }
+}
+@container usage-bar (max-width: 30rem) {
+    .usage-categories + .usage-toolbar .usage-console-tabs { padding: .125rem; gap: .125rem; }
+    .usage-categories + .usage-toolbar .usage-console-tab { padding-inline: .25rem; }
+    .usage-toolbar .usage-range-button { padding-inline: .25rem; }
+    .usage-toolbar .usage-range-button svg { display: none; }
+    .usage-toolbar .usage-model-button { max-width: 4rem; }
+    .usage-toolbar .usage-model-menu { max-width: calc(100cqw - 4rem); }
+}
+@container usage-bar (max-width: 24rem) {
+    .usage-categories + .usage-toolbar .usage-console-tab__badge { display: none; }
+    .usage-toolbar .usage-range-button, .usage-categories + .usage-toolbar .usage-console-tab {
+        font-size: .6875rem;
+        padding-inline: .1875rem;
+    }
+    .usage-toolbar .usage-model-button { max-width: clamp(3.25rem, 100cqw - 14rem, 3.5rem); }
+}
 .usage-page .usage-acp-card, .usage-page .usage-trend-card { margin-top: .625rem; }
 details.usage-acp-card > summary { cursor: pointer; font-weight: 600; font-size: .875rem; }
 details.usage-acp-card[open] > summary { margin-bottom: .75rem; }
@@ -1755,12 +1778,6 @@ details.usage-acp-card[open] > summary { margin-bottom: .75rem; }
     .usage-page .summary-facts { justify-content: space-between; gap: .5rem; }
     .usage-page .summary-facts dd { font-size: 1rem; overflow-wrap: anywhere; }
     .usage-page .summary-facts dt { font-size: .75rem; }
-    .usage-page .usage-toolbar > .segmented-switch { flex-basis: 100%; }
-    .usage-page .usage-toolbar__filters { width: 100%; gap: .375rem; }
-    .usage-page .usage-range-button { padding-inline: .5rem; font-size: .75rem; }
-    .usage-page .token-usage-model-filter-container { flex: 1; min-width: 0; }
-    .usage-page .usage-model-button { width: 100%; max-width: none; }
-    .usage-page .usage-model-menu { right: auto; left: 0; max-width: 54vw; }
     .usage-acp-meters { grid-template-columns: 1fr; }
 }
 
@@ -1815,12 +1832,6 @@ details.usage-acp-card[open] > summary { margin-bottom: .75rem; }
     .usage-row__stats > .usage-row__stat-cost { display: block; }
     .usage-row__cost { display: none; }
     .usage-row__stats dt { justify-content: flex-end; }
-}
-@media (max-width: 640px) {
-    .usage-toolbar__filters { width: 100%; justify-content: flex-end; flex-wrap: wrap; }
-}
-@media (max-width: 480px) {
-    .usage-range-button { padding: 0 0.75rem; }
 }
 
 /* ==========================================================================

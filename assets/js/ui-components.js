@@ -2556,6 +2556,7 @@
                 const list = visibleTabs.value;
                 return list.some(t => t.id === props.consoleTab) ? props.consoleTab : (list[0]?.id || 'overview');
             });
+            const showUsageFilters = computed(() => ['overview', 'details'].includes(activeConsoleTab.value));
             const rankingMode = ref('model'); // 'model' | 'chat'
             const rankingSort = ref('tokens'); // 'tokens' | 'speed' | 'calls'
             const expandedRecordId = ref('');
@@ -2888,6 +2889,7 @@
                 consoleTabs,
                 visibleTabs,
                 activeConsoleTab,
+                showUsageFilters,
                 rankingMode,
                 rankingSort,
                 sortedModelBreakdown,
@@ -2958,15 +2960,26 @@
                     </button>
                 </settings-page-header>
 
-                <!-- 通用筛选工具栏（概览与明细共用） -->
-                <div v-if="activeConsoleTab === 'overview' || activeConsoleTab === 'details'" class="usage-toolbar">
-                    <div class="segmented-switch segmented-switch--compact segmented-switch--four min-w-0 flex-1">
-                        <div class="segmented-switch__indicator" :class="filterOptions.find(option => option.value === filter)?.position"></div>
-                        <button v-for="option in filterOptions" :key="option.value" type="button"
-                            @click="$emit('update:filter', option.value)" class="segmented-switch__option"
-                            :class="{ 'is-active': filter === option.value }">{{ option.label }}</button>
+                <div v-if="showUsageFilters" class="usage-categories segmented-switch segmented-switch--compact segmented-switch--four">
+                    <div class="segmented-switch__indicator" :class="filterOptions.find(option => option.value === filter)?.position"></div>
+                    <button v-for="option in filterOptions" :key="option.value" type="button"
+                        @click="$emit('update:filter', option.value)" class="segmented-switch__option"
+                        :class="{ 'is-active': filter === option.value }">{{ option.label }}</button>
+                </div>
+
+                <div class="usage-toolbar">
+                    <div class="usage-console-tabs" role="tablist" :aria-label="mode === 'acp-console' ? 'ACP 控制台视图' : '用量统计视图'">
+                        <button v-for="tab in visibleTabs" :key="tab.id" type="button" role="tab"
+                            :aria-selected="activeConsoleTab === tab.id"
+                            class="usage-console-tab"
+                            :class="{ 'is-active': activeConsoleTab === tab.id }"
+                            @click="$emit('update:console-tab', tab.id)">
+                            <span>{{ tab.label }}</span>
+                            <span v-if="tab.id === 'details' && filteredCount > 0" class="usage-console-tab__badge">{{ filteredCount }}</span>
+                            <span v-if="tab.id === 'logs' && acpState.diagnosticErrorCount > 0" class="usage-console-tab__badge is-error">{{ acpState.diagnosticErrorCount }}</span>
+                        </button>
                     </div>
-                    <div class="usage-toolbar__filters">
+                    <div v-if="showUsageFilters" class="usage-toolbar__filters">
                         <button v-if="hasCurrentChat" type="button"
                             @click="$emit('update:chat-scope', chatScope === 'current' ? 'all' : 'current')"
                             class="usage-range-button flex-none"
@@ -3030,19 +3043,6 @@
                             </transition>
                         </div>
                     </div>
-                </div>
-
-                <!-- 视图切换 -->
-                <div class="usage-console-tabs" role="tablist" :aria-label="mode === 'acp-console' ? 'ACP 控制台视图' : '用量统计视图'">
-                    <button v-for="tab in visibleTabs" :key="tab.id" type="button" role="tab"
-                        :aria-selected="activeConsoleTab === tab.id"
-                        class="usage-console-tab"
-                        :class="{ 'is-active': activeConsoleTab === tab.id }"
-                        @click="$emit('update:console-tab', tab.id)">
-                        <span>{{ tab.label }}</span>
-                        <span v-if="tab.id === 'details' && filteredCount > 0" class="usage-console-tab__badge">{{ filteredCount }}</span>
-                        <span v-if="tab.id === 'logs' && acpState.diagnosticErrorCount > 0" class="usage-console-tab__badge is-error">{{ acpState.diagnosticErrorCount }}</span>
-                    </button>
                 </div>
 
                 <!-- ==================== Tab 1: 用量概览 ==================== -->

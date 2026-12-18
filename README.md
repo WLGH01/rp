@@ -75,7 +75,7 @@ Open `http://127.0.0.1:8788/`.
 
 **Edit variables.** Import a SillyTavern PNG or JSON card and start a chat. Open **工具 → 酒馆助手 → 变量管理 → 最新楼层 · MVU** to inspect `stat_data`. Saving replaces the latest message's variables. Later messages build on that snapshot. The card's initial values stay intact.
 
-**Review usage.** Choose all requests, chat, memory or variable analysis at the top. Narrow the results by chat, model or time. Below the filters, open the overview for totals and cache hits, or expand an individual call in the request log.
+**Review usage.** Choose all requests, chat, memory or variable analysis at the top. On the next row, switch views on the left and filter by chat, model or time on the right. Open the overview for totals and cache hits, or expand an individual call in the request log.
 
 **Tools** run on demand. Each tool has its own switch. The legacy force setting is ignored.
 
