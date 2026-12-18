@@ -4006,8 +4006,6 @@ let removedProviderConfigCleared = false;
         // 5 个分组：用户 / API 连接与服务 / 生图 / TTS 语音 / 高级。
         // 默认只展开前两个——设置项太多，全展开时找一项要滚很久；
         // 用户重新加载页面后不应被折叠状态「藏」住配置，所以不持久化。
-        const imagePanel = ref('common');
-        const voicePanel = ref('service');
         const settingsSectionOpen = reactive({
             user: true,
             api: true,
@@ -5209,6 +5207,9 @@ let removedProviderConfigCleared = false;
         const ttsVoiceOptions = computed(() => tts.listVoices(settings));
         const ttsGsvSpeakerOptions = computed(() => (Array.isArray(settings.ttsGsvSpeakers) ? settings.ttsGsvSpeakers : []).map(String));
         // MiMo 专用：输出格式 + 可选的「角色名」候选（来自角色库，用于音色设计与导演演绎）。
+        const mimoChineseVoices = tts.MIMO_BUILTIN_VOICES
+            .filter(voice => voice.lang === '中文')
+            .map(voice => ({ ...voice, value: tts.mimoVoiceValue('preset', voice.name) }));
         const ttsMimoModel = computed(() => tts.MIMO_MODEL_BY_KIND[
             tts.resolveMimoVoice(settings, settings.ttsMimoVoice).kind
         ]);
@@ -17121,6 +17122,7 @@ let removedProviderConfigCleared = false;
                 _bootstrappedAppData = false;
                 return;
             }
+            document.querySelector('.entry-transition')?.classList.add('is-rendering');
             if (serverAuth.enabled) syncSecretStatusFromServer();
             // Install the iframe bridge before restored greetings can mount.
             initTavernHelperRuntime({ mountOnly: true });
@@ -17581,6 +17583,10 @@ let removedProviderConfigCleared = false;
         };
 
         onMounted(async () => {
+            const splash = document.querySelector('.entry-transition');
+            const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            const started = performance.now();
+            splash?.classList.add('is-loading');
             try {
                 await initializeWorkspace();
             } catch (error) {
@@ -17588,10 +17594,12 @@ let removedProviderConfigCleared = false;
                 showToast('初始化失败，请刷新重试', 'error', 6000);
             } finally {
                 await nextTick();
-                const splash = document.querySelector('.entry-transition');
                 if (splash) {
-                    splash.classList.add('is-ready');
-                    setTimeout(() => splash.remove(), 300);
+                    // 数据初始化不等待动画。减少动态效果时用静态阶段条，保留短暂的完成状态。
+                    const remaining = Math.max(0, (reducedMotion ? 320 : 480) - (performance.now() - started));
+                    setTimeout(() => splash.classList.add('is-complete'), remaining);
+                    if (!reducedMotion) setTimeout(() => splash.classList.add('is-ready'), remaining + 250);
+                    setTimeout(() => splash.remove(), remaining + (reducedMotion ? 140 : 450));
                 }
             }
         });
@@ -17914,7 +17922,7 @@ let removedProviderConfigCleared = false;
             apiStatus, apiLatency, imageGenStatus, imageGenLatency, checkAllStatuses, // Status Exports
             toggleAutoImageGen, setWorldInfoEnabled, handleGeneratedImageReroll,
             // TTS 语音：设置页分区折叠 + 四种服务的参数与朗读控制
-            settingsSectionOpen, toggleSettingsSection, imagePanel, voicePanel, ttsMimoModel,
+            settingsSectionOpen, toggleSettingsSection, mimoChineseVoices, ttsMimoModel,
             ttsState, ttsProviderOptions, ttsVoiceOptions, ttsGsvSpeakerOptions,
             ttsMinimaxModelOptions, ttsMinimaxHostOptions, ttsMinimaxLangOptions,
             ttsMinimaxFormatOptions, ttsGsvLangOptions, ttsGsvSplitOptions, ttsGsvMediaTypeOptions,

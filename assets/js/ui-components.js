@@ -3943,10 +3943,9 @@
 
                 <div class="bg-white/70 backdrop-blur-sm p-1 rounded-2xl border border-gray-200 shadow-sm mb-4 overflow-hidden">
                     <button @click="$emit('update:show-settings', !showSettings); $emit('update:help-topic', '')"
-                        class="settings-collapse-trigger" aria-controls="ui-template-settings-panel"
+                        type="button" aria-controls="ui-template-settings-panel"
                         :aria-expanded="showSettings"
-                        :class="['w-full flex justify-between items-center px-4 py-3 rounded-xl font-bold',
-                            showSettings ? 'bg-primary-50 text-primary-700' : 'text-gray-700 hover:bg-gray-50']">
+                        class="settings-collapse-trigger w-full flex justify-between items-center rounded-xl font-bold">
                         <span class="flex items-center min-w-0">
                             <span :class="['p-1.5 rounded-lg mr-3 transition-colors', showSettings ? 'bg-primary-100 text-primary-600' : 'bg-gray-100 text-gray-500']">
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
