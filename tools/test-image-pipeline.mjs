@@ -2030,20 +2030,35 @@ for (const [provider, model, limit, syntax, marker] of [
     assertTrue('Plus 世界书与每轮提醒使用同一语法 ' + model, [rule, tail].every(t =>
         t.includes(syntax) && t.includes(marker) && t.includes('image###英文Tag###')));
     assertTrue('Plus 保留场景校对与张数 ' + model, rule.includes('连续性') && tail.includes('3 张图'));
-    const target = `每张图所有段落合计最多 ${limit} 个英文 tag，不设下限`;
+    const prefix = '1.2::artist:example::，,  ' + 'a'.repeat(960) + ', highres, ';
+    const imageTagBudget = builtinPrompts.buildImageTagBudget({ provider, model, prefix, negative: 'lowres, blurry' });
+    assertEqual('按实际标签数计算正负面 ' + model, imageTagBudget, { limit, used: 3, remaining: limit - 3, negative: 2 });
+    const target = `每张图所有段落合计最多 ${limit - 3} 个英文 tag，不设下限`;
     for (const version of ['plus', 'original', 'modified']) {
         const reminder = builtinPrompts.buildNextResponsePrompt({ autoImageGenEnabled: true, imageProvider: provider,
-            imageModel: model, imageWorldbookVersion: version, imagePrefixLength: 960 });
+            imageModel: model, imageWorldbookVersion: version, imageTagBudget });
         assertTrue(version + ' 每轮逐张检查信息量 ' + model, reminder.includes(target)
             && reminder.includes('逐张独立检查') && reminder.includes('禁止复述'));
-        const book = builtinPrompts.buildAutoImageGenPrompt({ provider, model, count: 3, version, imagePrefixLength: 960 });
+        const book = builtinPrompts.buildAutoImageGenPrompt({ provider, model, count: 3, version, imageTagBudget });
         assertTrue(version + ' 世界书和提醒只设整图上限 ' + model, [book, reminder].every(t =>
             t.includes(target) && !/不少于|信息量下限|数量下限|至少\s*\d+\s*(?:个|token|句)|≥\s*\d+|\d+ 个以上/.test(t)));
-        if (version === 'plus') {
-            assertTrue('Plus 长前缀不挤占场景标签 ' + model, book === rule && book.includes('手的占用'));
-        }
+        const other = builtinPrompts.buildImageTagBudget({ provider, model, prefix, negative: 'bad hands, '.repeat(300) });
+        assertTrue(version + ' 负面不扣正向额度，也不回显固定词 ' + model,
+            book === builtinPrompts.buildAutoImageGenPrompt({ provider, model, count: 3, version, imageTagBudget: other })
+            && [book, reminder].every(t => !t.includes('artist:example') && t.includes('负面词单独计算')));
+        if (version === 'plus') assertTrue('Plus 保留动作检查 ' + model, book.includes('手的占用'));
     }
 }
+for (const used of [120, 121]) {
+    const imageTagBudget = builtinPrompts.buildImageTagBudget({ prefix: 'tag,'.repeat(used) });
+    assertEqual('预算不能为负 ' + used, imageTagBudget.remaining, 0);
+    for (const version of ['original', 'modified', 'plus']) {
+        const book = builtinPrompts.buildAutoImageGenPrompt({ count: 2, version, imageTagBudget });
+        const tail = builtinPrompts.buildNextResponsePrompt({ autoImageGenEnabled: true, imageWorldbookVersion: version, imageTagBudget });
+        assertTrue(version + ' 额度用尽不要求空标签 ' + used, [book, tail].every(t => t.includes('跳过自动插图') && !t.includes('image###')));
+    }
+}
+assertEqual('世界书与每轮提醒接入同一预算', (appJs.match(/imageTagBudget: imageTagBudget\.value/g) || []).length, 2);
 assertTrue('世界书里带上模型约束段', worldbookV45.includes('<模型约束 · NovelAI V4.5>'));
 assertTrue('旧签名（只传数量）仍然可用，且不带模型段', worldbookGeneric.includes('image###英文Tag###') && !worldbookGeneric.includes('<模型约束'));
 assertTrue('模型约束段不能把世界书写爆（V4.5 增量 ≤ 1200 字）',

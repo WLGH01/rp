@@ -6905,7 +6905,7 @@ let removedProviderConfigCleared = false;
             const { width, height } = getSdSize();
             const payload = {
                 prompt: buildSdPrompt(tags),
-                negative_prompt: String(settings.sdNegativePrompt || '').trim() || DEFAULT_SD_NEGATIVE,
+                negative_prompt: buildSdNegative(),
                 steps: Math.max(1, Math.min(150, Number(settings.sdSteps) || 28)),
                 cfg_scale: Number(settings.sdCfgScale) || 6,
                 width,
@@ -7011,7 +7011,7 @@ let removedProviderConfigCleared = false;
             // 负面提示词刻意**不**回落到 SD 的 sdNegativePrompt：
             // 两套生图方式各有一份参数，串用会让「切到 ComfyUI 却带着 SD 的负面词」变得难以排查。
             // 留空即不覆盖，工作流里原本写好的负面提示词照常生效。
-            const negative = String(settings.comfyNegativePrompt || '').trim();
+            const negative = buildComfyNegative();
             if (negative) values.negativePrompt = negative;
 
             const { width, height } = getSdSize();
@@ -7599,6 +7599,27 @@ let removedProviderConfigCleared = false;
         };
         // 留空 = 用内置默认负面词（与官方那条是同一份文本）。
         const naiGatewayNegative = () => resolveImageNegative(settings.naiGatewayNegativePrompt);
+
+        const buildSdNegative = () => String(settings.sdNegativePrompt || '').trim() || DEFAULT_SD_NEGATIVE;
+        const buildComfyNegative = () => String(settings.comfyNegativePrompt || '').trim();
+        const activeImagePromptModel = computed(() => {
+            const autoImageGenModel = isSdProvider.value
+                ? String(settings.sdUiPreset || '')
+                : isNaiOfficialProvider.value
+                ? String(settings.naiOfficialModel || '')
+                : String(settings.imageModel || '');
+            return autoImageGenModel;
+        });
+        // 复用发送时的拼装函数，空场景只留下固定正向词。负面词单独统计，不送给对话模型。
+        const imageTagBudget = computed(() => {
+            const prefix = isSdProvider.value ? buildSdPrompt('') : isComfyProvider.value
+                ? buildComfyPositivePrompt('') : imageArtistsWithPrefix();
+            const negative = isSdProvider.value ? buildSdNegative() : isComfyProvider.value
+                ? buildComfyNegative() : isNaiOfficialProvider.value ? buildNaiOfficialNegative() : naiGatewayNegative();
+            return BUILTIN_PROMPTS.buildImageTagBudget({
+                provider: settings.imageProvider, model: activeImagePromptModel.value, prefix, negative
+            });
+        });
 
         // 调用官方 API 生成一张图。
         // onProgress 用「已接收字节 / 总字节」估算——官方一次性返回 ZIP，没有服务端进度可查。
@@ -8312,7 +8333,8 @@ let removedProviderConfigCleared = false;
             updateImageGenRegexState({ enableRegex: isAutoImageGenEnabled.value });
         });
 
-        watch(() => [settings.imageGenCount, settings.imageWorldbookVersion, settings.imageTagLexiconEnabled], () => {
+        watch([() => settings.imageGenCount, () => settings.imageWorldbookVersion,
+            () => settings.imageTagLexiconEnabled, () => imageTagBudget.value.used], () => {
             enforceSpecialRules();
         });
 
@@ -11051,11 +11073,7 @@ let removedProviderConfigCleared = false;
             ));
             if (!target) return;
 
-            const autoImageGenModel = isSdProvider.value
-                ? String(settings.sdUiPreset || '')
-                : isNaiOfficialProvider.value
-                ? String(settings.naiOfficialModel || '')
-                : String(settings.imageModel || '');
+            const autoImageGenModel = activeImagePromptModel.value;
             const prompt = BUILTIN_PROMPTS.buildNextResponsePrompt({
                 autoImageGenEnabled: isAutoImageGenEnabled.value,
                 autoVoiceEnabled: isAutoVoiceEnabled.value,
@@ -11063,6 +11081,7 @@ let removedProviderConfigCleared = false;
                 imageGenCount: settings.imageGenCount,
                 imageProvider: settings.imageProvider,
                 imageModel: autoImageGenModel,
+                imageTagBudget: imageTagBudget.value,
                 imageWorldbookVersion: settings.imageWorldbookVersion,
                 memoryEnabled: memorySettings.enabled,
                 useThinkingTag,
@@ -14235,11 +14254,7 @@ let removedProviderConfigCleared = false;
             // 后者 Qwen3+T5 懂自然语言），所以这里按档位分流到两套世界书。
             const autoImageGenWIName = '自动生图';
             const imageGenCount = Math.min(8, Math.max(2, Number(settings.imageGenCount) || 2));
-            const autoImageGenModel = isSdProvider.value
-                ? String(settings.sdUiPreset || '')
-                : isNaiOfficialProvider.value
-                ? String(settings.naiOfficialModel || '')
-                : String(settings.imageModel || '');
+            const autoImageGenModel = activeImagePromptModel.value;
             const autoImageGenWIContent = {
                 comment: autoImageGenWIName,
                 keys: [],
@@ -14247,6 +14262,7 @@ let removedProviderConfigCleared = false;
                     count: imageGenCount,
                     provider: settings.imageProvider,
                     model: autoImageGenModel,
+                    imageTagBudget: imageTagBudget.value,
                     version: settings.imageWorldbookVersion,
                     // 只有「主模型自己调用」的那种模式才需要在世界书里教它调工具；
                     // 两种模式均使用已启用的工具名。
@@ -18047,7 +18063,7 @@ let removedProviderConfigCleared = false;
             sdSizePresetOptions, sdSizePresetModel, sdSizeLimits: sdSizeLimitConfig, markSdSizeCustom, sdEffectiveSizeLabel, sdSizeOverBudget,
             // 生图方式与 ComfyUI 专用
             isComfyProvider, isNaiProvider, isNaiOfficialProvider, activeVoiceBindings,
-            imageArtistsWithPrefix, naiGatewayNegative, buildNaiOfficialNegative,
+            imageTagBudget,
             naiOfficialSize, naiOfficialSizeLabel, naiOfficialIsFree, naiOfficialFreeHint,
             naiOfficialAccount, naiOfficialAccountLabel, fetchNaiOfficialAccount,
             naiOfficialUsage, naiOfficialUsageBarPercent, naiOfficialUsagePercentLabel,

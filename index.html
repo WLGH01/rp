@@ -2985,9 +2985,11 @@
                                                         三版均按模型设置每张图的标签上限，不设下限。<span class="font-bold text-teal-700">修改版 Plus</span>还会逐张核对人物、姿势、物品归属和场景。切换后对新生成的提示词生效。
                                                     </p>
                                                     <p class="mt-2 text-xs text-teal-700">
-                                                        画师串与附加前缀共 {{ imageArtistsWithPrefix().length }} 字符。前缀过长时建议精简画师和重复权重。
-                                                        <template v-if="isNaiProvider || isNaiOfficialProvider">三个版本默认共用 15 项精简负面词，手填内容优先。实际负面词单独发送，共 {{ (isNaiOfficialProvider ? buildNaiOfficialNegative() : naiGatewayNegative()).length }} 字符。</template>
-                                                        字符数仅供参考，不能直接换算为 token。
+                                                        正向上限 {{ imageTagBudget.limit }} 个 tag，画师串和固定前缀已用 {{ imageTagBudget.used }} 个，画面剩余 <strong>{{ imageTagBudget.remaining }}</strong> 个。
+                                                        <template v-if="isComfyProvider && !imageTagBudget.negative">负面沿用工作流，未计数。</template>
+                                                        <template v-else>负面 {{ imageTagBudget.negative }} 个，单独计算。</template>
+                                                        按逗号分隔计数，实际 token 长度由模型决定。
+                                                        <strong v-if="!imageTagBudget.remaining" class="block text-amber-700">正向预算已用完，请精简画师串或固定前缀，恢复自动插图。</strong>
                                                     </p>
                                                 </div>
 
@@ -3014,8 +3016,7 @@
                                                             class="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm resize-y custom-scrollbar"
                                                             placeholder="追加在画师串之后、角色标签之前（如：year 2025, realistic, 4k）"></textarea>
                                                     <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                        所有生图方式均按「画师串 → 附加前缀 → 角色标签」拼接。
-
+                                                        画师串和附加前缀计入每张图的正向上限。<template v-if="isSdProvider">已配置的 LoRA 标签也计入。</template><template v-if="isComfyProvider">ComfyUI 额外正向词也计入。</template>
                                                     </p>
                                                 </div>
                                             </div>
