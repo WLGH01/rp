@@ -2011,15 +2011,18 @@ assertTrue('两者唯一的差别是「只有官方教 @位置」',
     !v5Rules.includes('定位可选') && v5RulesOfficial.includes('定位可选'));
 const worldbookV45 = builtinPrompts.buildAutoImageGenPrompt({ count: 3, provider: 'novelai', model: 'nai-diffusion-4-5-full' });
 const worldbookGeneric = builtinPrompts.buildAutoImageGenPrompt(3);
-for (const [provider, model, syntax, marker] of [
-    ['novelai', 'nai-diffusion-4-5-full', '公共场景 | 角色1', 'NovelAI V4.5'],
-    ['novelai-official', 'nai-diffusion-4-5-curated', '公共场景 | 角色1', '位置按网格对齐'],
-    ['novelai', 'nai-diffusion-5-full', '公共场景 | 角色1', '网关不写 @ 坐标'],
-    ['novelai-official', 'nai-diffusion-5-full', '公共场景 | 角色1', '按实际位置取值'],
-    ['novelai', 'nai-diffusion-3', '禁止使用 | 分栏', 'NovelAI V3'],
-    ['comfyui', 'mock', '禁止使用 | 分栏', 'ComfyUI'],
-    ['stable-diffusion', 'xl', '禁止使用 | 分栏', '只用紧凑标签'],
-    ['stable-diffusion', 'anima', '禁止使用 | 分栏', '标签与英文短句混合']
+for (const [provider, model, limit, syntax, marker] of [
+    ['novelai', 'nai-diffusion-4-full', 120, '公共场景 | 角色1', 'NovelAI V4'],
+    ['novelai', 'nai-diffusion-4-5-full', 120, '公共场景 | 角色1', 'NovelAI V4.5'],
+    ['novelai-official', 'nai-diffusion-4-5-curated', 120, '公共场景 | 角色1', '位置按网格对齐'],
+    ['novelai', 'nai-diffusion-5-full', 250, '公共场景 | 角色1', '网关不写 @ 坐标'],
+    ['novelai-official', 'nai-diffusion-5-full', 250, '公共场景 | 角色1', '按实际位置取值'],
+    ['novelai-official', 'nai-diffusion-5-curated', 160, '公共场景 | 角色1', '按实际位置取值'],
+    ['novelai', 'nai-diffusion-3', 80, '禁止使用 | 分栏', 'NovelAI V3'],
+    ['novelai', 'nai-diffusion-furry-3', 80, '禁止使用 | 分栏', 'NovelAI V3'],
+    ['comfyui', 'nai-diffusion-5-full', 120, '禁止使用 | 分栏', 'ComfyUI'],
+    ['stable-diffusion', 'xl', 120, '禁止使用 | 分栏', '只用紧凑标签'],
+    ['stable-diffusion', 'anima', 150, '禁止使用 | 分栏', '标签与英文短句混合']
 ]) {
     const rule = builtinPrompts.buildAutoImageGenPrompt({ provider, model, count: 3, version: 'plus' });
     const tail = builtinPrompts.buildNextResponsePrompt({ autoImageGenEnabled: true, imageProvider: provider,
@@ -2027,20 +2030,17 @@ for (const [provider, model, syntax, marker] of [
     assertTrue('Plus 世界书与每轮提醒使用同一语法 ' + model, [rule, tail].every(t =>
         t.includes(syntax) && t.includes(marker) && t.includes('image###英文Tag###')));
     assertTrue('Plus 保留场景校对与张数 ' + model, rule.includes('连续性') && tail.includes('3 张图'));
-    const target = model === 'anima' ? '每张至少 200 token'
-        : '每张合计不少于 ' + (model === 'xl' ? 100 : model.startsWith('nai-diffusion-5') ? 70 : 60) + ' 个英文 tag';
+    const target = `每张图所有段落合计最多 ${limit} 个英文 tag，不设下限`;
     for (const version of ['plus', 'original', 'modified']) {
         const reminder = builtinPrompts.buildNextResponsePrompt({ autoImageGenEnabled: true, imageProvider: provider,
             imageModel: model, imageWorldbookVersion: version, imagePrefixLength: 960 });
         assertTrue(version + ' 每轮逐张检查信息量 ' + model, reminder.includes(target)
             && reminder.includes('逐张独立检查') && reminder.includes('禁止复述'));
-        if (version === 'modified') continue;
         const book = builtinPrompts.buildAutoImageGenPrompt({ provider, model, count: 3, version, imagePrefixLength: 960 });
-        assertTrue(version + ' 世界书与提醒目标一致 ' + model, book.includes(target) && !book.includes('可更少'));
+        assertTrue(version + ' 世界书和提醒只设整图上限 ' + model, [book, reminder].every(t =>
+            t.includes(target) && !/不少于|信息量下限|数量下限|至少\s*\d+\s*(?:个|token|句)|≥\s*\d+|\d+ 个以上/.test(t)));
         if (version === 'plus') {
             assertTrue('Plus 长前缀不挤占场景标签 ' + model, book === rule && book.includes('手的占用'));
-            assertTrue('Plus 仅分栏模型要求逐人数量 ' + model,
-                book.includes('每位清晰入镜的角色至少 30 个') === syntax.startsWith('公共场景'));
         }
     }
 }
@@ -2114,6 +2114,10 @@ assertTrue('词典带互动锚点与权重语法说明（用 - 行，校验脚�
 assertTrue('词典规模够大（≥400 个 tag）', (lexiconV45.match(/,/g) || []).length > 400);
 
 const normalizerV45 = builtinPrompts.buildImageTagNormalizePrompt({ model: 'nai-diffusion-4-5-full', provider: 'novelai' });
+for (const [model, budget] of [['nai-diffusion-5-full', '1471'], ['nai-diffusion-5-curated', '703']]) {
+    assertTrue('规范化保留当前模型预算 ' + model,
+        builtinPrompts.buildImageTagNormalizePrompt({ model, provider: 'novelai' }).includes(budget + ' token'));
+}
 assertTrue('另配模型用的规范器与词典同源', normalizerV45.includes('<tag_normalizer>') && normalizerV45.includes('【NSFW'));
 assertTrue('规范器要求：只输出一行、保留 | 分栏、不得臆造设定',
     normalizerV45.includes('只输出一行') && normalizerV45.includes('分栏') && normalizerV45.includes('不得臆造'));
@@ -2133,8 +2137,7 @@ const worldbookWithoutTool = builtinPrompts.buildAutoImageGenPrompt({
 });
 assertTrue('启用工具时世界书教 AI 先查 tag', worldbookWithTool.includes('tool_tag'));
 assertTrue('没启用工具时不出现工具名', !worldbookWithoutTool.includes('tool_tag'));
-assertTrue('世界书写明 tag 数量下限（默认不到 100 token 的那档被顶掉）',
-    worldbookWithTool.includes('不少于 60 个 tag') && worldbookWithTool.includes('每个角色段不少于 30 个 tag'));
+assertTrue('启用查词工具时保留整图上限', worldbookWithTool.includes('最多 120 个英文 tag，不设下限'));
 assertTrue('世界书强制两人以上写 Character Prompt', worldbookWithTool.includes('Character Prompt') && worldbookWithTool.includes('人数与场景 | 角色1'));
 assertTrue('世界书禁止自造英文短语/整句英文', worldbookWithTool.includes('严禁自造英文短语'));
 assertTrue('世界书禁止在 tag 里写换行与字面 \\n', worldbookWithTool.includes('不得换行'));
@@ -2237,7 +2240,7 @@ assertTrue('世界书构建处的工具名取自 getEnabledActiveTools().find(is
 // 因为两者的提示词最佳实践不同（SDXL 走 CLIP 认标签；Anima 是 Qwen3+T5，混合模式最优）。
 // 这一节守四件事：
 //   a) SD 走的是**另一套**世界书，不再套 NovelAI 的语法（| 分栏 / :: 权重 / rating:*）；
-//   b) 两个架构各自的关键事实都写进去了（Anima ≥200 token、@ 画师、混合模式；SDXL ≥120 token、BREAK）；
+//   b) 检查 Anima 混合模式与 SDXL 分块规则。
 //   c) 与生图模型无关的格式契约（image###…###）两套**逐字节一致**（渲染正则靠它匹配）；
 //   d) NAI 链路完全不受影响（分流只在 provider === 'stable-diffusion' 时生效）。
 section('25) SD（Forge）链路：SDXL 与 Anima 各自的自动生图世界书');
@@ -2266,16 +2269,8 @@ assertTrue('ComfyUI 不套 SD 世界书（提示词由用户工作流决定）',
 
 // 25b. 两个架构各自的「最佳实践」事实必须写进去
 //
-// 下限只认「信息量下限」那一节里的**那一行**：模型约束段里也会提到预算，
-// 用 includes('200') 这种宽断言会连解释性文字一起命中，破坏之后照样通过。
-const floorLineOf = (text) => (text.split('\n').find(line => line.startsWith('- 每张图的提示词合计')) || '');
-assertTrue('Anima：信息量下限写的是 ≥200 token（用户要求）',
-    floorLineOf(sdWorldbookAnima).includes('不少于 200 个 token'));
-assertTrue('Anima：下限行同时说明 512 是保底上下文', floorLineOf(sdWorldbookAnima).includes('512'));
-assertTrue('SDXL：信息量下限写的是 ≥100 个 tag / 120 token',
-    floorLineOf(sdWorldbookXl).includes('不少于 100 个 tag') && floorLineOf(sdWorldbookXl).includes('120'));
-assertTrue('两个架构的下限确实不同（不是同一份模板）',
-    floorLineOf(sdWorldbookAnima) !== floorLineOf(sdWorldbookXl));
+assertTrue('Anima 整图上限 150', sdWorldbookAnima.includes('最多 150 个英文 tag'));
+assertTrue('SDXL 整图上限 120', sdWorldbookXl.includes('最多 120 个英文 tag'));
 assertTrue('Anima：写明 512 是保底上下文而非截断（本机 Forge 实测 max(512, token_count)）',
     sdWorldbookAnima.includes('512') && sdWorldbookAnima.includes('不是截断'));
 assertTrue('Anima：写明混合模式（标签控结构 + 自然语言描述氛围）',
@@ -2283,7 +2278,7 @@ assertTrue('Anima：写明混合模式（标签控结构 + 自然语言描述氛
 assertTrue('Anima：写明三层结构（硬锚点 / 视觉短语 / 自然语言叙事）',
     sdWorldbookAnima.includes('硬锚点') && sdWorldbookAnima.includes('视觉短语') && sdWorldbookAnima.includes('自然语言叙事'));
 assertTrue('Anima 不再引导模型追加画师', sdWorldbookAnima.includes('不写 @画师名') && !sdWorldbookAnima.includes('@big chungus'));
-assertTrue('Anima：写明纯自然语言至少 2 句', sdWorldbookAnima.includes('至少'));
+assertTrue('Anima 不强制句数', !sdWorldbookAnima.includes('至少写满'));
 assertTrue('SDXL：写明 CLIP 认标签、主结构用标签',
     sdWorldbookXl.includes('CLIP') && sdWorldbookXl.includes('标签'));
 assertTrue('SDXL：写明 75 token 分块（本机 Forge classic_engine chunk_length=75）',

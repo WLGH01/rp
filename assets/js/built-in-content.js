@@ -95,15 +95,12 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     // 只统计画面信息，画师串字符数无法反映模型剩余的 token 数。
     const imageDetailRule = (provider, model) => {
         const name = String(model || '').trim().toLowerCase();
-        const sd = provider === 'stable-diffusion';
         const nai = !provider || provider === 'novelai' || provider === 'novelai-official';
-        const split = nai && /^nai-diffusion-[45]/.test(name);
-        const minimum = sd ? 100 : split && name.startsWith('nai-diffusion-5') ? 70 : 60;
-        const target = sd && name === 'anima'
-            ? '每张至少 200 token，结合英文标签与动作短句'
-            : `每张合计不少于 ${minimum} 个英文 tag`;
-        const parts = split ? '多人时公共场景至少 25 个，每位清晰入镜的角色至少 30 个。' : '';
-        return `${target}，逐张独立检查，后续图也要重写完整细节。${parts}不足时从角色卡和上下文补全可见的发型、五官、服装款式与配饰、表情视线、姿势与手部接触、前后景、镜头和光影。遵守模型长度限制，勿用同义词或虚构设定凑数。`;
+        let limit = 120;
+        if (provider === 'stable-diffusion' && name === 'anima') limit = 150;
+        if (nai && /^nai-diffusion-(furry-)?3/.test(name)) limit = 80;
+        if (nai && name.startsWith('nai-diffusion-5')) limit = name.startsWith('nai-diffusion-5-full') ? 250 : 160;
+        return `每张图所有段落合计最多 ${limit} 个英文 tag，不设下限，无需写满。按画面复杂度决定数量，多人互动可增加细节。逐张独立检查，完整描述角色卡和剧情中有依据且可见的外貌、服饰、表情视线、姿势与接触点、镜头、环境和光影。不得为精简省略关键细节或为凑数重复、虚构。模型 token 限制优先。`;
     };
 
     const plusImageSyntax = (provider, model) => {
@@ -856,7 +853,8 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         }
         const lexicon = buildImageTagLexicon({ model, provider });
         if (!lexicon) return '';
-        const isV5 = String(model || '').startsWith('nai-diffusion-5');
+        const tokenBudget = model.startsWith('nai-diffusion-5-full') ? 'V5 Full ≤1471 token'
+            : model.startsWith('nai-diffusion-5') ? 'V5 Curated ≤703 token' : 'V4.5 合计 ≤512 个 T5 token';
         return [
             '<tag_normalizer>',
             '你是 NovelAI 生图提示词的 tag 规范化器。输入是一行 AI 写好的英文 tag（可能夹着自造短语、整句自然语言或中文），你要输出**规范化后的一行英文 tag**。',
@@ -869,7 +867,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             '5. 可以补足词典里的通用 tag（缺的服装、表情、姿势、镜头），但**不得臆造原文没有的设定**：发色、瞳色、服装颜色一律以原文为准，原文没写就不要加。',
             '6. 互斥的取景、机位、姿势、状态只保留与原文一致的那一个。',
             '7. ' + imageOutputRule,
-            `8. 总长度控制在预算内（${isV5 ? 'V5 Curated ≤703 token' : 'V4.5 合计 ≤512 个 T5 token'}），宁可精炼也不能被截断。`,
+            `8. 总长度控制在模型预算内（${tokenBudget}），优先保留主体、动作和构图。`,
             '',
             '如果下面还提供了「查询结果」，那是真实存在的 tag 及其准确写法，优先采用查询结果里的写法；查询结果为空就以词典为准。',
             '',
@@ -893,16 +891,14 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     //     Illustrious XL 官方模型卡（「NLP + tag-based prompting」）；分块与 `BREAK` 见本机 Forge
     //     `backend/text_processing/classic_engine.py`（`chunk_length=75`）与 `parsing.py`（`re_break`）。
     //   Anima：文本编码器是 **Qwen3-0.6B + T5**（接近大语言模型），官方模型卡明确「在 Danbooru 标签、
-    //     自然语言描述以及两者的组合上训练」，并给出混合用法与自然语言要点（纯自然语言至少写 2 句）。
+    //     自然语言描述以及两者的组合上训练」，并给出混合用法与自然语言要点。
     //     来源：huggingface.co/circlestone-labs/Anima 模型卡（tag 顺序 / 质量词 / `@` 画师前缀 /
     //     权重需更高 / 推荐正负前缀 / dataset tag）。
     //
-    // 预算这一条也按架构分开（用户要求「最少 200 token」，SDXL 按 CLIP 的真实特性降到 120）：
+    // 模型上下文与每张图的标签上限分别处理。
     //   Anima：Forge 为其保留的最小上下文是 512 token，但**不是硬截断** —— 本机 Forge 的
     //     `backend/diffusion_engine/anima.py` 里 `get_prompt_lengths_on_ui` 返回 `max(512, token_count)`，
     //     且 `backend/text_processing/anima_engine.py` 的 tokenize 用的是 `truncation=False`。
-    //     所以世界书写的是「512 是保底上下文、要求 ≥200 token」，而不是「超过 512 会被截断」。
-    //   SDXL：CLIP 按 75 一段累加，写长了会稀释单个标签的权重，因此下限取 120 token / 100 个 tag。
 
     // 本站专门写过世界书的 SD 架构档位（其余档位走通用那一份）。
     const SD_PROMPT_ARCHES = Object.freeze(['xl', 'anima']);
@@ -952,7 +948,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
                 '<模型约束 · Anima（Forge 架构档位 anima）>',
                 '- 文本编码器是 Qwen3-0.6B + T5（接近大语言模型），**天生更懂自然语言**：官方模型卡明确它在「标签、自然语言、以及两者的组合」上训练。最优解是**混合模式** —— 用标签控制结构与精度，用自然语言描述氛围与构图。',
                 '- 三层结构：① 硬锚点（真实 Danbooru 标签：人数、角色名、作品名、发色瞳色、服装、姿势）② 视觉短语（cherry blossom blizzard 这类短词组）③ 自然语言叙事（完整英文句子写空间关系、互动动作、光影与构图取景）。',
-                '- 预算：Forge 为 Anima 保留的**最小上下文是 512 token**（写超了不是截断，上下文会跟着变长）；数量下限见上方「信息量下限」一节，纯自然语言至少写满 2 句，太短会出意外结果，也不要为凑数堆词。',
+                '- 预算：Forge 为 Anima 保留的**最小上下文是 512 token**（写超了不是截断，上下文会跟着变长）。',
                 '- 标签顺序：[质量/元信息/年代/安全级别] → [人数] → [角色] → [作品] → [一般标签]；同一段内的顺序随意。',
                 '- 不写 @画师名或画师权重组，只写剧情需要的画面标签。',
                 '- 权重用 `(tag:2)` 这类括号语法，**需要比 SDXL 更高的权重**才明显；不要用 NovelAI 的 `1.3::tag::`（在 SD 里只是普通字符）。',
@@ -965,7 +961,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             return [
                 '<模型约束 · SDXL（Forge 架构档位 xl）>',
                 '- 文本编码器是 CLIP，在 Danbooru / e621 标签上训练，对**标签**的亲和力最高：主结构一律用标签，不要写成段英文。',
-                '- 分块：CLIP 每 75 个 token 一段，超出部分会**另起一段**（不是截断），所以最关键的标签要写在最前面；数量下限见上方「信息量下限」一节。',
+                '- 分块：CLIP 每 75 个 token 一段，超出部分会**另起一段**（不是截断），所以最关键的标签要写在最前面。',
                 '- 长提示词想让后面的内容重新起一段时写 `BREAK`（本站归一化会保留它）。',
                 '- 权重用括号语法 `(tag:1.2)` 加权、`(tag:0.8)` 减权；**不要用 NovelAI 的 `1.3::tag::`**（SD 里只是普通字符）。不要全篇加权。',
                 '- 标签顺序：人数 → 角色名（同人角色）→ 作品 → 一般标签；NoobAI 系的推荐前缀是 `masterpiece, best quality, newest, absurdres, highres, safe` 这一类，但质量词与画师串由本站参数控制，不要自己重复堆。',
@@ -1003,16 +999,12 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     const buildSdAutoImageGenPrompt = ({ count: imageGenCount, arch = '', tagLookupTool = '' } = {}) => {
         const key = normalizeSdPromptArch(arch);
         const archRules = buildSdImageModelPromptRules({ arch: key });
-        // 信息量下限按架构给（Anima 200 token；SDXL / 其余 SD 按 CLIP 的真实特性）。
-        const floorLine = key === 'anima'
-            ? '- 每张图的提示词合计**不少于 200 个 token**（约 120～200 个标签；纯自然语言至少 2 句）；Forge 给 Anima 的保底上下文是 512 token，够用就好，不要为凑数堆词。'
-            : '- 每张图的提示词合计**不少于 100 个 tag（约 120 个 token 以上）**；CLIP 每 75 个 token 分一段，写长了会稀释单个标签的权重，宁可精炼也不要灌水。';
         return `${AUTO_IMAGE_GEN_MECHANICS(imageGenCount)}
 
 <生图提示词硬规则>
 ${imageOutputRule}
-# 一、信息量下限（达不到就是糊图，必须重写到达标再输出）
-${floorLine}
+# 一、画面完整性与标签上限
+${imageDetailRule('stable-diffusion', key)}
 - 画面里**看得见的**一项都不许省：① 有几个人、分别是谁 ② 每个人的固定外貌 ③ 每个人此刻穿什么、脱到哪一步 ④ 姿势与手部动作 ⑤ 表情与视线 ⑥ 人物之间/人物与物品的交互 ⑦ 镜头 ⑧ 地点与背景结构 ⑨ 时间、天气、光线 ⑩ 剧情特有状态（伤、汗、湿、凌乱、道具位置）。
 
 # 二、多人画面：没有角色分栏，禁止写 |
@@ -1078,8 +1070,7 @@ ${archRules}
         if (name.startsWith('nai-diffusion-5')) {
             return [
                 '<模型约束 · NovelAI V5>',
-                '- 预算：V5 Curated 约 703 / V5 Full 约 1471（base + 角色段合计），够用就好，别刻意写满。',
-                '- tag 数量：base + 角色段**合计 70 个以上**（base ≥25、每个角色段 ≥30）；上限是 703 / 1471，写满反而糊，信息量比数量重要。',
+                '- 预算：V5 Curated 约 703 / V5 Full 约 1471 token（base + 角色段合计），无需写满。',
                 '- 成人向：写 rating:explicit + 身体状态 tag 即可，不需要靠重复堆词。',
                 '- V5 专属可以直接用：复杂度（low/medium/high/ultra complexity）、depthness、透明背景（transparent background / has alpha / alpha transparency）、location、visual novel 系列、year XXXX。',
                 '- 多角色（最多 22 个）：用 | 分段 ——「人数与场景 | 角色1 | 角色2」。人数 tag（2girls/1boy）只写在第一段；每个角色段开头写 girl/boy/other（不带数字），只写这个角色本人。',
@@ -1094,7 +1085,6 @@ ${archRules}
             return [
                 '<模型约束 · NovelAI V4.5>',
                 '- 预算：base + 所有角色段**合计约 512 个 T5 token**，超了会被截断（画面直接跑偏），写完自查。',
-                '- tag 数量：合计 **60 个以上**（base ≥25、每个角色段 ≥30），但**不要超过 512 T5 token**；宁可精炼也不能被截断 —— 被截断等于后半段全丢。',
                 '- 成人向：必须按实际可见状态显式写清画面与身体状态 tag，V4.5 不会自己补；含蓄说法一律无效。',
                 '- **不要写 V5 专属 tag**：complexity 系列、depthness、has alpha 这一类 V4.5 没有，写了只是白占额度。',
                 '- **不要写中文与 emoji**：V4.5 用 T5 词表，非拉丁字符基本不支持，会白占额度或直接丢字；全部用英文 tag。',
@@ -1124,13 +1114,8 @@ ${archRules}
         const isSd = isSdImageProvider(provider);
         let modelRules = '';
         if (isSd) {
-            const key = normalizeSdPromptArch(model);
-            const rawSdRules = buildSdImageModelPromptRules({ arch: key });
-            const floorFallback = key === 'anima'
-                ? '建议每张图提示词不少于 200 个 token'
-                : '建议每张图提示词不少于 100 个 tag（约 120 个 token 以上）';
             modelRules = [
-                rawSdRules.replace(/数量下限见上方「信息量下限」一节/g, floorFallback),
+                buildSdImageModelPromptRules({ arch: model }),
                 '- 优先级说明：以下原版通用指导中涉及 NovelAI 语法（如 `{{{Tag}}}`、`Character Prompt` 分栏等）与本段 SD/Forge 架构约束冲突时，一律以本段 `<模型约束>` 为准。'
             ].join('\n');
         } else {
@@ -1239,10 +1224,10 @@ ${imageOutputRule}
 
 <生图提示词硬规则>
 ${imageOutputRule}
-# 一、信息量下限（达不到就是糊图，必须重写到达标再输出）
-- 每张图的提示词合计**不少于 60 个 tag**（V4.5 约 250～450 个 T5 token；V5 约 350～650 token）；上限是模型预算，不必刻意写满，但**绝不能**用 5～10 个 tag 交差。
-- 第一段（base）不少于 25 个 tag：人数 tag、地点与背景结构、关键道具、镜头（取景范围 + 观察方向 + 焦点）、整体光线与氛围。
-- 每个角色段不少于 30 个 tag，按这个顺序写：girl/boy/other → 同人角色名（如有）→ 发色发型 → 瞳色 → 身材特征 → 此刻穿的每一件衣服 → 表情 → 视线 → 姿势 → 手在做什么 → 与谁/什么物体互动 → 只有这个角色才有的细节（伤、汗、饰品、道具）。
+# 一、画面完整性与标签上限
+${imageDetailRule(provider, model)}
+- 场景信息包括人数、地点与背景结构、关键道具、镜头（取景范围、观察方向、焦点）、整体光线与氛围。
+- 逐人按可见内容写：身份 → 发色发型 → 瞳色 → 身材特征 → 当前服装 → 表情 → 视线 → 姿势 → 手部动作与互动对象 → 个人细节（伤、汗、饰品、道具）。
 - 输出前逐项过一遍，画面里**看得见的**一项都不许省：① 有几个人、分别是谁 ② 每个人的固定外貌 ③ 每个人此刻穿什么、脱到哪一步 ④ 姿势与手部动作 ⑤ 表情与视线 ⑥ 人物之间/人物与物品的交互 ⑦ 镜头 ⑧ 地点与背景结构 ⑨ 时间、天气、光线 ⑩ 剧情特有状态（伤、汗、湿、凌乱、道具位置）。
 
 # 二、两人以上必须写 Character Prompt（禁止把所有人塞进一段）
