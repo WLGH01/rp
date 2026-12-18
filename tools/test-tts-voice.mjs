@@ -275,19 +275,12 @@ console.log('\n9) 系统资产注册：世界书与正则名字必须被登记�
 console.log('\n10) 语音链正则的渲染顺序契约（朗读 → 语气词 → 清理）');
 // ---------------------------------------------------------------------------
 {
-    // 与 app.js 里 enforceVoiceRules 写入的内容逐字一致，任何一边改动都会在这里暴露。
-    const renderScript = {
-        regex: '/\\[\\[voice:\\s*([^\\]|"\'<>\\r\\n]{1,40}?)\\s*(?:\\|\\s*([^\\]|"\'<>\\r\\n]{1,24}?)\\s*)?\\]\\]\\s*([^"<>]*?)\\s*\\[\\[\\/voice\\]\\]/gi',
-        replacement: '<button type="button" class="tts-voice-btn" data-tts-name="$1" data-tts-emotion="$2" data-tts-text="$3" title="朗读这句台词" aria-label="朗读这句台词"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13 4.4v15.2a1 1 0 0 1-1.7.7L7.1 16H4.5A1.5 1.5 0 0 1 3 14.5v-5A1.5 1.5 0 0 1 4.5 8h2.6l4.2-4.3a1 1 0 0 1 1.7.7Z"/></svg></button>$3'
-    };
-    const sfxScript = {
-        regex: '/\\[\\[sfx:\\s*([^\\]"\'<>|\\r\\n]{1,24}?)\\s*\\]\\]/gi',
-        replacement: '（$1）'
-    };
-    const cleanupScript = {
-        regex: '/(data-tts-text="[^"]*")|\\[\\[(?:pause:\\s*\\d+(?:\\.\\d+)?|emo:\\s*[a-zA-Z\\u4e00-\\u9fff]+|sfx:\\s*[^\\]]*|\\/?voice\\b[^\\]]*)\\]\\]|<#\\s*\\d+(?:\\.\\d+)?\\s*#>/gi',
-        replacement: '$1'
-    };
+    // 直接加载系统规则，避免测试副本与实际渲染脱节。
+    const app = readFileSync(join(root, 'assets/js/app.js'), 'utf8');
+    const definitions = app.slice(app.indexOf('const voiceRegexContent ='), app.indexOf('const upsertSystemRegex =', app.indexOf('const voiceRegexContent =')));
+    const [renderScript, sfxScript, cleanupScript] = vm.runInNewContext(
+        definitions + '\n[voiceRegexContent, voiceSfxRegexContent, voiceCleanupRegexContent]',
+        { voiceRegexName: '朗读', voiceSfxRegexName: '提示', voiceCleanupRegexName: '清理' });
     const toRegExp = (source) => {
         const last = source.lastIndexOf('/');
         return new RegExp(source.slice(1, last), source.slice(last + 1));
@@ -295,6 +288,28 @@ console.log('\n10) 语音链正则的渲染顺序契约（朗读 → 语气词 �
     const apply = (text, scripts) => scripts.reduce(
         (out, script) => out.replace(toRegExp(script.regex), script.replacement), text);
 
+    const line = '『[[emo:开心]][[tone:嗯]]，[[ono:咚咚]]！[[sfx:轻笑]]』';
+    const script = '[[voice:小雨]]' + line + '[[/voice]]';
+    for (const rules of [[renderScript, sfxScript, cleanupScript], [renderScript, cleanupScript], [cleanupScript]]) {
+        const html = apply(script, rules);
+        if (rules.includes(renderScript)) assertTrue('按钮保留完整标记', html.includes('data-tts-text="' + line + '"'));
+        assertEqual('语气词与拟声词始终可见', html.replace(/<[^>]*>/g, ''), rules.includes(sfxScript) ? '『嗯，咚咚！（轻笑）』' : '『嗯，咚咚！』');
+    }
+    for (const [provider, model, sound, emotion] of [
+        ['minimax', 'speech-2.8-hd', '(chuckle)', 'happy'],
+        ['minimax', 'speech-2.6-hd', '', 'happy'],
+        ['mimo', '', '（轻笑）', '开心'],
+        ['novel', '', '', ''],
+        ['gpt-sovits', '', '', '']
+    ]) {
+        const prompt = prompts.buildAutoVoicePrompt({ provider, minimaxModel: model });
+        assertTrue(provider + model + ' 教会字音标签', prompt.includes('[[tone:嗯]]') && prompt.includes('[[ono:砰]]'));
+        assertEqual(provider + model + ' 表演示例按能力提供', prompt.includes('[[sfx:轻笑]]'), !!sound);
+        if (!emotion) assertTrue('无情绪接口不提供带情绪的语音块', !/\[\[voice:[^\]]*\|/.test(prompt));
+        const [part] = tts.buildSpeechParts(script, { ttsProvider: provider, ttsMinimaxModel: model }, { readDialogueOnly: true });
+        assertEqual(provider + model + ' 行内情绪', part?.emotion, emotion);
+        assertEqual(provider + model + ' 只读对白时保留完整台词', part?.text, (provider === 'mimo' ? '（开心）' : '') + '『嗯，咚咚！' + sound + '』');
+    }
     const msg = '[[voice:小雨|happy]]你好呀！[[pause:0.5]]再见。[[sfx:叹气]][[/voice]]';
 
     const rendered = apply(msg, [renderScript, sfxScript, cleanupScript]);
@@ -306,11 +321,8 @@ console.log('\n10) 语音链正则的渲染顺序契约（朗读 → 语气词 �
     assertTrue('台词本身不再被包成高亮块', !rendered.includes('>你好呀！[[pause:0.5]]再见。</span>'));
     assertTrue('渲染后可见文字里没有标记', !visibleText.includes('[[voice:'));
     assertTrue('渲染后可见文字里没有停顿标记', !visibleText.includes('[[pause:'));
-    // 语气词正则与朗读正则一样作用于整段文本，因此属性里那份也一并被渲染成「（叹气）」。
-    // 这不影响点击朗读：keepAudioTags 下（叹气）会被保留，翻译层只对 MiMo 生效，
-    // 其他 provider 会在清洗期把它当动作补白删掉（见第 18 节）。
-    assertTrue('属性里保留了停顿，语气词渲染成可读提示',
-        rendered.includes('data-tts-text="你好呀！[[pause:0.5]]再见。（叹气）"'));
+    assertTrue('语气词提示开启时属性仍保留原始标记',
+        rendered.includes('data-tts-text="你好呀！[[pause:0.5]]再见。[[sfx:叹气]]"'));
     assertTrue('角色名进了属性', rendered.includes('data-tts-name="小雨"'));
     assertTrue('情绪进了属性', rendered.includes('data-tts-emotion="happy"'));
     assertTrue('语气词在正文里渲染成可读提示「（叹气）」', visibleText.includes('（叹气）'));
@@ -335,8 +347,8 @@ console.log('\n10) 语音链正则的渲染顺序契约（朗读 → 语气词 �
     const fancy = '<div class="panel"><p style="color:red">[[voice:小雨|happy]]老板，来一杯。[[pause:1.2]][[sfx:轻笑]]谢谢！[[/voice]]</p></div>';
     const fancyRendered = apply(fancy, [renderScript, sfxScript, cleanupScript]);
     assertTrue('美化卡（HTML 面板内）也能渲染出语音按钮', fancyRendered.includes('class="tts-voice-btn"'));
-    assertTrue('美化卡内属性保留停顿（语气词渲染成提示）',
-        fancyRendered.includes('data-tts-text="老板，来一杯。[[pause:1.2]]（轻笑）谢谢！"'));
+    assertTrue('美化卡内属性保留停顿和原始表演提示',
+        fancyRendered.includes('data-tts-text="老板，来一杯。[[pause:1.2]][[sfx:轻笑]]谢谢！"'));
     assertTrue('美化卡内语气词渲染成「（轻笑）」', fancyRendered.replace(/<[^>]*>/g, '').includes('（轻笑）'));
     assertTrue('美化卡原有 HTML 结构未被破坏', fancyRendered.includes('<div class="panel">'));
 
@@ -446,7 +458,7 @@ console.log('\n14) 源码级断言：开关两个方向都要同步世界书与�
     assertTrue('MiMo 走 OpenAI 兼容的 chat/completions',
         readFileSync(join(root, 'assets/js/tts-services.js'), 'utf8').includes('/chat/completions'));
     assertTrue('世界书提示词按 MiniMax 模型能力分流（语气词标签只有 2.8 能收）',
-        appSource.includes('minimaxInterjection: tts.supportsMinimaxInterjection(settings.ttsMinimaxModel)'));
+        appSource.includes('minimaxInterjection: tts.supportsMinimaxInterjection(minimaxModel)'));
     assertTrue('换 MiniMax 模型会重建世界书提示词',
         appSource.includes('settings.ttsProvider,\n            settings.ttsMinimaxModel,'));
 }
@@ -499,6 +511,12 @@ console.log('\n16) MiMo 请求载荷：模型由音色决定，台词进 assista
     assertTrue('走 Bearer 鉴权', req.headers.Authorization === 'Bearer test-key');
 
     // 情绪：既作为整体风格标签贴到文本开头（官方规定必须在开头），也作为 user 侧风格指令。
+    assertEqual('旧消息按完整引号筛选带停顿的对白',
+        tts.sanitizeWithPauses('旁白。『好[[pause:0.5]]吧。』结束。', { readDialogueOnly: true }), '『好[[pause:0.5]]吧。』');
+    assertEqual('整段朗读时 MiMo 请求只加一次风格前缀',
+        tts.buildMimoRequest('（开心）真好！', mimoSettings, { emotion: '开心' }).messages.at(-1).content, '（开心）真好！');
+    assertEqual('语音块情绪优先于旧行内标签',
+        tts.parseVoiceScript('[[voice:小雨|sad]][[emo:happy]]你好[[/voice]]')[0].emotion, 'sad');
     const emotional = tts.buildMimoRequest('唔……', mimoSettings, { name: '姜黎', emotion: '压抑的愤怒' });
     assertEqual('情绪变成文本开头的整体风格标签',
         emotional.messages.at(-1).content, '（压抑的愤怒）唔……');
@@ -623,7 +641,7 @@ console.log('\n20) MiMo 提示词：世界书教复合情绪与语气词，AI �
 
     const minimaxUnchanged = prompts.buildAutoVoicePrompt({ provider: 'minimax' });
     assertTrue('MiniMax 提示词未被 MiMo 分支污染',
-        minimaxUnchanged.includes('happy / sad / angry') && !minimaxUnchanged.includes('[[sfx:叹气]]'));
+        minimaxUnchanged.includes('happy / sad / angry') && !minimaxUnchanged.includes('[[sfx:长叹一口气]]'));
 
     const design = prompts.buildMimoVoiceDesignPrompt({ characterName: '姜黎', characterInfo: '冷面大当家' });
     assertTrue('音色描述提示词要求身份锚点与声音质感',

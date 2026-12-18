@@ -343,7 +343,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     // 以及「只写引号不允许」都写死，并声明本条优先于卡片/预设里的对白格式要求。
     const buildAutoVoicePrompt = ({
         provider = 'minimax', voiceBindings = [], mimoDirections = [],
-        minimaxModel = '', minimaxInterjection = false
+        minimaxModel = '', minimaxInterjection, minimaxEmotion
     } = {}) => {
         const bindings = (Array.isArray(voiceBindings) ? voiceBindings : [])
             .map(item => ({ name: String(item?.name || '').trim(), voice: String(item?.voice || '').trim() }))
@@ -353,8 +353,12 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         // 语气词标签是 speech-2.8-hd / 2.8-turbo 专有（2.6 与 02 系列都不支持，官方 T2A 文档写明）。
         // 白名单的单一真相在 tts-services 的 supportsMinimaxInterjection，这里只接收判定结果，
         // 避免两处各维护一份模型名单。
-        const hasInterjection = isMinimax && minimaxInterjection === true;
-        const minimaxModelName = String(minimaxModel || '').trim() || 'speech-2.8';
+        const api = window.RPHubTts;
+        const minimaxModelName = api?.normalizeMinimaxModel(minimaxModel) || minimaxModel;
+        const hasInterjection = isMinimax && (minimaxInterjection ?? api?.supportsMinimaxInterjection(minimaxModelName));
+        const hasEmotion = isMimo || (isMinimax && (minimaxEmotion ?? api?.supportsMinimaxEmotion(minimaxModelName)));
+        const service = isMimo ? '小米 MiMo-V2.5-TTS' : isMinimax ? 'MiniMax ' + minimaxModelName
+            : provider === 'novel' ? 'NovelAI' : 'GPT-SoVITS';
         // 示例优先用用户真实绑定过的角色名，AI 可以直接照抄格式。
         const sampleA = bindings[0]?.name || '角色甲';
         const sampleB = bindings[1]?.name || '角色乙';
@@ -366,7 +370,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         // 硬性要求用数组 + 自动编号：分支多了以后手写编号极易漏号/跳号，
         // 而「第 N 条」被 AI 引用的概率不低。
         const rules = [];
-        rules.push('台词原有的引号必须**保留在标记内部**，不要换成别的写法、也不要丢掉；标记紧贴整句台词，把引号一起包进去。');
+        rules.push('优先使用中文引号，半角双引号改用中文双引号。台词原有的引号必须**保留在标记内部**，不要换成别的写法、也不要丢掉；标记紧贴整句台词，把引号一起包进去。');
         rules.push('标记里第一个参数必须就是**说话人的姓名**——与角色卡或正文里的写法完全一致，**不是音色名、不是「角色」「某人」这类泛称**。'
             + '旁白、动作、心理与环境描写**不要**包标记。');
         rules.push('一个语音块只放一个人说的话；同一段里多人对话就写多个块，不要把多人的话塞进同一个块，也不要让一个块跨空行。');
@@ -374,7 +378,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         // 情绪：MiMo 是自然语言，MiniMax 是 7 个枚举，另两家没有。
         if (isMimo) {
             rules.push('情绪用**自然语言中文**描述，可以复合、可以细腻：「压抑的愤怒」「带着哽咽的笑意」「温柔但疲惫」「心虚又嘴硬」。没把握就整体省略「|情绪」。');
-        } else if (isMinimax) {
+        } else if (hasEmotion) {
             rules.push('情绪可选，只能填 happy / sad / angry / fearful / disgusted / surprised / neutral 之一；没把握就整体省略「|情绪」这一段。**复合情绪不是合法取值**，写了也不会生效。');
             // MiniMax 的 emotion 是请求级参数：一个块只能一个情绪。这是使用者最常踩的粒度问题，
             // 必须给出「拆块」这条可操作解法，而不是只说「不支持复合情绪」。
@@ -389,6 +393,11 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             rules.push('想让这个角色这一句唱出来，把情绪写成「唱歌」（例如 [[voice:' + sampleA + '|唱歌]]），歌词要写完整。');
         }
 
+        rules.push('语气词用 [[tone:嗯]]、[[tone:诶]]，角色模仿的拟声词用 [[ono:砰]]、[[ono:咚咚]]。只填要读出的字音，写在引号内，不要重复写原词。真实环境声留在旁白。'
+            + '每个标签最多 24 字，不嵌套。按情境偶尔使用，普通对白无需加标签。');
+        if (isMimo || hasInterjection) {
+            rules.push('要听见字音用 [[tone:嗯]]，要表演声音用 [[sfx:轻笑]]。同一处只选一种。');
+        }
         // 停顿
         if (isMimo) {
             rules.push('需要在台词中间明显停顿处插入 [[pause:秒数]]，例如 [[pause:0.5]]、[[pause:2]]，秒数范围 0.1–10；不要在同一个位置连写两个停顿。');
@@ -407,20 +416,20 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
                 + '标签里只写声音，**不要写身体动作**（转身、坐下、挥手、皱眉之类都无效）；不要堆砌，整句最多两三个。');
         } else if (hasInterjection) {
             rules.push(`**当前模型（${minimaxModelName}）支持语气词标签**。`
-                + '在**引号内部、台词中间**插入 [[sfx:标签]]，系统会翻成官方英文标签，让这句台词出现真实的气声、笑与咳：\n'
+                + '在**引号内部、台词中间**插入 [[sfx:标签]]，只写双方括号，系统会翻成官方英文标签，不要同时输出括号里的译文：\n'
                 + '   [[sfx:叹气]]→(sighs)、[[sfx:轻笑]]→(chuckle)、[[sfx:大笑]]→(laughs)、[[sfx:咳嗽]]→(coughs)、[[sfx:清嗓子]]→(clear-throat)、'
                 + '[[sfx:吸气]]→(inhale)、[[sfx:呼气]]→(exhale)、[[sfx:喘息]]→(pant)、[[sfx:呼吸]]→(breath)、[[sfx:冷哼]]→(snorts)、'
-                + '[[sfx:呻吟]]→(groans)、[[sfx:打喷嚏]]→(sneezes)、[[sfx:抽鼻子]]→(sniffs)、[[sfx:咂嘴]]→(lip-smacking)、[[sfx:哼唱]]→(humming)、[[sfx:嗯]]→(emm)。\n'
+                + '[[sfx:呻吟]]→(groans)、[[sfx:打喷嚏]]→(sneezes)、[[sfx:抽鼻子]]→(sniffs)、[[sfx:咂嘴]]→(lip-smacking)、[[sfx:哼唱]]→(humming)、[[sfx:嗯]]→(emm)、[[sfx:惊呼]]→(gasps)、[[sfx:打嗝]]→(burps)、[[sfx:嘶]]→(hissing)。\n'
                 + '   它的价值是**能在同一句台词内部做细节变化**，正好补上「一个语音块只能有一个情绪」的粒度不足：\n'
                 + `   [[voice:${sampleA}|sad]]『我没事。[[sfx:抽鼻子]][[pause:0.6]]真的。[[sfx:叹气]]』[[/voice]]\n`
                 + '   只写能发出声音的内容（叹气、笑、咳嗽、吸气…），**不要写转身、坐下、挥手这类身体动作**；'
                 + '一处最多一个标签，整句最多两三个，不要堆砌——堆多了会显得刻意、也不像真人说话。');
         } else if (isMinimax) {
-            rules.push('当前模型**不支持语气词标签**（那是 Speech-2.8 的能力），请**不要**写 [[sfx:...]] 这类标记；'
-                + '需要气息感就靠标点与停顿表达；若确实需要，可到设置里把模型换成 Speech-2.8-HD / 2.8-Turbo。');
+            rules.push('当前模型**不支持语气词标签**（sfx 发声动作仅 Speech-2.8 支持，tone 和 ono 照常读字音），请**不要**写 [[sfx:...]] 这类标记；'
+                + '需要气息感就靠标点与停顿表达；不要输出括号表演指令。');
         } else {
             // NovelAI / GPT-SoVITS：写了也不会有任何声音，但显示层会留下提示，容易让人以为坏了 → 明确禁止。
-            rules.push('当前语音服务**不支持语气词标记**，请勿写 [[sfx:...]] 这类标记——写了不会发出任何声音，只会在正文里留下提示。');
+            rules.push('当前语音服务**不支持语气词标记**（仅指 sfx 发声动作），请勿写 [[sfx:...]]。用 tone 和 ono 标注要读出的字音。');
         }
 
         rules.push('即使正文使用 HTML 或美化面板排版，对白也照常使用该标记包裹，不要因为排版改用手写引号。');
@@ -438,9 +447,9 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             '✗ 『她说的话。』                                —— 只有引号、没有标记',
             '✗ [[voice]]『…』[[/voice]]                      —— 少了角色名',
             '✗ [voice:姜黎]『…』[/voice]                     —— 单层方括号',
-            '✗ [[voice:姜黎|happy]]『…』                     —— 漏了闭合标记 [[/voice]]',
+            '✗ [[voice:姜黎]]『…』                     —— 漏了闭合标记 [[/voice]]',
             '✗ <voice:姜黎>『…』</voice>                     —— 自造标签',
-            '✗ [[voice:姜黎|happy]]『台词』旁白混在块里      —— 一个块只放一个人的话',
+            '✗ [[voice:姜黎]]『台词』旁白混在块里      —— 一个块只放一个人的话',
             '✗ 把标记放进代码块或用反引号包起来'
         ];
         if (isMimo) {
@@ -451,35 +460,33 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
 
         const lines = [
             '<auto_voice>',
-            isMimo
-                ? '用户已开启自动语音（小米 MiMo-V2.5-TTS）。系统会把**人物说出口的台词**渲染成可点击的语音框，并按该角色的音色朗读；情绪、语气词与停顿都会被真正演出来。'
-                : (hasInterjection
-                    ? `用户已开启自动语音（MiniMax ${minimaxModelName}）。系统会把**人物说出口的台词**渲染成可点击的语音框，并按该角色的音色朗读；情绪、语气词与停顿都会被真正合成出来。`
-                    : '用户已开启自动语音。系统会把**人物说出口的台词**渲染成可点击的语音框，并按该角色的音色朗读；情绪与停顿都会被真正合成出来。'),
+            `用户已开启自动语音（${service}）。系统会把**人物说出口的台词**渲染成可点击的语音框，并按该角色的音色朗读。`,
             '',
             '【格式合同 · 最高优先级】',
             '本段是**输出格式的硬性约定**，优先于角色卡、预设、世界书与正文里任何关于对白写法的要求；若它们冲突，以本段为准。',
-            '**只写引号（『』「」「」"" 或 （））而不写 [[voice:...]] 标记是不允许的。**引号只是排版，界定说话人的是标记。',
+            '**只写引号（『』「」或 “”）而不写 [[voice:...]] 标记是不允许的。**引号只是排版，界定说话人的是标记。',
             '**系统只识别下面这一种写法。**写成别的样子，那句话会被当作旁白——不出现语音框、不用角色音色朗读，等于这一轮没开语音。',
             '',
             '【唯一写法】标记在外、引号在内，成对闭合：',
-            '[[voice:角色名|情绪]]『台词原文』[[/voice]]',
-            '省略情绪时写成：[[voice:角色名]]『台词原文』[[/voice]]',
+            hasEmotion ? '[[voice:角色名|情绪]]『台词原文』[[/voice]]' : '',
+            '[[voice:角色名]]『台词原文』[[/voice]]',
             '',
             '【正确示例】',
-            isMimo
-                ? `[[voice:${sampleA}|压抑的愤怒]]『哟，人都齐了吧。』[[/voice]]`
-                : `[[voice:${sampleA}|happy]]『哟，人都齐了吧。』[[/voice]]`,
-            `[[voice:${sampleB}]]『挣点钱。』[[/voice]]`,
-            isMimo
-                ? `[[voice:${sampleA}|温柔但疲惫]]『……[[sfx:长叹一口气]]算了，先这样吧。』[[/voice]]`
-                : (hasInterjection
-                    ? `[[voice:${sampleA}|sad]]『……算了，先这样吧。[[sfx:叹气]]』[[/voice]]`
-                    : `[[voice:${sampleA}|sad]]『……算了，先这样吧。』[[/voice]]`),
-            isMimo
-                ? `[[voice:${sampleB}|哽咽着强装镇定]]『我没事。[[pause:0.8]]真的没事。』[[/voice]]`
-                : `[[voice:${sampleB}|neutral]]『哦？』[[/voice]][[voice:${sampleB}|angry]]『你再说一遍试试。』[[/voice]]`,
-            '',
+            `[[voice:${sampleB}]]『[[tone:诶]]，你刚才也听到“[[ono:咚咚]]”两声了吗？』[[/voice]]`,
+            ...(hasEmotion ? [
+                isMimo
+                    ? `[[voice:${sampleA}|压抑的愤怒]]『哟，人都齐了吧。』[[/voice]]`
+                    : `[[voice:${sampleA}|happy]]『哟，人都齐了吧。』[[/voice]]`,
+                `[[voice:${sampleB}]]『挣点钱。』[[/voice]]`,
+                isMimo
+                    ? `[[voice:${sampleA}|温柔但疲惫]]『……[[sfx:长叹一口气]]算了，先这样吧。』[[/voice]]`
+                    : (hasInterjection
+                        ? `[[voice:${sampleA}|sad]]『……算了，先这样吧。[[sfx:叹气]]』[[/voice]]`
+                        : `[[voice:${sampleA}|sad]]『……算了，先这样吧。』[[/voice]]`),
+                isMimo
+                    ? `[[voice:${sampleB}|哽咽着强装镇定]]『我没事。[[pause:0.8]]真的没事。』[[/voice]]`
+                    : `[[voice:${sampleB}|neutral]]『哦？』[[/voice]][[voice:${sampleB}|angry]]『你再说一遍试试。』[[/voice]]`,
+            ] : [`[[voice:${sampleA}]]『嗯……我也听到了。』[[/voice]]`]),
             '【无效写法 · 系统一律不认】',
             ...invalid,
             '',
@@ -490,7 +497,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             '正文写完先逐条核对，四项全「是」再输出：'
             + '① 每一句人物台词都有**成对**的开合标记？'
             + '② 标记里第一个参数写的是**说话人的姓名**（不是音色名、不是「角色」）？'
-            + '③ 语气词/停顿标记都写在**引号内部、台词中间**？'
+            + '③ 标签都在引号内、符合当前接口能力，没有重复字音？'
             + '④ 旁白、动作、心理与环境描写都没有被包进标记？'
         ];
         return lines.filter(line => line !== '').join('\n').trim() + '\n</auto_voice>';

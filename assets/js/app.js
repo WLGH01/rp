@@ -5260,12 +5260,7 @@ let removedProviderConfigCleared = false;
                 stripActions: settings.ttsStripActions !== false,
                 readDialogueOnly: settings.ttsReadDialogueOnly === true
             };
-            // MiMo 的停顿与语气词就是合成文本里的表演提示（[[pause:x]] / [[sfx:叹气]] /
-            // 以及 AI 直接写的括号标签），整条朗读也必须保留，否则听起来毫无起伏。
-            if (String(settings.ttsProvider) === 'mimo') {
-                return tts.sanitizeWithPauses(raw, { ...options, keepAudioTags: true });
-            }
-            return tts.sanitizeText(raw, options);
+            return tts.sanitizeWithPauses(raw, { ...options, keepAudioTags: settings.ttsProvider === 'mimo' });
         };
 
         // 按「语音块」把一条消息拆成待朗读片段：每段带自己的音色与情绪。
@@ -5432,7 +5427,7 @@ let removedProviderConfigCleared = false;
             // 属性里就是原始台词（含 [[pause:x]]，由「语音标记清理」正则的保护分支留住）。
             const rawText = element.getAttribute('data-tts-text') || element.textContent || '';
             const name = element.getAttribute('data-tts-name') || '';
-            const emotion = element.getAttribute('data-tts-emotion') || '';
+            const emotion = element.getAttribute('data-tts-emotion') || tts.inlineEmotion(rawText);
             const key = `line-${name}-${rawText.slice(0, 24)}`;
             if (ttsState.activeKey === key && (ttsState.busy || ttsState.playing)) {
                 stopTts();
@@ -14284,7 +14279,7 @@ let removedProviderConfigCleared = false;
             // 而不是像其他标记那样抹掉。关闭自动语音时它跟随关闭，标记由清理正则兜底抹掉。
             const voiceSfxRegexContent = {
                 name: voiceSfxRegexName,
-                regex: '/\\[\\[sfx:\\s*([^\\]"\'<>|\\r\\n]{1,24}?)\\s*\\]\\]/gi',
+                regex: '/\\[\\[sfx:(?<!data-tts-text="[^"]*)\\s*([^\\]"\'<>|\\r\\n]{1,24}?)\\s*\\]\\]/gi',
                 replacement: '（$1）',
                 placement: [2],
                 markdownOnly: true,
@@ -14297,7 +14292,7 @@ let removedProviderConfigCleared = false;
             // 否则 `[[/voice]]` 会先被清掉，成对匹配失效，标记就会原样显示出来
             // （与 sanitizeText 里「生图 tag 必须排在标题井号之前」是同一类顺序陷阱）。
             //
-            // 第一个分支 `(data-tts-text="[^"]*")` 是必须的：整条替换用的是 `$1`，
+            // 第一个分支 `(data-tts-text="[^"]*")` 是必须的：`$1` 保留原始属性，`$2` 在正文中保留语气词与拟声词的字音，
             // 属性整体被匹配后原样保留，属性值里的 `[[pause:0.5]]` 就不会被后面的分支清掉
             // ——那是点击单句朗读时要用的停顿信息，清了就只能读到没有停顿的版本。
             //
@@ -14305,8 +14300,8 @@ let removedProviderConfigCleared = false;
             // 这样即使自动语音后来被关掉，历史消息里的标记也不会漏到界面上。
             const voiceCleanupRegexContent = {
                 name: voiceCleanupRegexName,
-                regex: '/(data-tts-text="[^"]*")|\\[\\[(?:pause:\\s*\\d+(?:\\.\\d+)?|emo:\\s*[a-zA-Z\\u4e00-\\u9fff]+|sfx:\\s*[^\\]]*|\\/?voice\\b[^\\]]*)\\]\\]|<#\\s*\\d+(?:\\.\\d+)?\\s*#>/gi',
-                replacement: '$1',
+                regex: '/(data-tts-text="[^"]*")|\\[\\[(?:tone|ono):\\s*([^\\[\\]"\'<>|\\r\\n]{1,24}?)\\s*\\]\\]|\\[\\[\\/?(?:pause|emo|sfx|tone|ono|voice)\\b[^\\]]*\\]\\]|<#\\s*\\d+(?:\\.\\d+)?\\s*#>/gi',
+                replacement: '$1$2',
                 placement: [1, 2],
                 markdownOnly: true,
                 promptOnly: false,
@@ -14331,6 +14326,7 @@ let removedProviderConfigCleared = false;
             upsertSystemRegex(voiceSfxRegexContent, voiceRegexName);
             upsertSystemRegex(voiceCleanupRegexContent, voiceSfxRegexName, { forceEnabled: true });
 
+            const minimaxModel = tts.normalizeMinimaxModel(settings.ttsMinimaxModel);
             const voiceWI = {
                 comment: autoVoiceWIName,
                 keys: [],
@@ -14339,8 +14335,9 @@ let removedProviderConfigCleared = false;
                     voiceBindings: settings.ttsVoiceBindings,
                     // MiniMax 的语气词标签只有 speech-2.8 能收：白名单的单一真相在 tts-services，
                     // 这里只把判定结果传进提示词，避免两处各维护一份模型名单。
-                    minimaxModel: settings.ttsMinimaxModel,
-                    minimaxInterjection: tts.supportsMinimaxInterjection(settings.ttsMinimaxModel),
+                    minimaxModel,
+                    minimaxEmotion: tts.supportsMinimaxEmotion(minimaxModel),
+                    minimaxInterjection: tts.supportsMinimaxInterjection(minimaxModel),
                     // MiMo 的提示词要说明「哪些角色已经有导演演绎」，免得 AI 用文字去改音色。
                     mimoDirections: settings.ttsMimoDirections
                 }),

@@ -112,6 +112,7 @@ export const stripHeavyMarkupForMemory = (text) => String(text || '')
     .replace(/```\s*(?:<!doctype\s+html|<html\b|<div\b|<style\b|<script\b)[\s\S]*?```/gi, '')
     .replace(/<\/?[a-z][^>]*>/gi, '')
     .replace(/image###[\s\S]*?###/gi, '')
-    .replace(/\[\[\/?(?:voice|pause|emo|sfx)\b[^\]]*\]\]/gi, '')
+    .replace(/\[\[(?:tone|ono):\s*([^\[\]"'<>|\r\n]{1,24}?)\s*\]\]/gi, '$1')
+    .replace(/\[\[\/?(?:voice|pause|emo|sfx|tone|ono)\b[^\]]*\]\]/gi, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

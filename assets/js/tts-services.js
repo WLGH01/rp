@@ -330,12 +330,17 @@
     //   [[sfx:叹气]]               ← 发声动作/语气词（MiMo 翻成音频标签「（叹气）」，其他家丢弃）
     const VOICE_BLOCK_PATTERN = /\[\[voice:\s*([^\]|]+?)\s*(?:\|\s*([^\]]+?)\s*)?\]\]([\s\S]*?)\[\[\/voice\]\]/gi;
     const PAUSE_PATTERN = /\[\[pause:\s*(\d+(?:\.\d+)?)\s*\]\]/gi;
-    const EMO_INLINE_PATTERN = /\[\[emo:\s*([a-z]+)\s*\]\]/gi;
+    const EMO_INLINE_PATTERN = /\[\[emo:\s*([^\[\]"'<>|\r\n]{1,24}?)\s*\]\]/gi;
+    const inlineEmotion = text => String(text ?? '').match(freshRegex(EMO_INLINE_PATTERN.source, 'i'))?.[1]?.trim() || '';
+    // 语气词与拟声词属于台词本身。所有接口都读字音，只有 sfx 交给模型表演。
+    const expandSpokenWords = text => String(text ?? '').replace(
+        /\[\[(?:tone|ono):\s*([^\[\]"'<>|\r\n]{1,24}?)\s*\]\]/gi, '$1'
+    );
     // 语气词 / 发声动作：只允许「能发出声音」的短词，不允许引号与尖括号
     // （replacement 只能拼字符串，挡住会破坏 HTML 属性的字符）。
     const SFX_PATTERN = /\[\[sfx:\s*([^\]"<>|\r\n]{1,24}?)\s*\]\]/gi;
     // 任何残留标记（含未闭合的开标签）都要在显示与朗读前清掉，绝不能念出来。
-    const ANY_MARKER_PATTERN = /\[\[\/?(?:voice|pause|emo|sfx)\b[^\]]*\]\]/gi;
+    const ANY_MARKER_PATTERN = /\[\[\/?(?:voice|pause|emo|sfx|tone|ono)\b[^\]]*\]\]/gi;
     // 各家原生语法也要能识别：AI 可能按当前服务直接写 MiniMax 的 <#0.5#>。
     const NATIVE_PAUSE_PATTERN = /<#\s*(\d+(?:\.\d+)?)\s*#>/g;
 
@@ -409,7 +414,7 @@
                 // 情绪**原样保留**，不在解析阶段归一：MiniMax 只认 7 个英文枚举，
                 // 而 MiMo 认「压抑的愤怒」这类自然语言复合情绪，归一是按 provider 各做各的
                 // （见 resolveSegmentEmotion）。在这里先砍掉会让 MiMo 的复合情绪永远消失。
-                emotion: String(match[2] || '').trim(),
+                emotion: String(match[2] || '').trim() || inlineEmotion(match[3]),
                 text: match[3] || ''
             });
             cursor = match.index + match[0].length;
@@ -422,10 +427,10 @@
     };
 
     // 剥掉语音标记，但**保留** `[[pause:x]]`——它是合成阶段要翻译的语义信息。
-    const stripVoiceMarkers = (raw) => String(raw ?? '')
+    const stripVoiceMarkers = (raw) => expandSpokenWords(raw)
         .replace(freshRegex(VOICE_BLOCK_PATTERN.source, VOICE_BLOCK_PATTERN.flags), '$3')
         .replace(EMO_INLINE_PATTERN, '')
-        .replace(/\[\[\/?(?:voice|emo|sfx)\b[^\]]*\]\]/gi, '');
+        .replace(/\[\[\/?(?:voice|emo|sfx|tone|ono)\b[^\]]*\]\]/gi, '');
 
     // 显示与纯文本朗读用：连停顿标记一起清掉（残留的未闭合开标签也在这里兜底）。
     const stripAllMarkers = (raw) => stripVoiceMarkers(raw)
@@ -538,7 +543,8 @@
     // 标记翻译的统一入口：停顿 + 语气词。所有合成路径都必须走这里，
     // 否则会出现「停顿翻译了、语气词却原样念出来」这类半边生效。
     const translateVoiceMarkers = (raw, provider, options = {}) => (
-        translateSfx(translatePauses(raw, provider), provider, options)
+        translateSfx(translatePauses(expandSpokenWords(raw).replace(EMO_INLINE_PATTERN, ''), provider), provider, options)
+            .replace(ANY_MARKER_PATTERN, '')
     );
 
     // ===== MiMo 音色标识：由音色决定模型 =====
@@ -624,7 +630,7 @@
     // 因为本站按 [[voice:...]] 逐句分段合成，每段文本开头正好就是这句台词的开头。
     const applyMimoStyleTag = (text, emotion) => {
         const style = normalizeMimoStyle(emotion);
-        return style ? `（${style}）${text}` : text;
+        return style && !text.startsWith('（' + style + '）') ? `（${style}）${text}` : text;
     };
 
     // 纯函数：算出一次 MiMo 合成请求的全部内容（便于单测与「查看实际请求」类调试）。
@@ -728,6 +734,8 @@
         return pieces;
     };
 
+    const extractDialogue = text => (text.match(/[“"「『][^”"」』\n]{1,400}[”"」』]/g) || []).join(' ');
+
     const sanitizePlain = (raw, options = {}) => {
         let text = String(raw ?? '');
         if (!text.trim()) return '';
@@ -764,8 +772,7 @@
         text = text.replace(/(\*\*|__)(.*?)\1/g, '$2');
 
         if (options.readDialogueOnly) {
-            const quoted = text.match(/[“"「『][^”"」』\n]{1,400}[”"」』]/g);
-            text = quoted ? quoted.join(' ') : '';
+            text = extractDialogue(text);
         }
 
         if (options.stripActions !== false) {
@@ -827,6 +834,10 @@
         if (!keepMarkers && !keepTags) return sanitizePlain(source, options);
         const pieces = splitAudioTagHoles(source, { markers: keepMarkers, audioTags: keepTags });
         if (!pieces.some(piece => piece.protect)) return sanitizePlain(source, options);
+        // 旧消息没有 voice 块时，先提取整句，再保护句内的停顿与发声标签。
+        if (options.readDialogueOnly) {
+            return sanitizeText(extractDialogue(source), { ...options, readDialogueOnly: false });
+        }
         return pieces
             .map(piece => (piece.protect ? piece.text : sanitizePlain(piece.text, options)))
             .join('')
@@ -1122,7 +1133,7 @@
 
     // 情绪按 provider 归一：MiniMax 只认 7 个英文枚举，MiMo 认自然语言复合情绪。
     const resolveSegmentEmotion = (emotion, provider) => (
-        provider === 'mimo' ? normalizeMimoStyle(emotion) : normalizeEmotion(emotion)
+        provider === 'mimo' ? normalizeMimoStyle(emotion) : (provider === 'minimax' ? normalizeEmotion(emotion) : '')
     );
 
     // 把一条消息按「语音块」拆成待合成片段。
@@ -1143,6 +1154,8 @@
             // keepAudioTags 只对 MiMo 打开：只有它认得括号写法的音频标签。
             const clean = sanitizeWithPauses(segment.text, {
                 ...sanitizeOptions,
+                // 显式语音块已经是对白，按标记切开后不能再逐片匹配完整引号。
+                readDialogueOnly: segment.type !== 'speech' && sanitizeOptions.readDialogueOnly,
                 keepAudioTags: provider === 'mimo'
             });
             if (!clean) return;
@@ -1364,6 +1377,7 @@
         resolveRefAudioPath,
         createPlayer,
         // 语音标记：解析 / 显示渲染 / 翻译 / 按角色分音色
+        inlineEmotion,
         normalizeEmotion,
         parseVoiceScript,
         stripVoiceMarkers,

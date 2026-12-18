@@ -3996,7 +3996,7 @@
                                                         <li><code class="px-1 rounded bg-white/70">[[pause:0.5]]</code>：台词中间的停顿，秒数 0.1–10，会翻成 MiMo 的音频标签「（停顿0.5秒）」。</li>
                                                         <li><code class="px-1 rounded bg-white/70">[[sfx:叹气]]</code>：发声动作/语气词，翻成「（叹气）」。只写能发出声音的内容，不要写转身、坐下这类身体动作。</li>
                                                         <li>情绪写成「唱歌」就会启用唱歌模式（<code class="px-1 rounded bg-white/70">[[voice:冰糖|唱歌]]</code>），歌词要完整。</li>
-                                                        <li>显示层：语气词会以「（叹气）」的形式留在正文里当作表演提示；停顿与其它标记不会显示出来。</li>
+                                                        <li>开启「显示语气词提示」后，正文会显示「（叹气）」。停顿和情绪标记始终隐藏。</li>
                                                     </ul>
                                                 </div>
                                             </details>
@@ -4095,7 +4095,7 @@
                                                     <label class="flex items-center justify-between gap-3 p-2.5 rounded-xl border-2 border-transparent hover:border-gray-100 hover:bg-gray-50 transition-all cursor-pointer group">
                                                         <span class="flex flex-col">
                                                             <span class="text-sm font-medium text-gray-600 group-hover:text-gray-900">显示语气词提示</span>
-                                                            <span class="text-[11px] text-gray-400 mt-0.5">开启后正文里会留下「（轻笑）」这类剧本提示；关闭不影响朗读</span>
+                                                            <span class="text-[11px] text-gray-400 mt-0.5">仅控制 [[sfx:轻笑]] 等表演提示的显示。语气词 [[tone:嗯]] 和拟声词 [[ono:砰]] 始终显示并朗读字音。</span>
                                                         </span>
                                                         <div class="relative inline-flex flex-none items-center">
                                                             <input type="checkbox" v-model="settings.ttsSfxVisible" class="settings-toggle-input sr-only">
