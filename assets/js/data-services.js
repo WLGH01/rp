@@ -1559,10 +1559,37 @@
                         if (!p || p === window || !p.TavernHelper) return;
                         if (p.RPHubTavernHelperConfig && p.RPHubTavernHelperConfig.injectMessageIframeApi === false) return;
                         window.TavernHelper = p.TavernHelper;
+                        window.Mvu = p.TavernHelper.Mvu;
+                        if (!window._ && p.RPHubMvu) {
+                            window._ = {
+                                set: p.RPHubMvu.set,
+                                get: function (obj, path, fallback) {
+                                    try {
+                                        var value = p.RPHubMvu.read(obj, path);
+                                        return value === undefined ? fallback : value;
+                                    } catch (_) { return fallback; }
+                                }
+                            };
+                        }
+                        window.waitGlobalInitialized = p.TavernHelper.waitGlobalInitialized;
+                        window.getCurrentMessageId = function () {
+                            var id = window.frameElement?.closest('[mesid]')?.getAttribute('mesid');
+                            return id == null ? p.TavernHelper.getLastMessageId() : Number(id);
+                        };
                         if (p.SillyTavern) window.SillyTavern = p.SillyTavern;
                         if (p.toastr) window.toastr = p.toastr;
                         if (p.tavern_events) window.tavern_events = p.tavern_events;
                         if (p.iframe_events) window.iframe_events = p.iframe_events;
+                        // Drop host subscriptions when a message is re-rendered or removed.
+                        var subscriptions = [];
+                        window.eventOn = function (name, fn) {
+                            var subscription = p.TavernHelper.eventOn(name, fn);
+                            subscriptions.push(subscription);
+                            return subscription;
+                        };
+                        window.addEventListener('pagehide', function () {
+                            subscriptions.splice(0).forEach(function (sub) { sub.stop(); });
+                        });
                         var fns = [
                             'eventOn', 'eventOnce', 'eventMakeFirst', 'eventMakeLast', 'eventOnButton',
                             'eventEmit', 'eventEmitAndWait', 'eventRemoveListener', 'eventClearEvent',
@@ -1574,7 +1601,7 @@
                             'formatAsTavernRegexedString', 'isCharacterTavernRegexesEnabled', 'parseRegexFromString',
                             'getScriptTrees', 'replaceScriptTrees', 'updateScriptTreesWith',
                             'getVariables', 'replaceVariables', 'insertOrAssignVariables', 'updateVariablesWith', 'deleteVariable', 'getAllVariables',
-                            'getChatMessages', 'setChatMessages', 'createChatMessages', 'deleteChatMessages',
+                            'errorCatched', 'getChatMessages', 'setChatMessage', 'setChatMessages', 'createChatMessages', 'deleteChatMessages',
                             'getLastMessageId', 'refreshOneMessage', 'retrieveDisplayedMessage', 'formatAsDisplayedMessage',
                             'getCharData', 'getCharAvatarPath',
                             'getWorldbook', 'getWorldbookNames', 'getCharWorldbookNames', 'getGlobalWorldbookNames',

@@ -1027,7 +1027,7 @@ window.RPHubUtils = {
                 || 'at_depth';
         }
 
-        const comment = getValue(['comment'], '');
+        const comment = getValue(['comment', 'name'], '');
         return {
             comment,
             content: getValue(['content'], ''),
@@ -1075,6 +1075,26 @@ window.RPHubUtils = {
         }
         parts.push(current);
         return parts.map(key => key.trim()).filter(Boolean);
+    };
+
+    // Store only the inactive openings' overrides, keeping the current message editable.
+    const applyGreetingSwipe = (msg, choices, oldIndex, nextIndex) => {
+        const swipes = choices.slice();
+        swipes[oldIndex] = msg.content;
+        const snapshots = msg.greetingStates ||= {};
+        const fields = ['tavernVariables', 'uiTemplateBlocks'];
+        const previous = {};
+        for (const key of fields) {
+            if (msg[key] != null) previous[key] = msg[key];
+            if (snapshots[nextIndex]?.[key] != null) msg[key] = snapshots[nextIndex][key];
+            else delete msg[key];
+        }
+        if (Object.keys(previous).length) snapshots[oldIndex] = previous;
+        delete snapshots[nextIndex];
+        msg.swipes = swipes;
+        msg.swipe_id = nextIndex;
+        msg.content = swipes[nextIndex];
+        msg.showRaw = false;
     };
 
     const normalizeAlternateGreetings = (list) => {
@@ -1394,6 +1414,7 @@ window.RPHubUtils = {
         imageStylePresetLimit: IMAGE_STYLE_PRESET_LIMIT,
         imageUrlToPngBytes,
         injectPngTextChunk,
+        applyGreetingSwipe,
         normalizeAlternateGreetings,
         normalizeImportedRegexScript,
         normalizeRegexScript,

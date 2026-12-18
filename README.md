@@ -22,6 +22,28 @@
 
 ---
 
+## Character cards, variables and usage
+
+**Switch openings** by tapping the character name in the chat header and choosing an opening under 切换开局. Before the first reply, the arrows below the greeting also work. Each opening retains its own variable edits. Once the conversation has continued, confirming a new opening creates a separate branch. Use the branch list to return to the original chat.
+
+Import a SillyTavern PNG or JSON card and start a chat. Open **工具 → 酒馆助手 → 变量管理 → 最新楼层 · MVU** to inspect `stat_data`. Saving replaces the latest message's variables. Later messages build on that snapshot. The card's initial values stay intact.
+
+| Location | Supported syntax |
+| --- | --- |
+| Character worldbook | A JSON or YAML object in an entry named with `[InitVar]`. Disabled entries also initialize state. Initialization entries stay out of the prompt. |
+| Assistant replies | `_.set`, `_.add` and `_.delete` statements inside `<UpdateVariable>`, or a nested `<JSONPatch>` array with operations such as `add`, `replace`, `remove` and `delta`. Updates follow the active branch in message order. |
+| Worldbooks, presets and replies | `<%= getvar('stat_data.player.hp') %>`, `<%= variables.stat_data.player.hp %>`, `{{get_message_variable::stat_data.player.hp}}` and simple `if / else` conditions. |
+| RP-Hub UI templates | Use `{{stat_data.player.hp}}` for the corresponding message. Variables defined in the template take precedence. |
+| HTML panels | Use `Mvu.getMvuData({type:'message', message_id:getCurrentMessageId()}).stat_data`. An unmatched `<StatusPlaceHolderImpl/>` displays a collapsible state panel. |
+
+Use `{{format_message_variable::stat_data}}` in a worldbook to insert formatted JSON. Opening selectors can switch greetings with `getChatMessages(0)` and `setChatMessage`. Panels can subscribe to `Mvu.events.VARIABLE_UPDATE_ENDED`. The character script list identifies built-in MVU handling and skipped external Zod validation.
+
+**If a panel is blank**, refresh the latest message's variables. If `stat_data` is missing, check the initial entry and reply updates. Otherwise check the variable path, character regex rules and TavernHelper iframe injection. Support covers a subset of the [MVU API](https://github.com/N0VI028/JS-Slash-Runner/blob/main/%40types/iframe/exported.mvu.d.ts) and [EJS templates](https://github.com/zonde306/ST-Prompt-Template). Cards that require arbitrary JavaScript, full Lodash, external modules or Zod validation may need changes. Only run scripts from trusted cards.
+
+- **Tools** run on demand. The previous force setting is ignored. Individual switches remain available.
+- **Usage** supports chat, model and time filters. The overview shows totals, requests and cache hits. Expand ACP for cache and quota details, or open the request log for individual calls.
+- **Startup and mobile navigation** now overlap server detection with page compilation. Docker's Nginx revalidates unchanged HTML, JS and CSS. The mobile menu uses an opaque panel and skips staggered item animations.
+
 ## Quick Start (Docker Compose)
 
 > Back up the data volume before upgrading. Compose now passes `APP_SECRET_KEY` from `.env`. If the instance used the generated `/data/.secret.key`, keep the file and leave the variable empty. Changing the key prevents decryption of stored credentials. Reload all open tabs after upgrading both the server and client.
@@ -120,6 +142,9 @@ node tools/test-server-multitenant.mjs # Multi-tenant auth, IDOR, AES-256-GCM, S
 node tools/test-acp-provider.mjs       # Native Antigravity ACP provider & desktop bridge
 node tools/test-image-pipeline.mjs     # Image pipelines, presets & tag rules
 node tools/test-chat-presets.mjs       # Chat preset sets & SillyTavern preset import
+node tools/test-tavern-helper.mjs      # TavernHelper API
+node tools/test-mvu.mjs                # Initial state, message replay, EJS and panels
+node tools/test-usage-quota.mjs        # Usage and quotas
 node tools/test-reasoning-effort.mjs   # Reasoning effort pass-through
 node tools/test-tts-voice.mjs          # TTS markup & synthesis contracts
 ```

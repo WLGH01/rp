@@ -11,6 +11,7 @@
 | DOMPurify | 3.0.6 | Apache-2.0 OR MPL-2.0 | https://github.com/cure53/DOMPurify |
 | SortableJS | 1.15.6 | MIT | https://github.com/SortableJS/Sortable |
 | localForage | 1.10.0 | Apache-2.0 | https://github.com/localForage/localForage |
+| js-yaml | 4.1.1 | MIT | https://github.com/nodeca/js-yaml |
 | jQuery | 3.7.1 | MIT | https://github.com/jquery/jquery |
 | daisyUI | 4.7.2 | MIT | https://github.com/saadeghi/daisyui |
 | Lora 字体 | — | SIL Open Font License 1.1 | https://fonts.google.com/specimen/Lora |

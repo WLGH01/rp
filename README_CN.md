@@ -21,6 +21,28 @@
 
 ---
 
+## 角色卡、变量和用量统计
+
+**切换开局**　点击聊天顶部的角色名，在「切换开局」中选择开场白。首次发送前也可以用消息下方的左右箭头切换。手动修改的楼层变量随开场白分别保存。已有后续消息时，确认后会从所选开场白创建新分支，原对话仍可通过分支列表返回。
+
+导入酒馆 PNG 或 JSON 卡后，打开一段聊天，在 **工具 → 酒馆助手 → 变量管理 → 最新楼层 · MVU** 查看 `stat_data`。保存会覆盖最新楼层的变量，后续楼层从这里继续计算。原卡的初始值保持不变。
+
+| 位置 | 支持的写法 |
+| --- | --- |
+| 角色世界书 | 条目名含 `[InitVar]`，内容为 JSON 或 YAML 对象。即使条目关闭也会读取，初始化内容不会发给模型。 |
+| 助手回复 | `<UpdateVariable>` 中的 `_.set`、`_.add`、`_.delete` 语句，或 `<JSONPatch>` 数组中的 `add`、`replace`、`remove`、`delta` 等操作。按当前分支的消息顺序计算。 |
+| 世界书、预设和回复 | `<%= getvar('stat_data.人物.生命') %>`、`<%= variables.stat_data.人物.生命 %>`、`{{get_message_variable::stat_data.人物.生命}}`，以及简单的 `if / else` 条件。 |
+| RP-Hub UI 模板 | 用 `{{stat_data.人物.生命}}` 读取对应楼层。模板自有的同名变量优先。 |
+| HTML 状态栏 | `Mvu.getMvuData({type:'message', message_id:getCurrentMessageId()}).stat_data`。没有专用美化正则时，`<StatusPlaceHolderImpl/>` 会显示可展开的角色状态。 |
+
+世界书可用 `{{format_message_variable::stat_data}}` 插入当前楼层的格式化 JSON。开局选择器可通过 `getChatMessages(0)` 和 `setChatMessage` 切换预设开局。状态栏可以监听 `Mvu.events.VARIABLE_UPDATE_ENDED`。角色脚本列表会标注内置 MVU 和已跳过的外部 Zod 校验。
+
+**状态栏空白时**，先刷新最新楼层变量。若没有 `stat_data`，检查初始条目和回复里的更新块。若有数据，核对变量路径、角色正则和酒馆助手的 iframe 注入选项。这里只支持部分 [MVU 接口](https://github.com/N0VI028/JS-Slash-Runner/blob/main/%40types/iframe/exported.mvu.d.ts) 和 [EJS 模板语法](https://github.com/zonde306/ST-Prompt-Template)。依赖任意 JavaScript、完整 Lodash、外部模块或 Zod 校验的卡仍可能需要改写。仅运行来源可信的卡片脚本。
+
+- **工具**按需调用，旧版“强制”设置不再生效。每个工具仍可单独开关。
+- **用量统计**可按聊天、模型和时间筛选。概览保留总量、请求数和缓存命中率，展开 ACP 缓存与额度可查询详情，单次请求见调用明细。
+- **启动和手机导航**在编译页面时提前探测服务端。Docker 自带的 Nginx 会校验并复用未变化的 HTML、JS 和 CSS。手机菜单使用实色背景，取消逐项入场动画。
+
 ## 快速部署
 
 ### 方式一：Docker Compose（推荐）
@@ -115,6 +137,9 @@ node tools/test-server-multitenant.mjs # 多租户认证、IDOR 防越权、AES-
 node tools/test-acp-provider.mjs       # 原生 Google Antigravity ACP Provider 与桌面桥接
 node tools/test-image-pipeline.mjs     # 生图链路（词典、世界书、预设）
 node tools/test-chat-presets.mjs       # 预设集与酒馆预设导入
+node tools/test-tavern-helper.mjs      # 酒馆助手接口
+node tools/test-mvu.mjs                # 初始变量、楼层回放、EJS 和状态栏
+node tools/test-usage-quota.mjs        # 用量统计与额度
 node tools/test-reasoning-effort.mjs   # 推理强度透传
 node tools/test-tts-voice.mjs          # TTS 语音标记与合成契约
 ```

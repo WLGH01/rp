@@ -350,7 +350,10 @@
             };
             watch(() => props.open, async open => {
                 if (!open) return;
-                returnFocus = document.activeElement;
+                returnFocus = document.activeElement?.closest('.app-nav-trigger')
+                    || [...document.querySelectorAll('.app-nav-trigger')].find(el => el.getClientRects().length)
+                    || document.activeElement;
+                position.value = { visibility: 'hidden' };
                 centered.value = onlineItems.some(item => item.view === props.currentView);
                 await nextTick();
                 if (!props.open || !panel.value) return;
@@ -359,6 +362,8 @@
                     left: Math.max(12, Math.min(anchor?.left || 12, window.innerWidth - panel.value.offsetWidth - 12)) + 'px',
                     top: Math.max(12, Math.min((anchor?.bottom || 48) + 10, window.innerHeight - panel.value.offsetHeight - 12)) + 'px'
                 };
+                await nextTick();
+                if (!props.open || !panel.value) return;
                 (panel.value.querySelector('[aria-current="page"]') || panel.value).focus({ preventScroll: true });
             });
             const restoreFocus = () => {
@@ -2349,8 +2354,8 @@
                         <h3 class="text-lg font-bold text-gray-900 mb-2 tracking-tight">{{ state.title }}</h3>
                         <p class="text-[13px] text-gray-500 mb-6 whitespace-pre-wrap leading-relaxed px-2">{{ state.message }}</p>
                         <div class="flex space-x-3 w-full">
-                            <button @click="state.onCancel" class="flex-1 py-2.5 px-4 bg-gray-50 hover:bg-gray-100 text-gray-600 font-bold rounded-xl transition-all border border-gray-200 shadow-sm focus:outline-none focus:ring-2 focus:ring-gray-300 hover:-translate-y-0.5">取消中断</button>
-                            <button @click="state.onConfirm" class="flex-1 py-2.5 px-4 bg-primary-600 hover:bg-primary-500 text-white font-bold rounded-xl shadow-md hover:shadow-lg transition-all focus:outline-none focus:ring-2 focus:ring-primary-400 hover:-translate-y-0.5">立即重试</button>
+                            <button @click="state.onCancel" class="flex-1 py-2.5 px-4 bg-gray-50 hover:bg-gray-100 text-gray-600 font-bold rounded-xl transition-all border border-gray-200 shadow-sm focus:outline-none focus:ring-2 focus:ring-gray-300 hover:-translate-y-0.5">{{ state.cancelLabel || '取消中断' }}</button>
+                            <button @click="state.onConfirm" class="flex-1 py-2.5 px-4 bg-primary-600 hover:bg-primary-500 text-white font-bold rounded-xl shadow-md hover:shadow-lg transition-all focus:outline-none focus:ring-2 focus:ring-primary-400 hover:-translate-y-0.5">{{ state.confirmLabel || '立即重试' }}</button>
                         </div>
             </modal-shell>`
     };
@@ -2938,7 +2943,7 @@
             };
         },
         template: `
-            <div v-if="show" :class="mode === 'acp-console' ? 'space-y-4' : 'management-view'">
+            <div v-if="show" class="usage-page" :class="mode === 'acp-console' ? 'space-y-4' : 'management-view'">
                 <settings-page-header v-if="mode !== 'acp-console'" :title="mode === 'usage' ? '用量统计' : '用量与控制台'" @menu="$emit('menu')">
                     <template #icon>
                         <svg class="w-6 h-6 md:w-7 md:h-7 mr-2 text-primary-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -3066,11 +3071,11 @@
                                 <span class="usage-kpi-chip__label">平均速度</span>
                                 <span class="usage-kpi-chip__val">{{ stats.avgTokensPerSec ? stats.avgTokensPerSec.toFixed(1) + ' tok/s' : '—' }}</span>
                             </div>
-                            <div class="usage-kpi-chip">
+                            <div v-if="stats.reasoningTokensReports" class="usage-kpi-chip">
                                 <span class="usage-kpi-chip__label">思考 Token</span>
                                 <span class="usage-kpi-chip__val">{{ formatAggregate(stats.reasoningTokens || 0, stats.reasoningTokensReports || 0) }}</span>
                             </div>
-                            <div class="usage-kpi-chip">
+                            <div v-if="stats.acpReuseRate != null" class="usage-kpi-chip">
                                 <span class="usage-kpi-chip__label">ACP 复用率</span>
                                 <span class="usage-kpi-chip__val">{{ stats.acpReuseRate !== null && stats.acpReuseRate !== undefined ? stats.acpReuseRate.toFixed(1) + '%' : '—' }}</span>
                             </div>
@@ -3099,11 +3104,11 @@
                     </section>
 
                     <!-- ACP 状态、缓存保鲜估算与官方额度卡 -->
-                    <section v-if="showAcpConsoleCard" class="usage-acp-card" aria-label="ACP 缓存与额度状态">
+                    <details v-if="showAcpConsoleCard" class="usage-acp-card">
+                        <summary>ACP 缓存与额度 <span v-if="acpState.freshnessHint?.message || acpState.quotaError">⚠</span></summary>
                         <div class="usage-acp-card__head">
                             <div class="usage-acp-card__title">
                                 <span class="usage-provider-tag usage-provider-tag--acp">ACP</span>
-                                <strong>Antigravity 运行与缓存状态</strong>
                                 <span v-if="acpState.tierName" class="usage-acp-pill">{{ acpState.tierName }}</span>
                                 <span v-if="acpState.lastSessionId" class="usage-acp-pill" :class="acpState.lastSessionReused ? 'is-reused' : 'is-fresh'">
                                     #{{ acpState.lastSessionId.slice(0, 8) }} · {{ acpState.lastSessionReused ? '增量复用' : '新会话' }}
@@ -3190,7 +3195,7 @@
                         <div v-if="acpState.quotaUpdatedAt" class="usage-acp-quota-time">
                             额度快照更新于 {{ formatShortClock(acpState.quotaUpdatedAt) }} · 手动刷新。各时间窗口分别计算，不能相加。Token 用量不等于官方额度。
                         </div>
-                    </section>
+                    </details>
 
                     <!-- 用量趋势图 -->
                     <section v-if="trend.buckets && trend.buckets.length > 0" class="usage-trend-card" aria-label="用量趋势">
@@ -3217,10 +3222,9 @@
                     <template v-if="modelBreakdown.length > 0 || chatBreakdown.length > 0">
                         <div class="list-heading">
                             <div class="flex items-center gap-2 flex-wrap">
-                                <h3>{{ rankingMode === 'model' ? '按模型统计' : '按对话统计' }}</h3>
                                 <div class="usage-rank-switch">
-                                    <button type="button" :class="{ 'is-active': rankingMode === 'model' }" @click="rankingMode = 'model'">模型</button>
-                                    <button type="button" :class="{ 'is-active': rankingMode === 'chat' }" @click="rankingMode = 'chat'">对话</button>
+                                    <button type="button" aria-label="按模型统计" :aria-pressed="rankingMode === 'model'" :class="{ 'is-active': rankingMode === 'model' }" @click="rankingMode = 'model'">模型</button>
+                                    <button type="button" aria-label="按对话统计" :aria-pressed="rankingMode === 'chat'" :class="{ 'is-active': rankingMode === 'chat' }" @click="rankingMode = 'chat'">对话</button>
                                 </div>
                                 <div class="usage-rank-switch">
                                     <button type="button" :class="{ 'is-active': rankingSort === 'tokens' }" @click="rankingSort = 'tokens'">Token</button>

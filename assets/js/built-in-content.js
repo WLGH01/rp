@@ -1344,18 +1344,7 @@ image###英文Tag###
             types: Object.freeze({ keyword: 'keyword_dialogue', web: 'web_search', random: 'random_number', tag: 'tag_lookup' }),
             resultCount: Object.freeze({ min: 5, default: 5, max: 10, version: 4 }),
             maxAutoContinue: 4,
-            aggressiveness: Object.freeze({
-                force: 'force',
-                adaptive: 'adaptive',
-                options: Object.freeze([
-                    { value: 'force', label: '强制' },
-                    { value: 'adaptive', label: '自适应' }
-                ]),
-                reminders: Object.freeze({
-                    force: '正式回复前必须先调用至少 1 个最相关的工具，收到 tool 结果后再回答。',
-                    adaptive: '积极补全不确定信息；人设、剧情、记忆、事实、前文细节或用户暗指内容不明确时先调用工具，上下文完全足够时可直接回复。'
-                })
-            }),
+            reminder: '积极补全不确定信息；人设、剧情、记忆、事实、前文细节或用户暗指内容不明确时先调用工具，上下文完全足够时可直接回复。',
             tavily: Object.freeze({
                 searchEndpoint: 'https://api.tavily.com/search',
                 extractEndpoint: 'https://api.tavily.com/extract',

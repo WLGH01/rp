@@ -263,9 +263,6 @@ const app = createApp({
         const ACTIVE_TOOL_MAX_RESULT_COUNT = activeToolConfig.resultCount.max;
         const ACTIVE_TOOL_RESULT_COUNT_VERSION = activeToolConfig.resultCount.version;
         const ACTIVE_TOOL_MAX_AUTO_CONTINUE = activeToolConfig.maxAutoContinue;
-        const ACTIVE_TOOL_AGGRESSIVENESS_ADAPTIVE = activeToolConfig.aggressiveness.adaptive;
-        const ACTIVE_TOOL_AGGRESSIVENESS_OPTIONS = activeToolConfig.aggressiveness.options;
-        const ACTIVE_TOOL_REMINDERS = activeToolConfig.aggressiveness.reminders;
         const ACTIVE_TOOL_TAVILY_ENDPOINT = activeToolConfig.tavily.searchEndpoint;
         const ACTIVE_TOOL_TAVILY_EXTRACT_ENDPOINT = activeToolConfig.tavily.extractEndpoint;
         const ACTIVE_TOOL_TAVILY_SEARCH_DEPTH = activeToolConfig.tavily.searchDepth;
@@ -282,12 +279,13 @@ const app = createApp({
         });
         const updateModalRef = ref(null);
 
-        const showVueConfirmModal = (title, message) => {
+        const showVueConfirmModal = (title, message, confirmLabel, cancelLabel) => {
             return new Promise((resolve) => {
                 globalConfirmModal.value = {
                     show: true,
                     title,
                     message,
+                    confirmLabel, cancelLabel,
                     onConfirm: () => {
                         globalConfirmModal.value.show = false;
                         resolve(true);
@@ -694,7 +692,6 @@ const app = createApp({
             maxTokens: null,
             reasoningEffort: '',
             stream: true,
-            activeToolAggressiveness: 'adaptive',
 
             useCharacterBackground: true,
             immersiveMode: false,
@@ -3844,24 +3841,9 @@ let removedProviderConfigCleared = false;
         let _initComplete = false; // 守卫标志：防止 onMounted 初始化阶段写入默认值覆盖服务端数据
 
         // --- Active Tool System State ---
-        const normalizeActiveToolAggressiveness = (value) => (
-            ACTIVE_TOOL_AGGRESSIVENESS_OPTIONS.some(option => option.value === value)
-                ? value
-                : ACTIVE_TOOL_AGGRESSIVENESS_ADAPTIVE
-        );
-        const getActiveToolAggressiveness = () => {
-            const normalized = normalizeActiveToolAggressiveness(settings.activeToolAggressiveness);
-            if (settings.activeToolAggressiveness !== normalized) {
-                settings.activeToolAggressiveness = normalized;
-            }
-            return normalized;
-        };
-        const getActiveToolAggressivenessLabel = () => (
-            ACTIVE_TOOL_AGGRESSIVENESS_OPTIONS.find(option => option.value === getActiveToolAggressiveness())?.label || '自适应'
-        );
-        const getActiveToolLatestUserReminder = () => ACTIVE_TOOL_REMINDERS[getActiveToolAggressiveness()];
-        const normalizeActiveToolAggressivenessSettings = () => {
-            settings.activeToolAggressiveness = normalizeActiveToolAggressiveness(settings.activeToolAggressiveness);
+        const getActiveToolLatestUserReminder = () => activeToolConfig.reminder;
+        const removeLegacyToolSettings = () => {
+            delete settings.activeToolAggressiveness;
             delete settings.activeToolAggressivenessVersion;
         };
         const activeTools = ref(getDefaultActiveToolDefinitions());
@@ -4018,7 +4000,6 @@ let removedProviderConfigCleared = false;
         const showWorldInfoSettings = ref(false);
         const showMemorySettings = ref(false);
         const settingsHelpTopic = ref('');
-        const showActiveToolSettings = ref(false);
         const showUiTemplateSettings = ref(false);
 
         // ===== 设置页分区折叠状态 =====
@@ -4518,7 +4499,7 @@ let removedProviderConfigCleared = false;
             try {
                 if (!getMainDb()) await initDB();
                 settings.contextSize = MAX_CONTEXT_SIZE;
-                normalizeActiveToolAggressivenessSettings();
+                removeLegacyToolSettings();
                 if (saveCharacters) await saveCharactersNow();
                 await setStoredValue('settings', settings);
                 // 预设集随 settings 落盘（settings.presetSets），不再单独写 'presets' 键。
@@ -4885,7 +4866,7 @@ let removedProviderConfigCleared = false;
                 delete settings.renderLayerLimit;
                 settings.contextSize = MAX_CONTEXT_SIZE;
                 settings.stream = true;
-                normalizeActiveToolAggressivenessSettings();
+                removeLegacyToolSettings();
 
                 // 预设集（多套预设）：存在 settings 里，随 settings 一起落盘与同步。
                 // 老存档只有单独一个 'presets' 键（一组条目）：它就是用户的「默认预设」，
@@ -8392,7 +8373,7 @@ let removedProviderConfigCleared = false;
             }
             return renderUiTemplateHtml({
                 htmlTemplate: editingUiTemplate.data.htmlTemplate,
-                variableState
+                variableState: withMvuVariables(variableState, mvuAt.value())
             });
         };
 
@@ -8540,18 +8521,26 @@ let removedProviderConfigCleared = false;
             });
         };
 
+        // MVU 仅作为渲染上下文，避免把外部状态写入模板自己的 schema 和变更记录。
+        const withMvuVariables = (variables, state) => state
+            ? { stat_data: state, ...variables }
+            : variables;
         const attachUiTemplateBlocksToLastAssistant = ({ excludeTemplateIds = new Set(), targetMessageId = null } = {}) => {
             const targetMessage = targetMessageId
                 ? chatHistory.value.find(msg => msg && msg.role === 'assistant' && msg.id === targetMessageId)
                 : getLastAssistantMessage();
             if (!targetMessage) return false;
+            const state = mvuAt.value(chatHistory.value.indexOf(targetMessage));
+            const renderAtFloor = template => renderUiTemplateHtml({
+                ...template, variableState: withMvuVariables(template.variableState, state)
+            });
             const top = activeUiTemplates.value
                 .filter(template => template.placement === 'top' && !excludeTemplateIds.has(template.id))
-                .map(renderUiTemplateHtml)
+                .map(renderAtFloor)
                 .filter(Boolean);
             const bottom = activeUiTemplates.value
                 .filter(template => template.placement === 'bottom' && !excludeTemplateIds.has(template.id))
-                .map(renderUiTemplateHtml)
+                .map(renderAtFloor)
                 .filter(Boolean);
             targetMessage.uiTemplateBlocks = {
                 top,
@@ -9441,11 +9430,19 @@ let removedProviderConfigCleared = false;
                 });
             };
         };
+        const mvu = window.RPHubMvu;
+        const mvuInitial = computed(() => mvu.initial(worldInfo.value.filter(e => e.scope !== 'global'),
+            currentCharacter.value?.tavernHelper?.variables?.stat_data));
+        const mvuCache = new WeakMap();
+        const mvuAt = computed(() => mvu.timeline([], chatHistory.value, mvuInitial.value, mvuCache));
         const processRegex = (text, options = {}) => {
             if (!text) return '';
             // options: { isDisplay, isPrompt, role, depth }
             const { isDisplay = false, isPrompt = false, role = null, depth = 0 } = options;
             let result = replaceUserNamePlaceholder(text);
+            if (isDisplay && role === 'assistant' && result.includes('<StatusPlaceHolderImpl/>')) {
+                result = result.replace(/(<StatusPlaceHolderImpl\/>)(?:\s*<StatusPlaceHolderImpl\/>)+/g, '$1');
+            }
             if (role === 'system') return result;
             const orderedScripts = [...regexScripts.value].sort((a, b) => {
                 const nameOf = item => item.name || item.scriptName;
@@ -9580,6 +9577,9 @@ let removedProviderConfigCleared = false;
                     console.error(`Regex error in script "${script.name || 'Unnamed'}":`, e.message);
                 }
             });
+            if (isDisplay && role === 'assistant' && /<%|<UpdateVariable>|<StatusPlaceHolderImpl|{{(?:format_message_variable|get_message_variable|getvar)::/i.test(result)) {
+                result = mvu.render(result, mvuAt.value(chatHistory.value.length - depth - 1), true);
+            }
             return role === 'assistant' ? filterBlockedStyleText(result) : result;
         };
         // 记忆编号对应的轮次（单轮 3，合并总结 1-5），正文角标和判断依据弹窗都显示轮次。
@@ -9609,6 +9609,14 @@ let removedProviderConfigCleared = false;
             clearMessageRenderCaches();
             messageRenderVersion.value += 1;
         };
+        // 更新旧楼层时刷新下游模板。普通聊天无需订阅整段历史。
+        watch(() => mvuInitial.value ? mvuAt.value() : null, (state, previous) => {
+            forceRefreshChatMessages();
+            if (state && tavernHelperRuntime) {
+                tavernHelperRuntime.emit(tavernHelperRuntime.api.Mvu.events.VARIABLE_UPDATE_ENDED,
+                    { stat_data: cloneUiObject(state) }, { stat_data: cloneUiObject(previous || {}) });
+            }
+        });
         watch(() => [settings.disableImages, settings.styleFilterEnabled, regexScripts.value, user.name], () => {
             forceRefreshChatMessages();
         }, { deep: true });
@@ -10885,7 +10893,7 @@ let removedProviderConfigCleared = false;
             return BUILTIN_PROMPTS.buildActiveToolSystemPrompt({
                 tools,
                 reminder: getActiveToolLatestUserReminder(),
-                aggressivenessLabel: getActiveToolAggressivenessLabel(),
+                aggressivenessLabel: '自适应',
                 maxRounds: ACTIVE_TOOL_MAX_AUTO_CONTINUE,
                 isAcp
             });
@@ -11043,12 +11051,16 @@ let removedProviderConfigCleared = false;
                 entries: budgetedEntries,
                 groups: wiGroups,
                 triggerMap: triggeredEntries
-            } = resolveWorldInfoEntries(worldInfo.value, postprocessedChatHistory, worldInfoSettings);
+            } = resolveWorldInfoEntries(worldInfo.value.filter(e => !mvu.initEntry(e)).map(entry => {
+                const content = mvu.render(entry.content, mvuAt.value());
+                return content === entry.content ? entry : { ...entry, content };
+            }), postprocessedChatHistory, worldInfoSettings);
 
             // Construct Prompt Parts（若导入的酒馆预设含 {{setvar}}/{{getvar}}/{{// 注释}} 等宏，先按顺序求值再装配）
             const rawEnabledPresets = presets.value
                 .map(normalizePreset)
-                .filter(p => isPresetEnabled(p) && p.content.trim());
+                .filter(p => isPresetEnabled(p) && p.content.trim())
+                .map(p => ({ ...p, content: mvu.render(p.content, mvuAt.value()) }));
             const latestAssistantMessage = [...chatHistory.value].reverse().find(message => message?.role === 'assistant');
             const enabledPresets = CHAT_PRESETS.evaluateSillyTavernMacros(rawEnabledPresets, {
                 lastUserMessage: String(latestUserMessage?.content || ''),
@@ -11058,7 +11070,10 @@ let removedProviderConfigCleared = false;
                 globalVariables: tavernHelperRuntime?.api?.getVariables?.({ type: 'global' }) || {},
                 presetVariables: tavernHelperRuntime?.api?.getVariables?.({ type: 'preset' }) || {},
                 characterVariables: tavernHelperRuntime?.api?.getVariables?.({ type: 'character' }) || {},
-                chatVariables: tavernHelperRuntime?.api?.getVariables?.({ type: 'chat' }) || {}
+                chatVariables: {
+                    ...(tavernHelperRuntime?.api?.getVariables?.({ type: 'chat' }) || {}),
+                    ...(mvuAt.value() ? { stat_data: JSON.stringify(mvuAt.value()) } : {})
+                }
             });
             const writingStylePresets = enabledPresets.filter(p => p.name === BUILTIN_PRESETS.writingStyle.name);
             const cotPresets = enabledPresets.filter(p => p.name === 'COT');
@@ -11650,7 +11665,7 @@ let removedProviderConfigCleared = false;
                     logResponse: true,
                     replyInTool: useReplyInTool,
                     tools: isAcpRequest ? [] : buildActiveToolDefinitions(requestTools),
-                    requireTool: !isAcpRequest && activeToolDepth === 0 && requestTools.length > 0 && getActiveToolAggressiveness() === 'force',
+                    requireTool: false,
                     temperature: settings.temperature,
                     // 采样参数随当前预设集（导入的酒馆预设会带 top_p / 惩罚项 / max_tokens）。
                     // null 的字段在 api-utils 里被跳过，不下发。
@@ -14502,21 +14517,50 @@ let removedProviderConfigCleared = false;
             && getGreetingSwipes(msg, index).length > 1
         );
 
-        const switchGreeting = (index, targetIndex) => {
-            if (index !== 0 || isConversationBusy.value) return;
+        const greetingOptions = computed(() => {
+            const first = chatHistory.value[0];
+            const choices = chatHistory.value.length > 1 ? getCharacterGreetings(currentCharacter.value)
+                : getGreetingSwipes(first, 0);
+            return choices.map((text, i) => {
+                const preview = text.slice(0, 300).split(/<UpdateVariable>|<StatusPlaceHolderImpl|\x60{3}/i)[0]
+                    .replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+                return { label: '开场 ' + (i + 1) + (preview ? ' · ' + preview.slice(0, 26) : ''), text };
+            });
+        });
+
+        const switchGreeting = async (index, targetIndex) => {
+            if (index !== 0 || isConversationBusy.value || storyBranchSwitching.value) return false;
             const msg = chatHistory.value[0];
-            if (!msg || msg.role !== 'assistant') return;
-            const swipes = getGreetingSwipes(msg, 0);
-            if (swipes.length <= 1) return;
-            const nextIdx = ((Number(targetIndex) || 0) % swipes.length + swipes.length) % swipes.length;
-            const nextContent = swipes[nextIdx];
-            msg.swipes = swipes.slice();
-            msg.swipe_id = nextIdx;
-            msg.content = nextContent;
-            markLiveImageTagsByText(nextContent);
-            debouncedSave();
+            if (!msg || msg.isEditing_Message || !Number.isInteger(targetIndex)) return false;
+            const scope = getCurrentStoryBranchScopeId();
+            const choices = greetingOptions.value;
+            if (choices.length <= 1) return false;
+            const nextIdx = ((targetIndex % choices.length) + choices.length) % choices.length;
+            const nextContent = choices[nextIdx].text;
+            const restart = chatHistory.value.length > 1;
+            if (restart) {
+                showDescriptionPanel.value = false;
+                const confirmed = await showVueConfirmModal('从新开局创建分支？',
+                    '将在新分支打开开场 ' + (nextIdx + 1) + '，原聊天、记忆和变量会保留在当前分支。', '创建分支', '取消');
+                if (!confirmed || scope !== getCurrentStoryBranchScopeId() || chatHistory.value[0] !== msg
+                    || isConversationBusy.value || greetingOptions.value[nextIdx]?.text !== nextContent) return false;
+                if (!await createStoryBranch(null, nextIdx)) return false;
+            } else {
+                if (!canSwitchGreeting(msg, 0)) return false;
+                const oldIdx = getActiveGreetingIndex(msg, 0);
+                if (oldIdx === nextIdx && msg.content === nextContent) return true;
+                cardUtils.applyGreetingSwipe(msg, choices.map(item => item.text), oldIdx, nextIdx);
+                markLiveImageTagsByText(nextContent);
+                updateCurrentStoryBranchSummary();
+                saveChatHistoryNow(scope);
+            }
+            clearPendingCardInteraction();
+            showDescriptionPanel.value = false;
+            forceRefreshChatMessages();
             tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.MESSAGE_SWIPED, 0);
             tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.CHARACTER_FIRST_MESSAGE_SELECTED, nextIdx);
+            await scrollChatToBottom();
+            return true;
         };
 
         const stepGreeting = (index, delta = 1) => {
@@ -14780,14 +14824,15 @@ let removedProviderConfigCleared = false;
             );
         };
 
-        const createStoryBranch = async (forkMessageIndex = null) => {
+        const createStoryBranch = async (forkMessageIndex = null, openingIndex = null) => {
+            const freshOpening = Number.isInteger(openingIndex);
             const char = currentCharacter.value;
             if (!char?.uuid || storyBranchSwitching.value) return;
             const forkFromMessage = Number.isInteger(forkMessageIndex);
             const forkMessage = forkFromMessage ? chatHistory.value[forkMessageIndex] : null;
             if (forkFromMessage && forkMessage?.role !== 'assistant') return;
             const forkMessageId = forkMessage?.id;
-            const parent = forkFromMessage
+            const parent = forkFromMessage || freshOpening
                 ? currentStoryBranch.value
                 : storyBranches.value.find(branch => branch.id === selectedStoryBranchId.value)
                 || currentStoryBranch.value;
@@ -14807,9 +14852,9 @@ let removedProviderConfigCleared = false;
                 const branchScopeId = getStoryBranchScopeId(char.uuid, branchId);
                 createdBranch = { branchId, branchScopeId, parentId };
                 const branchNumber = storyBranches.value.filter(branch => branch.id !== STORY_BRANCH_MAIN_ID).length + 1;
-                const branchName = `分支 ${branchNumber}`;
+                const branchName = freshOpening ? `开场 ${openingIndex + 1} · 分支 ${branchNumber}` : `分支 ${branchNumber}`;
                 const now = Date.now();
-                const [loadedChatHistory, sourceClassicMemories] = await Promise.all([
+                const [loadedChatHistory, sourceClassicMemories] = freshOpening ? [[], []] : await Promise.all([
                     loadStoredChatHistory(char, null, parentScopeId),
                     getScopedStoredValue('classic_memories', parentScopeId)
                 ]);
@@ -14817,7 +14862,14 @@ let removedProviderConfigCleared = false;
                 let sourceChatHistory = loadedChatHistory;
                 let branchClassicMemories = storedClassicMemories;
                 let forkTurn = null;
-                if (forkFromMessage) {
+                if (freshOpening) {
+                    const greetings = getCharacterGreetings(char);
+                    if (!greetings[openingIndex]) throw Error('开场白已变化，请重新选择');
+                    sourceChatHistory = [{
+                        role: 'assistant', name: char.name, content: greetings[openingIndex],
+                        swipes: greetings, swipe_id: openingIndex
+                    }];
+                } else if (forkFromMessage) {
                     const sourceIndex = forkMessageId
                         ? loadedChatHistory.findIndex(message => message?.id === forkMessageId)
                         : forkMessageIndex;
@@ -14842,7 +14894,11 @@ let removedProviderConfigCleared = false;
                         variableState: template.variableState || template.initialVariableState || {},
                         changeLog: template.changeLog || []
                     };
-                    if (forkFromMessage) {
+                    if (freshOpening) {
+                        template.runtimeByCharacter[branchScopeId] = {
+                            variableState: cloneForStorage(template.initialVariableState || {}), changeLog: []
+                        };
+                    } else if (forkFromMessage) {
                         const changeLog = Array.isArray(sourceRuntime.changeLog) ? sourceRuntime.changeLog : [];
                         template.runtimeByCharacter[branchScopeId] = {
                             variableState: buildUiTemplateStateAtTurn({ ...template, changeLog }, forkTurn),
@@ -14855,7 +14911,7 @@ let removedProviderConfigCleared = false;
 
                 const parentRollover = normalizeAcpRolloverState(parent?.acpRollover);
                 const keepParentRollover = Boolean(
-                    parentRollover.summary
+                    !freshOpening && parentRollover.summary
                     && (!parentRollover.archivedUntilMessageId
                         || sourceChatHistory.some(msg => msg && String(msg.id || '') === parentRollover.archivedUntilMessageId))
                 );
@@ -14888,6 +14944,7 @@ let removedProviderConfigCleared = false;
                 finishApplyingCharacterScopedData();
                 selectedStoryBranchId.value = branchId;
                 showToast(`已创建并进入“${branchName}”`, 'success');
+                return true;
             } catch (error) {
                 _isApplyingCharacterScopedData = false;
                 if (createdBranch) {
@@ -15937,7 +15994,7 @@ let removedProviderConfigCleared = false;
         // ===== 酒馆助手 (JS-Slash-Runner / TavernHelper) 兼容层与聊天框预设设置卡 =====
         const tavernHelperExpanded = ref(true);
         const tavernHelperTab = ref('preset'); // 'preset' | 'global' | 'character' | 'variables' | 'logs'
-        const tavernHelperVarScope = ref('global'); // 'global' | 'preset' | 'character' | 'chat'
+        const tavernHelperVarScope = ref('global'); // 'global' | 'preset' | 'character' | 'chat' | 'message'
         const tavernHelperVarJson = ref('{}');
         const tavernHelperState = reactive({
             runningCount: 0,
@@ -16421,7 +16478,7 @@ let removedProviderConfigCleared = false;
             tavernHelperRuntime.syncRunningScripts();
         };
 
-        const initTavernHelperRuntime = () => {
+        const initTavernHelperRuntime = ({ mountOnly = false } = {}) => {
             const mod = window.RPHubTavernHelper;
             if (!mod) return;
             ensureTavernHelperConfig();
@@ -16451,11 +16508,15 @@ let removedProviderConfigCleared = false;
                     processRegex: (text, opts) => processRegex(text, opts),
                     refreshMessages: () => { forceRefreshChatMessages(); },
                     getChatHistory: () => chatHistory.value,
+                    getGreetingSwipes,
+                    switchGreeting,
                     setChatHistory: (list) => { chatHistory.value = Array.isArray(list) ? list : []; },
                     getCurrentCharacter: () => currentCharacter.value,
                     getCharacters: () => characters.value,
                     getCurrentCharacterIndex: () => currentCharacterIndex.value,
                     getUser: () => user,
+                    onMessageVariablesChanged: () => { forceRefreshChatMessages(); scheduleChatHistorySave(); },
+                    getMvuState: id => mvuAt.value(id),
                     getWorldInfo: () => worldInfo.value.filter(e => e && e.scope !== 'global'),
                     setWorldInfo: (list) => {
                         const nextChar = Array.isArray(list) ? list : [];
@@ -16516,6 +16577,7 @@ let removedProviderConfigCleared = false;
                 });
                 tavernHelperRuntime.mountToWindow(window);
             }
+            if (mountOnly) return;
             tavernHelperRuntime.syncRunningScripts();
             tavernHelperRuntime.emit(mod.TAVERN_EVENTS.APP_READY);
             tavernHelperRuntime.emit(mod.TAVERN_EVENTS.OAI_PRESET_CHANGED_AFTER, getActivePresetSet()?.name || '');
@@ -16954,13 +17016,21 @@ let removedProviderConfigCleared = false;
             showToast(`已导出 ${list.length} 个脚本`, 'success');
         };
 
+        let editedVariableMessage = null;
         const loadTavernHelperVarJson = (scope = tavernHelperVarScope.value) => {
             tavernHelperVarScope.value = scope;
+            editedVariableMessage = scope === 'message' ? chatHistory.value.at(-1) : null;
             const vars = tavernHelperRuntime?.api?.getVariables?.({ type: scope }) || {};
             tavernHelperVarJson.value = JSON.stringify(vars, null, 2);
         };
 
         const saveTavernHelperVarJson = () => {
+            if (tavernHelperVarScope.value === 'message' && !chatHistory.value.length) {
+                return showToast('当前聊天没有可保存变量的楼层', 'warning');
+            }
+            if (tavernHelperVarScope.value === 'message' && editedVariableMessage !== chatHistory.value.at(-1)) {
+                return showToast('最新楼层已变化，请刷新变量后再编辑', 'warning');
+            }
             try {
                 const parsed = JSON.parse(tavernHelperVarJson.value || '{}');
                 if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -17046,6 +17116,8 @@ let removedProviderConfigCleared = false;
                 return;
             }
             if (serverAuth.enabled) syncSecretStatusFromServer();
+            // Install the iframe bridge before restored greetings can mount.
+            initTavernHelperRuntime({ mountOnly: true });
             fetchQuota(); // Fetch quota after saved settings are loaded
 
             updateModalRef.value?.check(); // 必须在 loadData 之后检查，否则存储尚未加载
@@ -17475,14 +17547,10 @@ let removedProviderConfigCleared = false;
             document.addEventListener('fullscreenchange', syncChatFullscreenState);
             document.addEventListener('webkitfullscreenchange', syncChatFullscreenState);
 
-            const modeInfo = await serverClient?.detectServerMode?.().catch(() => ({ available: false, multitenant: false }));
-            if (modeInfo?.multitenant) {
+            const workspace = await serverClient?.takeWorkspace?.();
+            if (workspace?.mode.multitenant) {
                 serverAuth.enabled = true;
-                // 并行拉取 bootstrap 与当前登录态，减少 1 轮串行 RTT
-                const [bootRes, meRes] = await Promise.allSettled([
-                    serverClient.bootstrap(),
-                    serverClient.fetchMe()
-                ]);
+                const [bootRes, meRes] = workspace.auth;
                 if (bootRes.status === 'fulfilled' && bootRes.value) {
                     serverAuth.needsFirstAdmin = Boolean(bootRes.value.needsFirstAdmin);
                     serverAuth.allowRegistration = Boolean(bootRes.value.allowRegistration);
@@ -17826,7 +17894,7 @@ let removedProviderConfigCleared = false;
             // 生图风格：自定义画师串的命名预设（保存 / 删除）
             imageStylePresets, activeImageStylePreset, activeImageStylePresetId, isCustomImageStyle,
             saveImageStylePreset, deleteImageStylePreset,
-            activeTools, activeToolAggressivenessOptions: ACTIVE_TOOL_AGGRESSIVENESS_OPTIONS, editingActiveTool, normalizeActiveTools, isWebActiveTool, isTagActiveTool, isAuxTagLookupTool, getActiveToolDisplayDescription, getActiveToolResultCountMin, getActiveToolResultCountMax,
+            activeTools, editingActiveTool, normalizeActiveTools, isWebActiveTool, isTagActiveTool, isAuxTagLookupTool, getActiveToolDisplayDescription, getActiveToolResultCountMin, getActiveToolResultCountMax,
             getToolCallModeText, hasThinkingOrTools, isMessageThinkingOrRunning, isThinkingSummaryOpen, toggleThinkingSummary, markThinkingSummaryDetailOpened, getTimelineSteps,
             isStyleFilterDetailsOpen, toggleStyleFilterDetails, getStyleFilterHitSegments,
             chatRoundStats, conversationBodyLength, summaryCompressedBodyLength, summaryCompressionRate,
@@ -17881,7 +17949,7 @@ let removedProviderConfigCleared = false;
             fetchModels, selectModel, selectQuickModels, sendMessage, autoResizeInput, handleChatInputFocus, handleChatInputBlur, stopGeneration, clearChat, toggleChatFullscreen,
             handleConfirm, handleCancel, // Export handlers
             copyMessage, playMessageActionFeedback, canDeleteMessage, deleteMessage, regenerateMessage,
-            canSwitchGreeting, getGreetingSwipes, getActiveGreetingIndex, switchGreeting, stepGreeting,
+            greetingOptions, canSwitchGreeting, getGreetingSwipes, getActiveGreetingIndex, switchGreeting, stepGreeting,
             editMessage, saveEditMessage, cancelEditMessage,
             createNewCharacter, editCharacter, saveCharacter, deleteCharacter, selectCharacter, toggleCharacterFavorite, isCharacterFavorite, setCharacterRating, getCharacterRating, setCharacterSortMode, toggleImportTimeSort,
             currentUiTemplates, activeUiTemplates, uiTemplateUpdateStatus, createUiTemplate, editUiTemplate, saveUiTemplate, deleteUiTemplate, importUiTemplates, updateUiTemplatesFromChat, renderEditingUiTemplatePreview, handleUiTemplateClick,
@@ -18211,7 +18279,7 @@ let removedProviderConfigCleared = false;
             },
 
             showRegexEditor, showWorldInfoEditor, editingRegex, editingWorldInfo, worldInfoKeysText, updateEditingWorldInfoKeys,
-            worldInfoSettings, showWorldInfoSettings, showMemorySettings, settingsHelpTopic, showActiveToolSettings, showUiTemplateSettings, estimatedGenerationTime, currentWaitTime,
+            worldInfoSettings, showWorldInfoSettings, showMemorySettings, settingsHelpTopic, showUiTemplateSettings, estimatedGenerationTime, currentWaitTime,
             globalConfirmModal,
 
             // User Setup Method

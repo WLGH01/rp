@@ -1063,10 +1063,18 @@
                 const id = opt.message_id === 'latest' || opt.message_id === undefined
                     ? chat.length - 1
                     : Number(opt.message_id);
-                const msg = chat[id];
+                const index = id < 0 ? chat.length + id : id;
+                const msg = chat[index];
                 if (!msg) return { type, get: () => ({}), set: () => {} };
-                if (!isPlainObject(msg.tavernVariables)) msg.tavernVariables = {};
-                return { type, get: () => msg.tavernVariables, set: (v) => { msg.tavernVariables = v; } };
+                return {
+                    type,
+                    get: () => {
+                        const data = msg.tavernVariables || {};
+                        const state = data.stat_data || bridge.getMvuState?.(index);
+                        return state ? { ...data, stat_data: state } : data;
+                    },
+                    set: v => { msg.tavernVariables = v; bridge.onMessageVariablesChanged?.(); }
+                };
             }
             if (type === 'script') {
                 const targetScript = scriptCtx?.script || null;
@@ -1156,9 +1164,11 @@
                 role,
                 is_hidden: Boolean(msg?.is_hidden),
                 message: String(msg?.content || ''),
-                data: isPlainObject(msg?.tavernVariables) ? deepClone(msg.tavernVariables, {}) : {},
+                data: getVariables({ type: 'message', message_id: idx }),
                 extra: isPlainObject(msg?.extra) ? deepClone(msg.extra, {}) : {},
-                swipes: Array.isArray(msg?.swipes) ? msg.swipes.slice() : [String(msg?.content || '')],
+                swipes: idx === 0 && bridge.getGreetingSwipes?.(msg, idx)?.length
+                    ? bridge.getGreetingSwipes(msg, idx).slice()
+                    : Array.isArray(msg?.swipes) ? msg.swipes.slice() : [String(msg?.content || '')],
                 swipe_id: Number.isFinite(Number(msg?.swipe_id)) ? Number(msg.swipe_id) : 0
             };
         };
@@ -1183,6 +1193,14 @@
         const setChatMessages = async (messages = [], option = {}) => {
             const chat = safeCall(bridge.getChatHistory, []) || [];
             const updates = Array.isArray(messages) ? messages : [];
+            const swipe = updates[0];
+            if (updates.length === 1 && bridge.switchGreeting && Number(swipe?.message_id) === 0
+                && Number.isInteger(swipe.swipe_id) && Object.keys(swipe).every(k => ['message_id', 'swipe_id', 'message'].includes(k))) {
+                const content = getChatMessages(0)[0]?.swipes[swipe.swipe_id];
+                if (content != null && (swipe.message === undefined || swipe.message === content)) {
+                    return await bridge.switchGreeting(0, swipe.swipe_id) === false ? [] : [0];
+                }
+            }
             const affected = [];
             for (const patch of updates) {
                 if (!isPlainObject(patch)) continue;
@@ -1221,6 +1239,13 @@
                 });
             }
             return affected;
+        };
+
+        const setChatMessage = async (message, messageId, option = {}) => {
+            const id = Number(messageId);
+            const patch = typeof message === 'string' ? { message } : { ...message };
+            if (option.swipe_id != null) patch.swipe_id = Number(option.swipe_id);
+            await setChatMessages([{ ...patch, message_id: id }], option);
         };
 
         const createChatMessages = async (messages = [], option = {}) => {
@@ -1969,6 +1994,24 @@
                 getIframeName,
                 reloadIframe,
                 // Variables
+                errorCatched: fn => async function (...args) {
+                    try { return await fn.apply(this, args); }
+                    catch (err) {
+                        pushLog('error', scriptCtx?.script?.name || 'iframe', err?.message || String(err));
+                        throw err;
+                    }
+                },
+                Mvu: {
+                    events: { VARIABLE_UPDATE_ENDED: 'mag_variable_update_ended' },
+                    getMvuData: (opt = { type: 'message' }) => getVariables(opt, scriptCtx),
+                    replaceMvuData: (data, opt = { type: 'message' }) => replaceVariables(data, opt, scriptCtx),
+                    getMvuVariable: (data, path) => globalScope.RPHubMvu?.read(data.stat_data || {}, path)
+                },
+                waitGlobalInitialized: async name => {
+                    if (name === 'Mvu') return hostApi.Mvu;
+                    if (globalScope[name] != null) return globalScope[name];
+                    throw Error('未提供该全局对象 ' + name);
+                },
                 getVariables: (opt) => getVariables(opt, scriptCtx),
                 replaceVariables: (v, opt) => replaceVariables(v, opt, scriptCtx),
                 insertOrAssignVariables: (v, opt) => insertOrAssignVariables(v, opt, scriptCtx),
@@ -1977,6 +2020,7 @@
                 getAllVariables: () => getAllVariables(scriptCtx),
                 // Messages & character
                 getChatMessages,
+                setChatMessage,
                 setChatMessages,
                 createChatMessages,
                 deleteChatMessages,
@@ -2076,6 +2120,7 @@
             scriptStatuses.delete(scriptKey);
         };
 
+        const scriptHash = script => String(script.content || '');
         const startScriptEntry = (entry) => {
             const { scope, scriptKey, script } = entry;
             if (typeof document === 'undefined') {
@@ -2085,6 +2130,20 @@
             const hostEl = ensureRuntimeHost();
             if (!hostEl) return;
             stopScriptByKey(scriptKey);
+
+            // Imported MVU loaders are ES modules. Resolve known loaders locally
+            // without requesting remote JavaScript or registering a second parser.
+            const source = String(script.content || '').trim();
+            const loader = /^import\s*['"]https:\/\/[^'"]+\/MagVarUpdate(?:@[^/'"]+)?\/artifact\/bundle\.js['"]\s*;?$/i.test(source);
+            const schema = /^import\s*{\s*registerMvuSchema\s*}\s*from\s*['"]https:\/\/[^'"]+\/mvu_zod\.js['"]/i.test(source);
+            if (globalScope.RPHubMvu && (loader || schema)) {
+                const status = loader ? 'builtin' : 'schema-skipped';
+                activeScriptFrames.set(scriptKey, { script, scope, scriptKey, status, contentHash: scriptHash(script) });
+                scriptStatuses.set(scriptKey, { id: script.id, name: script.name, scope, status, startedAt: Date.now() });
+                pushLog(loader ? 'info' : 'warn', script.name, loader
+                    ? '使用内置 MVU 兼容层' : '未执行外部 Zod 结构脚本，使用初始变量和消息更新');
+                return;
+            }
 
             const iframe = document.createElement('iframe');
             const iframeName = `TH-script-${script.name || script.id}`;
@@ -2103,7 +2162,7 @@
                 script,
                 scope,
                 scriptKey,
-                contentHash: `${script.content?.length || 0}:${(script.content || '').slice(0, 64)}:${(script.content || '').slice(-64)}`,
+                contentHash: scriptHash(script),
                 status: 'starting',
                 error: '',
                 startedAt: Date.now()
@@ -2182,7 +2241,7 @@
                 if (!desiredKeys.has(existingKey)) stopScriptByKey(existingKey);
             }
             for (const entry of desired) {
-                const hash = `${entry.script.content?.length || 0}:${(entry.script.content || '').slice(0, 64)}:${(entry.script.content || '').slice(-64)}`;
+                const hash = scriptHash(entry.script);
                 const running = activeScriptFrames.get(entry.scriptKey);
                 if (!running || running.contentHash !== hash) {
                     startScriptEntry(entry);
@@ -2265,6 +2324,8 @@
         const mountToWindow = (targetWin = globalScope) => {
             if (!targetWin || typeof targetWin !== 'object') return;
             targetWin.TavernHelper = hostApi;
+            targetWin.Mvu = hostApi.Mvu;
+            targetWin.waitGlobalInitialized = hostApi.waitGlobalInitialized;
             targetWin.SillyTavern = hostSillyTavern;
             targetWin.toastr = toastr;
             targetWin.tavern_events = TAVERN_EVENTS;
@@ -2280,7 +2341,7 @@
                 'formatAsTavernRegexedString', 'isCharacterTavernRegexesEnabled', 'parseRegexFromString',
                 'getScriptTrees', 'replaceScriptTrees', 'updateScriptTreesWith',
                 'getVariables', 'replaceVariables', 'insertOrAssignVariables', 'updateVariablesWith', 'deleteVariable', 'getAllVariables',
-                'getChatMessages', 'setChatMessages', 'createChatMessages', 'deleteChatMessages',
+                'errorCatched', 'getChatMessages', 'setChatMessage', 'setChatMessages', 'createChatMessages', 'deleteChatMessages',
                 'getLastMessageId', 'refreshOneMessage', 'retrieveDisplayedMessage', 'formatAsDisplayedMessage',
                 'getCharData', 'getCharAvatarPath',
                 'getWorldbook', 'getWorldbookNames', 'getCharWorldbookNames', 'getGlobalWorldbookNames',

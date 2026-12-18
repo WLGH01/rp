@@ -14,6 +14,9 @@
     <!-- <link rel="icon" href="logo.jpg" type="image/jpeg"> -->
     <!-- 全部第三方资源已固化到 assets/vendor/，离线可用，不访问任何远程 CDN。 -->
     <link href="assets/vendor/fonts/lora.css" rel="stylesheet">
+    <script defer data-workspace src="assets/js/server-client.js"></script>
+    <link rel="modulepreload" href="assets/js/modules/index.js">
+    <link rel="preload" as="script" href="assets/js/app.js">
     <script defer src="assets/vendor/tailwind/tailwind-play.js"></script>
     <script defer src="assets/vendor/vue/vue.global.prod.js"></script>
     <script defer src="assets/vendor/marked/marked.min.js"></script>
@@ -182,6 +185,15 @@
                         </div>
 
                         <div class="min-h-0 flex-1 p-3.5 flex flex-col overflow-hidden">
+                            <label v-if="greetingOptions.length > 1" class="mb-3 flex items-center gap-2 text-sm">
+                                <span class="shrink-0 font-semibold text-gray-700">切换开局</span>
+                                <select class="min-w-0 flex-1 rounded-lg border border-gray-200 bg-white px-2 py-2 text-gray-700"
+                                    aria-label="切换开局" :disabled="isConversationBusy || storyBranchSwitching"
+                                    @change="switchGreeting(0, Number($event.target.value)); $event.target.value = ''">
+                                    <option value="" disabled selected>{{ chatHistory.length > 1 ? '选择开场并新建分支' : '选择开场白' }}</option>
+                                    <option v-for="(item, i) in greetingOptions" :key="i" :value="i">{{ item.label }}</option>
+                                </select>
+                            </label>
                             <div class="mb-2 flex items-center justify-between px-0.5">
                                 <div class="flex items-center gap-2 text-[11px] font-bold text-gray-400">
                                     <svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -5068,6 +5080,10 @@
                                                             :class="getTavernHelperScriptStatus(tavernHelperTab, script.id)?.status === 'running' ? 'bg-emerald-500' : (getTavernHelperScriptStatus(tavernHelperTab, script.id)?.status === 'error' ? 'bg-red-500' : 'bg-gray-300')"></span>
                                                         <h4 class="text-sm font-bold text-gray-800 truncate">{{ script.name }}</h4>
                                                         <span class="text-[10px] font-mono text-gray-400">{{ (script.content?.length || 0).toLocaleString() }} chars</span>
+                                                        <span v-if="getTavernHelperScriptStatus(tavernHelperTab, script.id)?.status === 'builtin'"
+                                                            class="text-xs text-emerald-600">内置 MVU</span>
+                                                        <span v-if="getTavernHelperScriptStatus(tavernHelperTab, script.id)?.status === 'schema-skipped'"
+                                                            class="text-xs text-amber-600">已跳过外部 Zod 校验</span>
                                                         <span v-if="getTavernHelperScriptStatus(tavernHelperTab, script.id)?.status === 'error'"
                                                             class="px-1.5 py-0.5 rounded bg-red-50 text-red-700 text-[10px] font-semibold">
                                                             {{ getTavernHelperScriptStatus(tavernHelperTab, script.id)?.error }}
@@ -5113,8 +5129,8 @@
                                 <!-- Variables Manager Tab -->
                                 <div v-else-if="tavernHelperTab === 'variables'" class="space-y-2.5">
                                     <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <div class="flex items-center gap-1.5">
-                                            <button v-for="sc in [{ id: 'global', label: '全局变量' }, { id: 'preset', label: '预设变量' }, { id: 'character', label: '角色变量' }, { id: 'chat', label: '聊天变量' }]"
+                                        <div class="flex flex-wrap items-center gap-1.5">
+                                            <button v-for="sc in [{ id: 'global', label: '全局变量' }, { id: 'preset', label: '预设变量' }, { id: 'character', label: '角色变量' }, { id: 'chat', label: '聊天变量' }, { id: 'message', label: '最新楼层 · MVU' }]"
                                                 :key="sc.id" type="button" @click="loadTavernHelperVarJson(sc.id)"
                                                 class="px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors"
                                                 :class="tavernHelperVarScope === sc.id ? 'bg-indigo-50 text-indigo-700 border-indigo-200' : 'bg-white text-gray-500 border-gray-200 hover:bg-gray-50'">
@@ -5128,6 +5144,9 @@
                                                 class="px-3 py-1 rounded-lg text-xs font-semibold bg-primary-600 text-white hover:bg-primary-700">保存变量</button>
                                         </div>
                                     </div>
+                                    <p v-if="tavernHelperVarScope === 'message'" class="text-xs text-gray-500">
+                                        保存会覆盖当前聊天最新楼层的变量。切换聊天或收到新回复后，请先刷新。
+                                    </p>
                                     <textarea v-model="tavernHelperVarJson" rows="10"
                                         class="w-full rounded-xl border border-gray-200 bg-gray-50 p-3 font-mono text-xs text-gray-800 focus:bg-white focus:outline-none focus:border-primary-400 custom-scrollbar"></textarea>
                                 </div>
@@ -5243,55 +5262,6 @@
                             @update:acp-log-level="acpState.diagnosticLevelFilter = $event; refreshAcpDiagnosticLogs({ level: $event })"
                             @update:acp-log-category="acpState.diagnosticCategoryFilter = $event; refreshAcpDiagnosticLogs({ category: $event })">
                         </token-usage-view>
-                    </div>
-                </div>
-
-                <div
-                    class="bg-white/70 backdrop-blur-sm p-1 rounded-2xl border border-gray-200 shadow-sm mb-4 overflow-hidden">
-                    <button @click="showActiveToolSettings = !showActiveToolSettings"
-                        class="settings-collapse-trigger" aria-controls="active-tool-settings-panel"
-                        :aria-expanded="showActiveToolSettings"
-                        :class="['w-full flex justify-between items-center px-4 py-3 rounded-xl text-sm font-semibold',
-                                     showActiveToolSettings ? 'bg-primary-50 text-primary-700' : 'text-gray-700 hover:bg-gray-50']">
-                        <span class="flex items-center min-w-0">
-                            <div
-                                :class="['p-1.5 rounded-lg mr-3 transition-colors', showActiveToolSettings ? 'bg-primary-100 text-primary-600' : 'bg-gray-100 text-gray-500']">
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                        d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4">
-                                    </path>
-                                </svg>
-                            </div>
-                            <span class="truncate">工具全局设置</span>
-                        </span>
-                        <span class="flex items-center flex-shrink-0">
-                            <svg :class="{'transform rotate-180': showActiveToolSettings}"
-                                class="settings-collapse-chevron w-5 h-5" fill="none" stroke="currentColor"
-                                viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7">
-                                </path>
-                            </svg>
-                        </span>
-                    </button>
-                    <div id="active-tool-settings-panel" class="settings-collapse"
-                        :class="{ 'is-open': showActiveToolSettings }"
-                        :aria-hidden="!showActiveToolSettings" :inert="!showActiveToolSettings">
-                        <div class="settings-collapse__inner">
-                            <div class="settings-collapse__content px-4 pb-4 pt-3 border-t border-gray-100">
-                                <div class="segmented-switch segmented-switch--compact w-full"
-                                    role="group" aria-label="工具调用策略">
-                                    <div class="segmented-switch__indicator" aria-hidden="true"
-                                        :class="{ 'is-right': settings.activeToolAggressiveness === 'adaptive' }"></div>
-                                    <button v-for="option in activeToolAggressivenessOptions" :key="option.value"
-                                        type="button" @click="settings.activeToolAggressiveness = option.value"
-                                        class="segmented-switch__option"
-                                        :class="{ 'is-active': settings.activeToolAggressiveness === option.value }"
-                                        :aria-pressed="settings.activeToolAggressiveness === option.value">
-                                        {{ option.label }}
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
                     </div>
                 </div>
 
@@ -6228,9 +6198,10 @@
     <script defer src="assets/js/core-utils.js"></script>
     <script defer src="assets/js/api-utils.js"></script>
     <script defer src="assets/js/acp-provider.js"></script>
-    <script defer src="assets/js/server-client.js"></script>
     <script defer src="assets/js/remote-sync.js"></script>
     <script defer src="assets/js/data-services.js"></script>
+    <script defer src="assets/vendor/js-yaml/dist/js-yaml.min.js"></script>
+    <script defer src="assets/js/mvu.js"></script>
     <script defer src="assets/js/tavern-helper.js"></script>
     <script defer src="assets/js/runtime-services.js"></script>
     <script defer src="assets/js/tts-services.js"></script>

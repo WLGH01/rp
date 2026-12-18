@@ -49,6 +49,8 @@ const libraries = [
       urls: ['https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js'] },
     { name: 'localforage', version: '1.10.0', out: 'localforage/localforage.min.js', license: 'Apache-2.0', usedBy: 'character/index.html',
       urls: ['https://cdn.jsdelivr.net/npm/localforage@1.10.0/dist/localforage.min.js'] },
+    { name: 'js-yaml', version: '4.1.1', out: 'js-yaml/dist/js-yaml.min.js', license: 'MIT', usedBy: 'index.html',
+      urls: ['https://cdn.jsdelivr.net/npm/js-yaml@4.1.1/dist/js-yaml.min.js'] },
     { name: 'jquery', version: '3.7.1', out: 'jquery/jquery.min.js', license: 'MIT', usedBy: 'data-services.js 执行型 HTML iframe 运行时垫片',
       urls: ['https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js'] },
     { name: 'daisyui', version: '4.7.2', out: 'daisyui/daisyui-4.7.2.full.min.css', license: 'MIT', usedBy: 'character/index.html',

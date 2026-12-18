@@ -564,10 +564,26 @@
         signal
     });
 
+    // 主页面在 Vue 编译模板期间并行准备登录状态。
+    const prepareWorkspace = async () => {
+        const mode = await detectServerMode();
+        if (!mode.multitenant) return { mode };
+        const auth = await Promise.allSettled([bootstrap(), fetchMe()]);
+        return { mode, auth };
+    };
+    let pendingWorkspace = typeof document !== 'undefined' && document.currentScript?.hasAttribute('data-workspace')
+        ? prepareWorkspace() : null;
+    const takeWorkspace = () => {
+        const pending = pendingWorkspace;
+        pendingWorkspace = null;
+        return pending || prepareWorkspace();
+    };
+
     window.RPHubServer = Object.freeze({
         apiBase: API_BASE,
         clientId: CLIENT_ID,
         detectServerMode,
+        takeWorkspace,
         bootstrap,
         fetchMe,
         login,

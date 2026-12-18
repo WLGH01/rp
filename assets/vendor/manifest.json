@@ -48,6 +48,15 @@
       "usedBy": "character/index.html"
     },
     {
+      "name": "js-yaml",
+      "version": "4.1.1",
+      "out": "js-yaml/dist/js-yaml.min.js",
+      "source": "https://cdn.jsdelivr.net/npm/js-yaml@4.1.1/dist/js-yaml.min.js",
+      "size": 39513,
+      "license": "MIT",
+      "usedBy": "index.html"
+    },
+    {
       "name": "jquery",
       "version": "3.7.1",
       "out": "jquery/jquery.min.js",

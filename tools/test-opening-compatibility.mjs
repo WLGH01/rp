@@ -86,6 +86,22 @@ test('parseImportedCharacterCard 保留 V2 data.alternate_greetings 并过滤空
     assert.deepEqual(parsed.alternate_greetings, ['开场一：初见', '开场二：夜访']);
 });
 
+test('切换开场白后变量和面板互相独立，存档往返保留手动编辑', () => {
+    const msg = { content: '已编辑', tavernVariables: { stat_data: { hp: 12 } }, uiTemplateBlocks: { top: ['A'] } };
+    cardUtils.applyGreetingSwipe(msg, ['A', 'B'], 0, 1);
+    assert.equal(msg.content, 'B');
+    assert.equal(msg.tavernVariables, undefined);
+    assert.equal(msg.uiTemplateBlocks, undefined);
+    msg.tavernVariables = { stat_data: { hp: 5 } };
+    const saved = JSON.parse(JSON.stringify(msg));
+    cardUtils.applyGreetingSwipe(saved, saved.swipes, 1, 0);
+    assert.equal(saved.content, '已编辑');
+    assert.equal(saved.tavernVariables.stat_data.hp, 12);
+    assert.equal(saved.uiTemplateBlocks.top[0], 'A');
+    cardUtils.applyGreetingSwipe(saved, saved.swipes, 0, 1);
+    assert.equal(saved.tavernVariables.stat_data.hp, 5);
+});
+
 test('buildCharacterCardData 导出 alternate_greetings', () => {
     const exported = cardUtils.buildCharacterCardData({
         name: '清漪',
