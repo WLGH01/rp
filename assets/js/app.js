@@ -1357,8 +1357,8 @@ let removedProviderConfigCleared = false;
                         selectedStoryBranchId.value = activeStoryBranchId.value = session.activeBranchId;
                         chatHistory.value = session.chat.length ? prepareLoadedChatHistoryForDisplay(session.chat)
                             : createInitialChatHistory(currentCharacter.value);
-                        serverClient.acceptChat(session.scopeId, session.revision);
                         classicMemories.value = numberClassicMemories(prepareClassicMemoriesForRuntime(session.memories));
+                        acceptDisplayedSession(session);
                         _classicMemoriesLoaded = true;
                         resetChatRenderWindow();
                         loadGlobalUiTemplateRuntimeForCharacter(currentCharacter.value);
@@ -4497,19 +4497,20 @@ let removedProviderConfigCleared = false;
             await chatHistorySaveQueue;
         };
 
-        const saveMemorySettingsNow = async () => {
+        const saveMemorySettingsNow = async (skipUnchanged = false) => {
             if (!_initComplete) return;
             if (!getMainDb()) await initDB();
-            await setStoredValue('memory_settings', cloneForStorage(memorySettings), { clone: false });
+            await setStoredValue('memory_settings', cloneForStorage(memorySettings), { clone: false, skipUnchanged });
         };
 
         const saveClassicMemoriesNow = async (
             storyScopeId = getCurrentStoryBranchScopeId(),
-            memorySource = classicMemories.value
+            memorySource = classicMemories.value,
+            guardChat = false
         ) => {
             if (!storyScopeId || (!_classicMemoriesLoaded && memorySource === classicMemories.value)) return;
             if (!getMainDb()) await initDB();
-            await setScopedStoredValue('classic_memories', storyScopeId, cloneForStorage(memorySource), { clone: false });
+            await setScopedStoredValue('classic_memories', storyScopeId, cloneForStorage(memorySource), { clone: false, guardChat });
         };
 
         const saveCharactersNow = async () => {
@@ -9378,7 +9379,9 @@ let removedProviderConfigCleared = false;
                     const evictUuid = loadedCharacterLru.splice(candidateIdx, 1)[0];
                     const idx = characters.value.findIndex(c => c && c.uuid === evictUuid);
                     if (idx !== -1 && characters.value[idx] && !characters.value[idx]._summary) {
-                        characters.value[idx] = compactCharacterToSummary(characters.value[idx]);
+                        const summary = compactCharacterToSummary(characters.value[idx]);
+                        serverClient.acceptCardRepresentation(characters.value[idx], summary);
+                        characters.value[idx] = summary;
                     }
                 }
             } finally {
@@ -9412,6 +9415,8 @@ let removedProviderConfigCleared = false;
                 const prevSuspend = suspendCharacterAutoSave;
                 suspendCharacterAutoSave = true;
                 try {
+                    if (full.uuid !== uuid) throw new Error('角色详情标识不匹配');
+                    serverClient.acceptCardRepresentation(characters.value[liveIdx], full);
                     characters.value[liveIdx] = full;
                 } finally {
                     nextTick(() => { suspendCharacterAutoSave = prevSuspend; });
@@ -14709,14 +14714,14 @@ let removedProviderConfigCleared = false;
                 : createInitialChatHistory(char);
         };
 
-        const saveStoryBranchesForCharacter = async (char = currentCharacter.value, branchState = {}) => {
+        const saveStoryBranchesForCharacter = async (char = currentCharacter.value, branchState = {}, guardChat = false) => {
             if (!char?.uuid) return;
             if (!getMainDb()) await initDB();
             await setScopedStoredValue('branches', char.uuid, {
                 version: 1,
                 activeBranchId: branchState.activeBranchId ?? activeStoryBranchId.value,
                 branches: cloneForStorage(branchState.branches ?? storyBranches.value)
-            }, { clone: false });
+            }, { clone: false, guardChat });
         };
 
         const readStoryBranchesForCharacter = async (char) => {
@@ -14762,7 +14767,16 @@ let removedProviderConfigCleared = false;
             resetActiveToolResultContext();
         };
 
-        const saveCurrentStoryBranchState = async (switchEpoch = null) => {
+        const acceptDisplayedSession = session => {
+            serverClient.acceptChat(session.scopeId, session.revision, {
+                // A generated opening still needs its first real save.
+                chat: session.chat.length ? chatHistory.value : undefined,
+                memories: classicMemories.value,
+                branches: session.branches ? storyBranches.value : undefined
+            });
+        };
+
+        const saveCurrentStoryBranchState = async (switchEpoch = null, checkpoint = null) => {
             const char = currentCharacter.value;
             const storyScopeId = getCurrentStoryBranchScopeId();
             if (!char?.uuid || !storyScopeId) return true;
@@ -14779,30 +14793,42 @@ let removedProviderConfigCleared = false;
                     return false;
                 }
             }
-            if (!isCurrentRequest()) return false;
+            if (!isCurrentRequest() || storyScopeId !== getCurrentStoryBranchScopeId()) return false;
             abortConversationBackgroundWork();
             // 同步快照当前角色状态（必须在任何 await 之前抓取）：
             // 切卡时 selectCharacter 会后台异步调用本函数并立即把 chatHistory / classicMemories
             // 切换为新角色数据；若在 await flushPendingChatHistorySave() 之后再读响应式 ref，
             // 会把新角色的记忆/聊天记录错误写回旧角色的 storyScopeId，导致旧角色记忆被覆盖清空。
-            updateCurrentStoryBranchSummary();
-            const historySource = Array.isArray(chatHistory.value) ? [...chatHistory.value] : [];
+            const saved = (name, value) => checkpoint && serverClient.isDisplayedValueSaved(storyScopeId, name, value);
+            if (checkpoint) {
+                checkpoint.scope = storyScopeId;
+                checkpoint.chat = JSON.stringify(chatHistory.value);
+                checkpoint.memories = JSON.stringify(classicMemories.value);
+            }
+            const chatClean = saved('chat', checkpoint?.chat);
+            const memoriesClean = saved('classic_memories', checkpoint?.memories);
+            const branchesClean = chatClean && saved('branches', JSON.stringify(storyBranches.value));
+            if (!branchesClean) updateCurrentStoryBranchSummary();
+            const historySource = !chatClean && Array.isArray(chatHistory.value) ? [...chatHistory.value] : [];
             const classicMemoriesLoadedAtSnapshot = _classicMemoriesLoaded;
-            const classicMemorySource = Array.isArray(classicMemories.value) ? [...classicMemories.value] : [];
-            const branchState = {
+            const classicMemorySource = memoriesClean ? null : checkpoint ? JSON.parse(checkpoint.memories)
+                : Array.isArray(classicMemories.value) ? [...classicMemories.value] : [];
+            const branchState = branchesClean ? null : {
                 activeBranchId: activeStoryBranchId.value,
                 branches: cloneForStorage(storyBranches.value)
             };
             saveGlobalUiTemplateRuntimeForCharacter();
-            await flushPendingChatHistorySave();
-            if (!await saveChatHistoryNow(storyScopeId, historySource)) return false;
-            if (classicMemoriesLoadedAtSnapshot) {
-                await saveClassicMemoriesNow(storyScopeId, classicMemorySource);
+            if (!checkpoint) await flushPendingChatHistorySave();
+            const chatSave = chatClean ? null : saveChatHistoryNow(storyScopeId, historySource);
+            if (checkpoint) checkpoint.saveQueue = chatHistorySaveQueue;
+            if (chatSave && !await chatSave) return false;
+            if (classicMemoriesLoadedAtSnapshot && !memoriesClean) {
+                await saveClassicMemoriesNow(storyScopeId, classicMemorySource, !!checkpoint);
             }
             await Promise.all([
-                saveStoryBranchesForCharacter(char, branchState),
-                saveMemorySettingsNow(),
-                setStoredValue('global_ui_templates', globalUiTemplates.value),
+                branchesClean ? undefined : saveStoryBranchesForCharacter(char, branchState, !!checkpoint),
+                saveMemorySettingsNow(!!checkpoint),
+                setStoredValue('global_ui_templates', globalUiTemplates.value, { skipUnchanged: !!checkpoint }),
                 saveCharactersNow()
             ]);
             return true;
@@ -15146,8 +15172,27 @@ let removedProviderConfigCleared = false;
                 showToast('角色不存在，无法读取聊天记录', 'error');
                 return;
             }
+            const targetId = char.uuid;
+            const switchEpoch = ++_characterSwitchEpoch;
+            const isLatestSwitch = () => switchEpoch === _characterSwitchEpoch;
+            switchingCharacterIndex.value = index;
+            try {
+            const readSession = uuid => {
+                const token = serverClient.beginSessionRead(uuid);
+                const result = serverClient.fetchCharacterSession(uuid, {
+                    forDisplay: true, force: serverAuth.sseStatus !== 'connected'
+                }).then(session => ({ session }), error => ({ error }));
+                return { token, result };
+            };
+            const useSession = serverAuth.enabled && serverClient?.fetchCharacterSession;
+            let pending = useSession && targetId && currentCharacterIndex.value !== index
+                ? readSession(targetId) : null;
             if (char._summary) {
-                char = await ensureCharacterDetailLoaded(index) || characters.value[index];
+                char = await ensureCharacterDetailLoaded(index);
+                if (!isLatestSwitch()) return;
+                if (!char || char._summary || char.uuid !== targetId || characters.value[index]?.uuid !== targetId) {
+                    throw new Error('角色详情已变化，请重新选择');
+                }
             } else {
                 touchLoadedCharacterLru(char.uuid);
                 evictInactiveFullCharacters(char.uuid);
@@ -15161,18 +15206,14 @@ let removedProviderConfigCleared = false;
             }
             clearPendingChatImages();
             clearPendingCardInteraction();
-            const switchEpoch = ++_characterSwitchEpoch;
-            const isLatestSwitch = () => switchEpoch === _characterSwitchEpoch;
-            switchingCharacterIndex.value = index;
-            try {
             await _characterSwitchSavePromise;
-            if (!isLatestSwitch()) return;
+            if (!isLatestSwitch() || serverAuth.syncConflict) return;
 
             if (isConversationBusy.value) {
                 stopGeneration();
                 const stopped = await waitForConversationIdle();
                 if (!isLatestSwitch()) return;
-                await saveChatHistoryNow(getCurrentStoryBranchScopeId(), chatHistory.value);
+                if (!await saveChatHistoryNow(getCurrentStoryBranchScopeId(), chatHistory.value)) return;
                 if (!isLatestSwitch()) return;
                 if (!stopped) {
                     showToast('正在停止生成，请稍后再切换角色卡', 'warning');
@@ -15180,14 +15221,17 @@ let removedProviderConfigCleared = false;
                 }
             }
             await flushPendingChatHistorySave();
-            if (!isLatestSwitch()) return;
+            if (!isLatestSwitch() || serverAuth.syncConflict) return;
             abortUiTemplateUpdate();
             const previousCharacterIndex = currentCharacterIndex.value;
+            const checkpoint = serverAuth.enabled && previousCharacterIndex !== -1 ? {} : null;
             abortClassicBatchExtraction();
             if (previousCharacterIndex !== -1) {
                 if (serverAuth.enabled) {
                     // Keep the old conversation visible if its save conflicts.
-                    if (!await saveCurrentStoryBranchState(switchEpoch)) return;
+                    const saving = saveCurrentStoryBranchState(switchEpoch, checkpoint);
+                    _characterSwitchSavePromise = saving.catch(() => false);
+                    if (!await saving) return;
                 } else {
                     const prevSave = saveCurrentStoryBranchState(switchEpoch).catch(() => {});
                     _characterSwitchSavePromise = _characterSwitchSavePromise.then(() => prevSave, () => prevSave);
@@ -15198,34 +15242,43 @@ let removedProviderConfigCleared = false;
             let branchState;
             let loadedChatHistory;
             let loadedMemories;
+            let loadedSession;
             try {
                 if (!char.uuid) {
                     char.uuid = generateUUID();
                     await saveCharactersNow();
                     if (!isLatestSwitch()) return;
                 }
-                if (serverAuth.enabled && serverClient?.fetchCharacterSession) {
-                    // C/S 服务端模式：单次合并请求（或命中 LRU 缓存秒开）拿齐分支 + 聊天记录 + 记忆
-                    const session = await serverClient.fetchCharacterSession(char.uuid);
+                if (useSession) {
+                    // An SSE update may invalidate the target even after prefetch resolves.
+                    pending ||= readSession(char.uuid);
+                    let result = await pending.result;
                     if (!isLatestSwitch()) return;
-                    serverClient.acceptChat(session.scopeId, session.revision);
+                    if (pending.token.invalidated) {
+                        pending = readSession(char.uuid);
+                        result = await pending.result;
+                        if (!isLatestSwitch()) return;
+                    }
+                    if (result.error) throw result.error;
+                    const session = result.session;
+                    if (pending.token.invalidated || !Array.isArray(session?.chat) ||
+                        !Array.isArray(session.memories) || session.revision == null) {
+                        throw new Error('会话已变化或数据不完整');
+                    }
                     const savedBranches = session?.branches || null;
                     const branches = normalizeStoryBranches(char, savedBranches);
                     const requestedActiveId = String(session?.activeBranchId || savedBranches?.activeBranchId || STORY_BRANCH_MAIN_ID);
                     const activeBranchId = branches.some(branch => branch.id === requestedActiveId)
                         ? requestedActiveId
                         : STORY_BRANCH_MAIN_ID;
-                    if (!savedBranches) {
-                        saveStoryBranchesForCharacter(char, { activeBranchId, branches }).catch(() => {});
+                    if (session.scopeId !== getStoryBranchScopeId(char.uuid, activeBranchId)) {
+                        throw new Error('角色或分支与会话不匹配');
                     }
+                    loadedSession = session;
                     branchState = { activeBranchId, branches };
-                    const rawChat = Array.isArray(session?.chat) ? session.chat : [];
-                    loadedChatHistory = rawChat.length > 0
-                        ? prepareLoadedChatHistoryForDisplay(rawChat)
-                        : createInitialChatHistory(char);
-                    const rawMemories = Array.isArray(session?.memories) ? session.memories : [];
+                    loadedChatHistory = restoreChatMessages(char, session.chat);
                     loadedMemories = {
-                        summaryMemories: numberClassicMemories(prepareClassicMemoriesForRuntime(rawMemories)),
+                        summaryMemories: numberClassicMemories(prepareClassicMemoriesForRuntime(session.memories)),
                         summaryLoaded: true
                     };
                 } else {
@@ -15245,6 +15298,17 @@ let removedProviderConfigCleared = false;
                 return;
             }
 
+            if (serverAuth.syncConflict || characters.value[index]?.uuid !== char.uuid ||
+                (targetId && targetId !== char.uuid) ||
+                previousCharacterIndex !== currentCharacterIndex.value ||
+                (checkpoint && (checkpoint.scope !== getCurrentStoryBranchScopeId() ||
+                    checkpoint.saveQueue !== chatHistorySaveQueue ||
+                    checkpoint.chat !== JSON.stringify(chatHistory.value) ||
+                    checkpoint.memories !== JSON.stringify(classicMemories.value) ||
+                    isConversationBusy.value || chatHistorySaveTimer || storyBranchSwitching.value))) {
+                showToast('当前会话已变化，已保留原会话，请重新切换', 'warning');
+                return;
+            }
             _isApplyingCharacterScopedData = true;
             currentCharacterIndex.value = index;
             storyBranches.value = branchState.branches;
@@ -15257,6 +15321,10 @@ let removedProviderConfigCleared = false;
             chatHistory.value = loadedChatHistory;
             classicMemories.value = loadedMemories.summaryMemories;
             _classicMemoriesLoaded = loadedMemories.summaryLoaded;
+            if (loadedSession) {
+                acceptDisplayedSession(loadedSession);
+                if (!loadedSession.branches) saveStoryBranchesForCharacter(char, branchState).catch(() => {});
+            }
 
             // Load Character Specific Data
             applyCharacterScopedResources(char);
@@ -15294,10 +15362,16 @@ let removedProviderConfigCleared = false;
             }
 
             const saveLastActiveChar = () => setStoredValue('last_active_char', serverAuth.enabled ? char.uuid : index).catch(() => {});
-            _characterSwitchSavePromise = _characterSwitchSavePromise.then(saveLastActiveChar, saveLastActiveChar);
+            // The server adapter already batches and orders settings independently.
+            if (serverAuth.enabled) saveLastActiveChar();
+            else _characterSwitchSavePromise = _characterSwitchSavePromise.then(saveLastActiveChar, saveLastActiveChar);
             if (typeof syncTavernHelperRuntime === 'function') syncTavernHelperRuntime();
             tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.CHAT_CHANGED, char?.uuid || String(index));
             return isLatestSwitch();
+            } catch (error) {
+                console.error('Character switch failed:', error);
+                if (isLatestSwitch()) showToast('角色切换失败，请检查同步状态后重试', 'error');
+                return false;
             } finally {
                 if (isLatestSwitch()) switchingCharacterIndex.value = -1;
             }
@@ -17498,7 +17572,7 @@ let removedProviderConfigCleared = false;
                     const [detail, snapshot] = await Promise.all([
                         ensureCharacterDetailLoaded(currentCharacterIndex.value),
                         serverAuth.enabled && char.uuid && serverClient?.fetchCharacterSession
-                            ? serverClient.fetchCharacterSession(char.uuid).catch(() => null)
+                            ? serverClient.fetchCharacterSession(char.uuid, { forDisplay: true }).catch(() => null)
                             : null
                     ]);
                     char = detail || char;
@@ -17513,7 +17587,6 @@ let removedProviderConfigCleared = false;
                             session = snapshot;
                             storyBranches.value = state.branches;
                             activeStoryBranchId.value = state.activeBranchId;
-                            serverClient.acceptChat(session.scopeId, session.revision);
                             chatHistory.value = restoreChatMessages(char, session.chat);
                         }
                     }
@@ -17543,6 +17616,7 @@ let removedProviderConfigCleared = false;
 
                 if (session) {
                     classicMemories.value = numberClassicMemories(prepareClassicMemoriesForRuntime(session.memories));
+                    acceptDisplayedSession(session);
                     _classicMemoriesLoaded = true;
                 } else {
                     await loadCharacterMemories(getStoryBranchScopeId(char.uuid), ' on restore');

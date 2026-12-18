@@ -20,7 +20,7 @@
                 return null;
             }),
             batch.has('settings') && client.readBundle(),
-            reloadSession && client.fetchCharacterSession(id, { force: true })
+            reloadSession && client.fetchCharacterSession(id, { force: true, forDisplay: true })
         ]);
         if (!valid()) return false;
         await apply({ id, cards, detail, bundle, session });

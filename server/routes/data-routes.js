@@ -170,6 +170,13 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
             }
             if (req.method === 'PUT') {
                 const body = await readJsonBody(req, config.maxJsonBodyBytes);
+                // Switching can skip an unchanged chat PUT. Check its revision
+                // alongside dependent writes without resending the full history.
+                if (name !== 'chat' && body?.expectedChatRevision != null) {
+                    const branch = name === 'branches' && body.data?.activeBranchId;
+                    const chatScope = branch && branch !== 'main' ? scopeId + '::branch::' + branch : scopeId;
+                    dataRepo.checkRevision(uid, 'chat', chatScope, body.expectedChatRevision);
+                }
                 let resMeta;
                 if (name === 'chat') resMeta = dataRepo.saveChatMessages(uid, scopeId, body?.data ?? body, req.headers['if-match']);
                 else if (name === 'classic_memories') resMeta = dataRepo.saveMemories(uid, scopeId, body?.data ?? body);

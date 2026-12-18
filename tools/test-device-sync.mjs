@@ -75,7 +75,12 @@ try {
     assert.equal(page.data.length, 1);
     assert.equal(page.data[0].content, 'two');
     await b.adapter.getScopedStoredValue('chat', scope, { adopt: true });
+    const guarded = { guardChat: true };
+    await b.adapter.setScopedStoredValue('classic_memories', scope, [], guarded);
+    await b.adapter.setScopedStoredValue('branches', 'b', { activeBranchId: 'demo' }, guarded);
     await save(a, ['one', 'two', 'three', 'four']);
+    await assert.rejects(b.adapter.setScopedStoredValue('classic_memories', scope, [], guarded), { status: 409 });
+    await assert.rejects(b.adapter.setScopedStoredValue('branches', 'b', { activeBranchId: 'demo' }, guarded), { status: 409 });
     await b.adapter.getScopedStoredValue('chat', scope); // export should not rebase a stale edit
     await assert.rejects(save(b, ['outdated']), { status: 409 });
     assert.equal((await a.adapter.getScopedStoredValue('chat', scope)).length, 4);
