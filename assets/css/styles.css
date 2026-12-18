@@ -3479,6 +3479,73 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
     box-shadow: var(--shadow-1);
 }
 
+/* 生图与语音设置 */
+.media-settings {
+    --media-accent: #08776c;
+    padding: clamp(12px, 2vw, 22px);
+    background: var(--c-canvas);
+    overflow-wrap: anywhere;
+}
+#settings-section-tts .media-settings { --media-accent: #be3459; }
+.media-panel { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.media-settings, .media-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+.media-settings .generation-setting-card {
+    min-width: 0;
+    justify-content: flex-start;
+    border-color: var(--c-border);
+    padding: 14px;
+}
+.media-settings .text-gray-400 { color: var(--c-text-3); }
+.media-switch {
+    display: flex;
+    background: var(--c-raised);
+    border: 1px solid var(--c-border);
+    padding: 4px;
+    border-radius: 14px;
+}
+.media-switch button {
+    flex: 1;
+    padding: 9px 0;
+    font-size: clamp(12px, 1.5vw, 14px);
+    color: var(--c-text-2);
+    font-weight: 600;
+    border-radius: 10px;
+}
+.media-switch button:hover { background: var(--c-surface); }
+.media-switch button[aria-pressed="true"] {
+    color: white;
+    background: var(--media-accent);
+    box-shadow: var(--shadow-1);
+}
+.media-fold {
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-md);
+    background: var(--c-surface);
+}
+.media-fold summary {
+    padding: 14px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--c-text);
+}
+.media-fold summary::marker { color: var(--media-accent); }
+.media-fold .generation-setting-card { border: 0; padding-top: 4px; box-shadow: none; }
+.media-model {
+    display: inline-block;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: var(--c-raised);
+    color: var(--c-text);
+}
+@media (min-width: 768px) {
+    .media-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 /* --- 记忆：压缩前后对照与摘要分块 --- */
 .memory-summary + .memory-summary {
     padding-top: 16px;

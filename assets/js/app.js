@@ -4006,6 +4006,8 @@ let removedProviderConfigCleared = false;
         // 5 个分组：用户 / API 连接与服务 / 生图 / TTS 语音 / 高级。
         // 默认只展开前两个——设置项太多，全展开时找一项要滚很久；
         // 用户重新加载页面后不应被折叠状态「藏」住配置，所以不持久化。
+        const imagePanel = ref('common');
+        const voicePanel = ref('service');
         const settingsSectionOpen = reactive({
             user: true,
             api: true,
@@ -4736,6 +4738,7 @@ let removedProviderConfigCleared = false;
                 if (tts?.PROVIDERS && !tts.PROVIDERS.some(item => item.value === settings.ttsProvider)) {
                     settings.ttsProvider = tts.DEFAULTS?.ttsProvider || 'minimax';
                 }
+                settings.ttsMinimaxModel = tts.normalizeMinimaxModel(settings.ttsMinimaxModel);
                 // 历史图缓存条数上限：老存档没有这个键，默认 2 万条。
                 // 范围收在 100 ~ 200000（下界保证还能用，上界避免手滑输入把快照顶爆）。
                 settings.imageCacheMaxEntries = Math.max(100, Math.min(200000,
@@ -5206,6 +5209,9 @@ let removedProviderConfigCleared = false;
         const ttsVoiceOptions = computed(() => tts.listVoices(settings));
         const ttsGsvSpeakerOptions = computed(() => (Array.isArray(settings.ttsGsvSpeakers) ? settings.ttsGsvSpeakers : []).map(String));
         // MiMo 专用：输出格式 + 可选的「角色名」候选（来自角色库，用于音色设计与导演演绎）。
+        const ttsMimoModel = computed(() => tts.MIMO_MODEL_BY_KIND[
+            tts.resolveMimoVoice(settings, settings.ttsMimoVoice).kind
+        ]);
         const ttsMimoFormatOptions = computed(() => tts.MIMO_FORMATS.map(item => ({ value: item.value, label: item.label })));
         const ttsMimoCharacterOptions = computed(() => (Array.isArray(characters.value) ? characters.value : [])
             .map(item => String(item?.name || '').trim())
@@ -17908,7 +17914,7 @@ let removedProviderConfigCleared = false;
             apiStatus, apiLatency, imageGenStatus, imageGenLatency, checkAllStatuses, // Status Exports
             toggleAutoImageGen, setWorldInfoEnabled, handleGeneratedImageReroll,
             // TTS 语音：设置页分区折叠 + 四种服务的参数与朗读控制
-            settingsSectionOpen, toggleSettingsSection,
+            settingsSectionOpen, toggleSettingsSection, imagePanel, voicePanel, ttsMimoModel,
             ttsState, ttsProviderOptions, ttsVoiceOptions, ttsGsvSpeakerOptions,
             ttsMinimaxModelOptions, ttsMinimaxHostOptions, ttsMinimaxLangOptions,
             ttsMinimaxFormatOptions, ttsGsvLangOptions, ttsGsvSplitOptions, ttsGsvMediaTypeOptions,

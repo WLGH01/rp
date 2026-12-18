@@ -2580,10 +2580,19 @@
                         </div>
                         <div id="settings-section-image" class="settings-collapse" :class="{ 'is-open': settingsSectionOpen.image }" :aria-hidden="!settingsSectionOpen.image" :inert="!settingsSectionOpen.image">
                             <div class="settings-collapse__inner">
-                        <div class="p-6 space-y-6 settings-collapse__content">
-                                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div class="media-settings settings-collapse__content">
+                                    <div class="media-grid">
+                                        <!-- Image Provider -->
+                                        <div class="generation-setting-card">
+                                            <label
+                                                class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">生图方式</label>
+                                            <custom-select v-model="settings.imageProvider" :options="imageProviderOptions"
+                                                button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
+                                                menu-class="text-sm">
+                                            </custom-select>
+                                        </div>
                                         <!-- Saved Image Endpoints (多地址管理) -->
-                                        <div class="generation-setting-card md:col-span-2 bg-gradient-to-r from-teal-50/40 via-cyan-50/30 to-sky-50/40 border-teal-100">
+                                        <div class="generation-setting-card bg-gradient-to-r from-teal-50/40 via-cyan-50/30 to-sky-50/40 border-teal-100">
                                             <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
                                                 <label class="text-xs font-bold text-teal-800 uppercase tracking-wider flex items-center gap-1.5">
                                                     <svg class="w-4 h-4 text-teal-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path></svg>
@@ -2605,7 +2614,7 @@
                                                 </div>
                                             </div>
                                             <div class="flex items-center gap-2">
-                                                <div class="flex-1">
+                                                <div class="flex-1 min-w-0">
                                                     <custom-select :model-value="activeImageEndpointId" @update:model-value="selectImageEndpoint" :options="savedImageEndpointOptions"
                                                         button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100 bg-white shadow-sm"
                                                         menu-class="text-sm">
@@ -2613,244 +2622,21 @@
                                                 </div>
                                             </div>
                                             <p class="mt-2 text-xs text-gray-500 leading-relaxed">
-                                                支持保存多个不同的生图服务（如本地 Forge、直连 7860、远端 NAI 等）。<span class="font-bold text-teal-700">每个预设自带一套出图参数</span>（生图风格、版本、比例、SD 底模/步数/CFG/采样器/调度器/LoRA/提示词/自定义分辨率），切换时一并载入，改动也只影响当前选中的预设。
+                                                预设保存连接信息、画风与出图参数。切换时会载入整套配置。
                                             </p>
                                         </div>
-
-                                        <!-- Image Provider -->
-                                        <div class="generation-setting-card">
-                                            <label
-                                                class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">生图方式</label>
-                                            <custom-select v-model="settings.imageProvider" :options="imageProviderOptions"
-                                                button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
-                                                menu-class="text-sm">
-                                            </custom-select>
-                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                Nai2API (RP HUB 网关) 走作者套壳的异步任务轮询；NovelAI 官方 API 直连 image.novelai.net（Bearer 鉴权，返回 ZIP）；Stable Diffusion 走 Forge/A1111 的 sdapi；ComfyUI 提交「API 格式」工作流。
-                                            </p>
-                                        </div>
-
-                                        <!-- Image API Base URL -->
-                                        <div class="generation-setting-card">
-                                            <label
-                                                class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">生图接口地址</label>
-                                            <input v-model="settings.imageGenBaseUrl" type="text"
-                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm"
-                                                :placeholder="isComfyProvider ? 'http://127.0.0.1:8188' : (isSdProvider ? 'http://127.0.0.1:7860' : (isNaiOfficialProvider ? '留空 = https://image.novelai.net' : 'https://你的生图服务地址'))">
-                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">留空则不启用自动生图，应用不会访问任何内置生图服务。</p>
-                                            <p v-if="isComfyProvider" class="mt-2 text-xs text-amber-600 leading-relaxed">
-                                                ComfyUI 直连需要跨域许可：给 ComfyUI 加 <code class="px-1 rounded bg-amber-50">--enable-cors-header</code> 启动参数，或在本站 nginx 里做一层反代后填本站地址。
-                                            </p>
-                                        </div>
-
-                                        <!-- Image Key -->
-                                        <div
-                                            class="generation-setting-card">
-                                            <label
-                                                class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">
-                                                {{ isSdProvider ? 'API 鉴权（可选）' : (isComfyProvider ? '鉴权（可选，暂不支持）' : (isNaiOfficialProvider ? '官方 Access Token' : '自动生图密钥')) }}</label>
-                                            <input v-model="settings.imageGenKey" type="password"
-                                                :disabled="isComfyProvider"
-                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm disabled:bg-gray-50 disabled:text-gray-400"
-                                                :placeholder="isSdProvider ? 'user:password（服务端启用 --api-auth 时填）' : (isComfyProvider ? 'ComfyUI 默认无需鉴权' : (isNaiOfficialProvider ? 'pst 开头的 token（novelai.net 账户设置里获取）' : '你的生图服务密钥'))">
-                                            <p v-if="isNaiOfficialProvider" class="mt-2 text-xs text-amber-600 leading-relaxed">
-                                                官方 API 用 <code class="px-1 rounded bg-amber-50">Authorization: Bearer</code> 鉴权，token 以 <code class="px-1 rounded bg-amber-50">pst</code> 开头，在 NovelAI 账户设置的 Persistent Token 里获取。浏览器直连会受 CORS 限制，如报错可在本站 nginx 加一层反代到 image.novelai.net。
-                                            </p>
-                                        </div>
-
-                                        <!-- Image Model (NovelAI RP Hub gateway only) -->
-                                        <div v-if="isNaiProvider" class="generation-setting-card">
-                                            <label
-                                                class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">生图版本</label>
-                                            <custom-select v-model="settings.imageModel" :options="imageModelOptions"
-                                                button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
-                                                menu-class="text-sm">
-                                            </custom-select>
-                                        </div>
-
-                                        <!-- Nai2API (RP HUB 网关) 出图参数：这些值是直接写进生图 URL 的，
-                                             以前硬编码在正则里（steps=40 + 一条旧负面词），界面上看不到也改不了。 -->
-                                        <div v-if="isNaiProvider" class="generation-setting-card">
-                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">迭代步数</label>
-                                            <input v-model.number="settings.naiGatewaySteps" type="number" min="1" max="50"
-                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
-                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                网关默认 28；超过 28 步会进入更高扣费档位。
-                                            </p>
-                                        </div>
-                                        <div v-if="isNaiProvider" class="generation-setting-card">
-                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">提示词引导强度</label>
-                                            <input v-model.number="settings.naiGatewayScale" type="number" min="1" max="20" step="0.5"
-                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
-                                        </div>
-                                        <div v-if="isNaiProvider" class="generation-setting-card">
-                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">引导重缩放（CFG Rescale）</label>
-                                            <input v-model.number="settings.naiGatewayCfg" type="number" min="0" max="1" step="0.05"
-                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
-                                        </div>
-                                        <div v-if="isNaiProvider" class="generation-setting-card">
-                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">采样器</label>
-                                            <custom-select v-model="settings.naiGatewaySampler" :options="naiGatewaySamplerOptions"
-                                                button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
-                                                menu-class="text-sm">
-                                            </custom-select>
-                                        </div>
-                                        <div v-if="isNaiProvider" class="generation-setting-card">
-                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">噪声计划</label>
-                                            <custom-select v-model="settings.naiGatewayNoiseSchedule" :options="naiGatewayNoiseScheduleOptions"
-                                                button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
-                                                menu-class="text-sm">
-                                            </custom-select>
-                                        </div>
-                                        <div v-if="isNaiProvider" class="generation-setting-card md:col-span-2">
-                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">负面提示词（网关）</label>
-                                            <textarea v-model="settings.naiGatewayNegativePrompt" rows="3"
-                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm resize-y custom-scrollbar"
-                                                placeholder="留空 = 用内置默认负面词（与官方那条同一份）"></textarea>
-                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                这里是写进生图 URL 的 <code class="px-1 rounded bg-amber-50">negative</code> 参数，留空即用内置默认。
-                                                它与官方面板的「附加负面提示词」共用同一份默认文本；<span class="font-bold">要让两边完全一致，两处都留空（或贴同一段文本）即可</span>。
-                                            </p>
-                                        </div>
-
-                                        <!-- NovelAI 官方 API 专用 -->
-                                        <div v-if="isNaiOfficialProvider" class="generation-setting-card">
-                                            <label
-                                                class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">官方模型</label>
-                                            <custom-select v-model="settings.naiOfficialModel" :options="naiOfficialModelOptions"
-                                                button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
-                                                menu-class="text-sm">
-                                            </custom-select>
-                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                V4 / V4.5 / V5 走官方当前的 <code class="px-1 rounded bg-gray-50">params_version 4</code> 参数表：
-                                                UC 预设发 <code class="px-1 rounded bg-gray-50">ucPresetId</code>、质量标签发
-                                                <code class="px-1 rounded bg-gray-50">qualityPresetId</code>（与官方网页端一致）；
-                                                V3 / Furry V3 仍走旧字段。
-                                            </p>
-                                        </div>
-
-                                        <!-- Forge UI Preset（架构档位）：SDXL ↔ Anima 就是在这里切。
-                                             只在服务端确实是 Forge 时显示（A1111 没有这套机制）。 -->
-                                        <div v-if="isSdProvider && (sdCapabilities.isForge || sdCapabilities.uiPresets.length)" class="generation-setting-card md:col-span-2">
-                                            <div class="flex items-center justify-between gap-2 mb-2">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider">UI Preset（架构档位）</label>
-                                                <button type="button" @click="refreshSdCapabilities(true)"
-                                                    class="px-2 py-0.5 text-xs font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md active:scale-95 transition-all shrink-0 flex items-center gap-1">
-                                                    <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
-                                                    拉取
-                                                </button>
-                                            </div>
-                                            <div class="flex flex-wrap items-end gap-2">
-                                                <div class="flex-1 min-w-[200px]">
-                                                    <custom-select v-model="sdUiPresetModel" :options="sdUiPresetOptions"
-                                                        button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
-                                                        menu-class="text-sm">
-                                                    </custom-select>
-                                                </div>
-                                                <button type="button" @click="applySdPresetFromServer"
-                                                    :disabled="!settings.sdUiPreset"
-                                                    class="px-2.5 py-1.5 text-xs font-bold text-teal-700 bg-white hover:bg-teal-50 border border-teal-200 rounded-lg active:scale-95 transition-all shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
-                                                    title="把 Forge 为这个档位保存的底模与 VAE/Text Encoder 一键填进来">
-                                                    套用服务端配置
-                                                </button>
-                                            </div>
-                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                Forge 的架构档位。切到 <span class="font-bold text-teal-700">Anima</span> / Qwen-Image 这类架构时，
-                                                <span class="font-bold">光换底模跑不起来</span>——它们还需要挂 VAE 与 Text Encoder（下面两项）。
-                                                最省事的做法：选好档位后点<span class="font-bold text-teal-700">「套用服务端配置」</span>，
-                                                直接沿用你在 Forge 界面里为该档位存好的那一套。
-                                            </p>
-                                            <p class="mt-1 text-xs text-gray-400 leading-relaxed">
-                                                选「不切换」则完全不干预服务端的当前档位。
-                                                <span v-if="!sdCapabilities.uiPresets.length" class="text-amber-600">尚未拉到服务端档位清单，当前显示的是内置兜底清单，请点「拉取」。</span>
-                                            </p>
-                                        </div>
-
-                                        <!-- SD Model (SD only) -->
-                                        <div v-if="isSdProvider" class="generation-setting-card">
-                                            <div class="flex items-center justify-between gap-2 mb-2">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider">SD 底模</label>
-                                                <button type="button" @click="refreshSdCapabilities(true)"
-                                                    class="px-2 py-0.5 text-xs font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md active:scale-95 transition-all shrink-0 flex items-center gap-1">
-                                                    <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
-                                                    拉取
-                                                </button>
-                                            </div>
-                                            <custom-select v-model="settings.sdModel" :options="sdModelOptions"
-                                                button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
-                                                menu-class="text-sm">
-                                            </custom-select>
-                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                {{ sdCapabilities.loaded ? ('已加载 ' + sdCapabilities.models.length + ' 个可用底模') : (sdCapabilities.error || '点击右上角「拉取」获取本地已安装模型') }}
-                                            </p>
-                                        </div>
-
-                                        <!-- SD VAE (SD only)：默认不使用，需要外挂 VAE 的模型再选 -->
-                                        <div v-if="isSdProvider" class="generation-setting-card">
-                                            <div class="flex items-center justify-between gap-2 mb-2">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider">VAE（可选）</label>
-                                                <button type="button" @click="refreshSdCapabilities(true)"
-                                                    class="px-2 py-0.5 text-xs font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md active:scale-95 transition-all shrink-0 flex items-center gap-1">
-                                                    <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
-                                                    拉取
-                                                </button>
-                                            </div>
-                                            <custom-select v-model="settings.sdVae" :options="sdVaeOptions"
-                                                button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
-                                                menu-class="text-sm">
-                                            </custom-select>
-                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                默认「不使用」，即不向服务端下发 VAE，模型自带的 VAE 照常生效。需要外挂 VAE 的底模（如部分 SD1.5/SDXL 模型）再在这里选一个，仅对本次生成生效并随预设一起保存。
-                                                <span v-if="sdCapabilities.loaded && !sdCapabilities.vaes.length" class="text-amber-600">服务端未返回任何 VAE，请确认 Forge 的 models/VAE 目录。</span>
-                                            </p>
-                                        </div>
-
-                                        <!-- Forge Text Encoder（多选）：Anima / Qwen-Image 这类架构必需。
-                                             以前这个列表被代码主动剔除（当成 VAE 的噪声），界面上根本选不到。 -->
-                                        <div v-if="isSdProvider && (sdCapabilities.isForge || sdCapabilities.textEncoders.length)" class="generation-setting-card">
-                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">Text Encoder（多选 · Forge）</label>
-                                            <div v-if="!sdTextEncoderOptions.length" class="text-xs text-gray-400 leading-relaxed">
-                                                服务端未返回任何 Text Encoder（Forge 的 models/text_encoder 目录为空）。
-                                            </div>
-                                            <div v-else class="flex flex-wrap gap-2">
-                                                <button v-for="option in sdTextEncoderOptions" :key="option.value"
-                                                    type="button"
-                                                    @click="toggleSdTextEncoder(option.value)"
-                                                    :title="option.value"
-                                                    :class="['px-2.5 py-1 text-xs rounded-lg border transition-all active:scale-95',
-                                                        isSdTextEncoderSelected(option.value)
-                                                            ? 'bg-teal-600 border-teal-600 text-white font-bold shadow-sm'
-                                                            : 'bg-white border-gray-200 text-gray-600 hover:border-teal-300 hover:text-teal-700']">
-                                                    {{ option.label }}
-                                                </button>
-                                            </div>
-                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                Anima / Qwen-Image 这类架构<span class="font-bold text-teal-700">必须</span>挂上 Text Encoder（如
-                                                <code class="px-1 rounded bg-gray-50">qwen_3_06b_base.safetensors</code>），否则加载会直接失败。
-                                                可多选。选了 Text Encoder 后，VAE 会与它一起按「附加模块」整份下发（Forge 的 sd_vae 装不下 Text Encoder）。
-                                            </p>
-                                        </div>
-
-                                        <!-- Forge Shift / Distilled CFG Scale：同一个滑杆，语义随架构变。
-                                             该架构在 Forge 里不显示这个滑杆时（sd / qwen）整块隐藏。 -->
-                                        <div v-if="isSdProvider && sdPresetExtraInfo" class="generation-setting-card">
-                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">
-                                                {{ sdPresetExtraInfo.label }}
-                                            </label>
-                                            <input v-model="settings.sdPresetExtra" type="number"
-                                                :min="sdPresetExtraInfo.min" :max="sdPresetExtraInfo.max" :step="sdPresetExtraInfo.step"
-                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
-                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                留空 = 不干预（沿用服务端设置）。切换档位时会自动带成该架构的 Forge 默认值
-                                                （当前 <span class="font-bold text-teal-700">{{ sdPresetExtraInfo.default }}</span>），之后可自由改。
-                                                在 Forge 里它与「{{ sdPresetExtraInfo.label }}」是同一个滑杆，下发的是
-                                                <code class="px-1 rounded bg-gray-50">distilled_cfg_scale</code>。
-                                            </p>
-                                        </div>
-
+                                    </div>
+                                    <div class="media-switch" role="group" aria-label="生图设置分组">
+                                        <button type="button" :aria-pressed="imagePanel === 'common'" @click="imagePanel = 'common'">常用</button>
+                                        <button type="button" :aria-pressed="imagePanel === 'service'" @click="imagePanel = 'service'">服务连接</button>
+                                        <button type="button" :aria-pressed="imagePanel === 'prompt'" @click="imagePanel = 'prompt'">提示词</button>
+                                        <button type="button" :aria-pressed="imagePanel === 'advanced'" @click="imagePanel = 'advanced'">高级参数</button>
+                                    </div>
+                                    <div v-show="imagePanel === 'common'" class="media-panel">
+                                    <div class="media-grid">
                                         <!-- Image Style -->
                                         <div
-                                            class="generation-setting-card">
+                                            class="generation-setting-card md:col-span-2">
                                             <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
                                                 <label
                                                     class="block text-xs font-bold text-gray-500 uppercase tracking-wider">生图风格</label>
@@ -2878,11 +2664,9 @@
                                                 class="mt-3 w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm resize-y custom-scrollbar"
                                                 placeholder="输入自定义画师串"></textarea>
                                             <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                自定义画师串可存成命名预设（例如「可爱风格」显示为<span class="font-bold text-teal-700">可爱风格(自定义)</span>）。
-                                                预设全局通用，四种生图方式都能选到；<span class="font-bold text-teal-700">只有自己保存的预设能删除</span>，内置风格不可删除。
+                                                自定义风格跨服务通用，例如「可爱风格(自定义)」。只有自己保存的预设能删除。
                                             </p>
                                         </div>
-
                                         <!-- Image Size：官方方式用「分辨率」档位（带免费/扣费标记与 64 对齐），
                                              这里再摆一个语义比例会与之冲突，故官方方式下隐藏。 -->
                                         <div
@@ -2907,66 +2691,56 @@
                                             </custom-select>
                                             <!-- 注释：说明这个数字到底在控制什么，以及它为什么不跟着生图预设走 -->
                                             <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                控制<span class="font-bold text-teal-700">每一次 AI 回复要插入几张插图</span>（2–8 张），会写进自动生图规则一并生效。
-                                                与生图服务、画风、比例无关，属于<span class="font-bold text-teal-700">本机的操作习惯</span>，不随「生图预设配置」的切换而改变；实际张数仍受服务端额度/队列限制，失败的可点 ↻ 重出。
+                                                设置每一次 AI 回复要插入几张插图，不随「生图预设配置」的切换而改变。失败可点 ↻ 重出。
                                             </p>
                                         </div>
+                                        <!-- Image Model (NovelAI RP Hub gateway only) -->
+                                        <div v-if="isNaiProvider" class="generation-setting-card">
+                                            <label
+                                                class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">生图版本</label>
+                                            <custom-select v-model="settings.imageModel" :options="imageModelOptions"
+                                                button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
+                                                menu-class="text-sm">
+                                            </custom-select>
+                                        </div>
 
-                                        <!-- Image Worldbook Version -->
-                                        <div class="generation-setting-card">
-                                            <div class="flex items-center justify-between gap-2 mb-2">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider">生图世界书版本</label>
-                                                <span class="text-[11px] font-medium text-teal-700 bg-teal-50 border border-teal-100 px-2 py-0.5 rounded-full">
-                                                    当前匹配：{{ activeImageWorldbookRuleLabel }}
-                                                </span>
-                                            </div>
-                                            <custom-select v-model="settings.imageWorldbookVersion" :options="imageWorldbookVersionOptions"
+                                        <!-- NovelAI 官方 API 专用 -->
+                                        <div v-if="isNaiOfficialProvider" class="generation-setting-card">
+                                            <label
+                                                class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">官方模型</label>
+                                            <custom-select v-model="settings.naiOfficialModel" :options="naiOfficialModelOptions"
                                                 button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
                                                 menu-class="text-sm">
                                             </custom-select>
                                             <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                <span class="font-bold text-teal-700">修改版 Plus</span>按当前段落核对人物、衣着和动作，不强制凑标签。修改版强调信息量下限，原版保留原有写法。切换版本后对新生成的提示词生效。
+                                                V4 / V4.5 / V5 走官方当前的 <code class="px-1 rounded bg-gray-50">params_version 4</code> 参数表：
+                                                UC 预设发 <code class="px-1 rounded bg-gray-50">ucPresetId</code>、质量标签发
+                                                <code class="px-1 rounded bg-gray-50">qualityPresetId</code>（与官方网页端一致）；
+                                                V3 / Furry V3 仍走旧字段。
                                             </p>
                                         </div>
 
-                                        <!-- Image Tag Lexicon Worldbook Toggle -->
-                                        <div class="generation-setting-card md:col-span-2">
-                                            <label class="flex items-center justify-between gap-3 text-left cursor-pointer group">
-                                                <span class="text-sm font-medium text-gray-700 group-hover:text-gray-900 transition-colors">
-                                                    生图 Tag 词典世界书（《生图Tag词典》）
-                                                </span>
-                                                <div class="relative inline-flex flex-none items-center">
-                                                    <input type="checkbox" v-model="settings.imageTagLexiconEnabled" class="settings-toggle-input sr-only">
-                                                    <div class="settings-toggle settings-toggle--teal"></div>
-                                                </div>
-                                            </label>
+                                        <!-- SD Model (SD only) -->
+                                        <div v-if="isSdProvider" class="generation-setting-card">
+                                            <div class="flex items-center justify-between gap-2 mb-2">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider">SD 底模</label>
+                                                <button type="button" @click="refreshSdCapabilities(true)"
+                                                    class="px-2 py-0.5 text-xs font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md active:scale-95 transition-all shrink-0 flex items-center gap-1">
+                                                    <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
+                                                    拉取
+                                                </button>
+                                            </div>
+                                            <custom-select v-model="settings.sdModel" :options="sdModelOptions"
+                                                button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
+                                                menu-class="text-sm">
+                                            </custom-select>
                                             <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                开启后，启用「自动生图」时会同步注入《生图Tag词典》世界书（并随当前模型自动切换 NovelAI / SDXL / Anima 词典）；关闭后不再注入该词典世界书，可节省上下文 Token 或改用自定义词典。
+                                                {{ sdCapabilities.loaded ? ('已加载 ' + sdCapabilities.models.length + ' 个可用底模') : (sdCapabilities.error || '点击右上角「拉取」获取本地已安装模型') }}
                                             </p>
                                         </div>
 
-                                        <!-- 附加正面提示词：四条生图链路共用（第 82 条） -->
-                                        <div class="generation-setting-card md:col-span-2">
-                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">附加正面提示词（可选 · 四种生图方式共用）</label>
-                                            <textarea v-model="settings.sdPromptPrefix" rows="2"
-                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm resize-y custom-scrollbar"
-                                                placeholder="追加在画师串之后、角色标签之前（如：year 2025, realistic, 4k）"></textarea>
-                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                最终提示词的结构是<span class="font-bold text-teal-700">画师串 → 附加前缀 → 角色标签</span>，
-                                                四种方式都生效。网关（Nai2API）没有单独的前缀参数，这里是把它并进 artist 一并下发，
-                                                所以网关与官方 API 收到的提示词结构一致（以前这个框只在 SD 面板里显示，官方/网关的用户看不到也改不了）。
-                                            </p>
-                                        </div>
                                     </div>
-
-                                    <!-- Stable Diffusion 专用参数 -->
-                                    <div v-if="isSdProvider" class="mt-6 pt-6 border-t border-gray-100 space-y-4">
-                                        <div class="flex items-center justify-between gap-3">
-                                            <h5 class="text-xs font-bold text-gray-500 uppercase tracking-wider">Stable Diffusion 参数</h5>
-                                            <span class="text-xs text-gray-400" v-if="settings.sdCustomSizeEnabled">使用自定义分辨率</span>
-                                            <span class="text-xs text-gray-400" v-else>尺寸沿用上面的「生图比例」</span>
-                                        </div>
-
+                                        <div v-if="isSdProvider">
                                         <!-- SD 分辨率：可切到自定义宽高，按比例出图 -->
                                         <div class="generation-setting-card">
                                             <label class="flex items-center justify-between gap-3 text-left cursor-pointer group">
@@ -3011,64 +2785,8 @@
                                                 </p>
                                             </div>
                                         </div>
-
-                                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                            <div class="generation-setting-card">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">采样步数</label>
-                                                <input v-model.number="settings.sdSteps" type="number" min="1" max="150"
-                                                    class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
-                                            </div>
-                                            <div class="generation-setting-card">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">CFG Scale</label>
-                                                <input v-model.number="settings.sdCfgScale" type="number" min="1" max="30" step="0.5"
-                                                    class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
-                                            </div>
-                                            <div class="generation-setting-card">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">采样器</label>
-                                                <custom-select v-model="settings.sdSampler" :options="sdSamplerOptions"
-                                                    button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
-                                                    menu-class="text-sm">
-                                                </custom-select>
-                                            </div>
-                                            <div class="generation-setting-card">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">调度器</label>
-                                                <custom-select v-model="settings.sdScheduler" :options="sdSchedulerOptions"
-                                                    button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
-                                                    menu-class="text-sm">
-                                                </custom-select>
-                                            </div>
-
-                                            <div class="generation-setting-card md:col-span-2">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">LoRA（名称:权重，逗号分隔）</label>
-                                                <input v-model="settings.sdLoras" type="text"
-                                                    class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm"
-                                                    placeholder="niji_and_midj_mix217:0.8, Wallpaper_Quality:0.5">
-                                                <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                    会自动转成 &lt;lora:名称:权重&gt; 追加到提示词。LoRA 文件需已放在 Forge 的 models/Lora 目录。
-                                                </p>
-                                            </div>
-
-                                            <div class="generation-setting-card md:col-span-2">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">负面提示词（留空用内置默认）</label>
-                                                <textarea v-model="settings.sdNegativePrompt" rows="3"
-                                                    class="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm resize-y custom-scrollbar"
-                                                    placeholder="bad anatomy, bad hands, low quality, ..."></textarea>
-                                            </div>
-
-                                            <label class="flex items-center justify-between gap-3 p-3 text-left rounded-xl border-2 border-transparent hover:border-gray-100 hover:bg-gray-50 transition-all cursor-pointer group md:col-span-2">
-                                                <span class="text-sm font-medium text-gray-600 group-hover:text-gray-900 transition-colors">
-                                                    保持宽高比（写入后恢复服务端设置）
-                                                </span>
-                                                <div class="relative inline-flex flex-none items-center">
-                                                    <input type="checkbox" v-model="settings.sdKeepAspectRatio" class="settings-toggle-input sr-only">
-                                                    <div class="settings-toggle settings-toggle--teal"></div>
-                                                </div>
-                                            </label>
                                         </div>
-                                    </div>
-
-                                    <!-- NovelAI 官方 API 专用参数 -->
-                                    <div v-if="isNaiOfficialProvider" class="mt-6 pt-6 border-t border-gray-100 space-y-4">
+                                        <div v-if="isNaiOfficialProvider" class="media-panel">
                                         <div class="flex items-center justify-between gap-3">
                                             <h5 class="text-xs font-bold text-gray-500 uppercase tracking-wider">NovelAI 官方参数</h5>
                                             <span v-if="naiOfficialIsFree" class="px-2 py-0.5 text-xs font-bold text-teal-700 bg-teal-50 border border-teal-200 rounded-md">
@@ -3078,7 +2796,115 @@
                                                 会消耗 Anlas
                                             </span>
                                         </div>
+                                        <!-- 分辨率档位：默认档位都在 1MP 免费线内 -->
+                                        <div class="generation-setting-card">
+                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">分辨率</label>
+                                            <custom-select v-model="settings.naiOfficialResolution" :options="naiOfficialResolutionOptions"
+                                                button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
+                                                menu-class="text-sm">
+                                            </custom-select>
+                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
+                                                实际出图：<span class="font-bold text-teal-700">{{ naiOfficialSizeLabel }}</span>。
+                                                标「扣 Anlas」的档位超过 1MP 免费线，非 Opus 或超线都会按 Anlas 计费。
+                                            </p>
+                                        </div>
 
+                                        <!-- 自定义分辨率 -->
+                                        <div class="generation-setting-card">
+                                            <label class="flex items-center justify-between gap-3 text-left cursor-pointer group">
+                                                <span class="text-sm font-medium text-gray-600 group-hover:text-gray-900 transition-colors">
+                                                    自定义分辨率（宽 × 高）
+                                                </span>
+                                                <div class="relative inline-flex flex-none items-center">
+                                                    <input type="checkbox" v-model="settings.naiOfficialCustomSizeEnabled" class="settings-toggle-input sr-only">
+                                                    <div class="settings-toggle settings-toggle--teal"></div>
+                                                </div>
+                                            </label>
+                                            <div v-if="settings.naiOfficialCustomSizeEnabled" class="mt-3 space-y-3">
+                                                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                                    <div>
+                                                        <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">宽度（像素）</label>
+                                                        <input v-model.number="settings.naiOfficialCustomWidth" type="number"
+                                                            :min="naiOfficialSizeLimits.min" :max="naiOfficialSizeLimits.max" :step="naiOfficialSizeLimits.step"
+                                                            class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
+                                                    </div>
+                                                    <div>
+                                                        <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">高度（像素）</label>
+                                                        <input v-model.number="settings.naiOfficialCustomHeight" type="number"
+                                                            :min="naiOfficialSizeLimits.min" :max="naiOfficialSizeLimits.max" :step="naiOfficialSizeLimits.step"
+                                                            class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
+                                                    </div>
+                                                </div>
+                                                <p class="text-xs text-gray-500 leading-relaxed">
+                                                    实际出图：<span class="font-bold text-teal-700">{{ naiOfficialSizeLabel }}</span>
+                                                </p>
+                                                <p v-if="naiOfficialFreeHint" class="text-xs text-amber-600 leading-relaxed">{{ naiOfficialFreeHint }}</p>
+                                                <p class="text-xs text-gray-400 leading-relaxed">
+                                                    官方要求宽高都是 64 的倍数，会按 64 对齐；范围 {{ naiOfficialSizeLimits.min }}–{{ naiOfficialSizeLimits.max }}。
+                                                </p>
+                                            </div>
+                                        </div>
+                                        </div>
+                                        <div v-if="isComfyProvider">
+                                        <!-- 工作流库：保存多份 JSON，按名字切换 -->
+                                        <div class="generation-setting-card">
+                                            <div class="flex items-center justify-between gap-2 mb-2">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider">工作流库</label>
+                                                <span class="text-xs text-gray-400">{{ comfyLibrary.length }} / 50</span>
+                                            </div>
+                                            <div class="flex items-center gap-2">
+                                                <div class="flex-1 min-w-0">
+                                                    <custom-select v-model="comfyLibrarySelection" :options="comfyLibraryOptions"
+                                                        button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100 bg-white shadow-sm w-full"
+                                                        menu-class="text-sm">
+                                                    </custom-select>
+                                                </div>
+                                                <button type="button" @click="saveComfyWorkflowToLibrary"
+                                                    class="px-2.5 py-1 text-xs font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg active:scale-95 transition-all shrink-0">
+                                                    {{ comfyLibrarySelection ? '更新' : '保存到库' }}
+                                                </button>
+                                                <button v-if="comfyLibrarySelection" type="button" @click="deleteComfyWorkflowFromLibrary"
+                                                    class="px-2.5 py-1 text-xs font-bold text-rose-600 bg-white hover:bg-rose-50 border border-rose-200 rounded-lg active:scale-95 transition-all shrink-0">
+                                                    删除
+                                                </button>
+                                            </div>
+                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
+                                                可保存多份 API 工作流随时切换（文生图/图生图/视频各存一份）。选择后会把该工作流的 JSON 与参数绑定一并载入；手动改过 JSON 即脱离库，此时「保存到库」会新建而不是覆盖。
+                                            </p>
+                                        </div>
+                                        </div>
+                                    </div>
+                                    <div v-show="imagePanel === 'service'" class="media-panel">
+                                    <div class="media-grid">
+                                        <!-- Image API Base URL -->
+                                        <div class="generation-setting-card">
+                                            <label
+                                                class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">生图接口地址</label>
+                                            <input v-model="settings.imageGenBaseUrl" type="text"
+                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm"
+                                                :placeholder="isComfyProvider ? 'http://127.0.0.1:8188' : (isSdProvider ? 'http://127.0.0.1:7860' : (isNaiOfficialProvider ? '留空 = https://image.novelai.net' : 'https://你的生图服务地址'))">
+                                            <p v-if="!isNaiOfficialProvider" class="mt-2 text-xs text-gray-400 leading-relaxed">留空则不启用自动生图，应用不会访问任何内置生图服务。</p>
+                                            <p v-if="isComfyProvider" class="mt-2 text-xs text-amber-600 leading-relaxed">
+                                                向 ComfyUI 提交工作流时，浏览器直连需要跨域许可：给 ComfyUI 加 <code class="px-1 rounded bg-amber-50">--enable-cors-header</code> 启动参数，或在本站 nginx 里做一层反代后填本站地址。
+                                            </p>
+                                        </div>
+
+                                        <!-- Image Key -->
+                                        <div
+                                            class="generation-setting-card">
+                                            <label
+                                                class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">
+                                                {{ isSdProvider ? 'API 鉴权（可选）' : (isComfyProvider ? '鉴权（可选，暂不支持）' : (isNaiOfficialProvider ? '通用密钥（备用）' : '自动生图密钥')) }}</label>
+                                            <input v-model="settings.imageGenKey" type="password"
+                                                :disabled="isComfyProvider"
+                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm disabled:bg-gray-50 disabled:text-gray-400"
+                                                :placeholder="isSdProvider ? 'user:password（服务端启用 --api-auth 时填）' : (isComfyProvider ? 'ComfyUI 默认无需鉴权' : (isNaiOfficialProvider ? 'pst 开头的 token（novelai.net 账户设置里获取）' : '你的生图服务密钥'))">
+                                            <p v-if="isNaiOfficialProvider" class="mt-2 text-xs text-amber-600 leading-relaxed">
+                                                官方 API 用 <code class="px-1 rounded bg-amber-50">Authorization: Bearer</code> 鉴权，token 以 <code class="px-1 rounded bg-amber-50">pst</code> 开头，在 NovelAI 账户设置的 Persistent Token 里获取。浏览器直连会受 CORS 限制，如报错可在本站 nginx 加一层反代到 image.novelai.net。
+                                            </p>
+                                        </div>
+                                    </div>
+                                        <div v-if="isNaiOfficialProvider" class="media-panel">
                                         <!-- 官方密钥与地址：与「Nai2API (RP HUB 网关)」的密钥彻底分离，
                                              两套方式各自保存，互不覆盖。 -->
                                         <div class="generation-setting-card">
@@ -3148,56 +2974,276 @@
                                                 Anlas 请到 novelai.net 账户页查看。
                                             </p>
                                         </div>
-
-                                        <!-- 分辨率档位：默认档位都在 1MP 免费线内 -->
+                                        </div>
+                                    </div>
+                                    <div v-show="imagePanel === 'prompt'" class="media-panel">
+                                    <div class="media-grid">
+                                        <!-- Image Worldbook Version -->
                                         <div class="generation-setting-card">
-                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">分辨率</label>
-                                            <custom-select v-model="settings.naiOfficialResolution" :options="naiOfficialResolutionOptions"
+                                            <div class="flex items-center justify-between gap-2 mb-2">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider">生图世界书版本</label>
+                                                <span class="text-[11px] font-medium text-teal-700 bg-teal-50 border border-teal-100 px-2 py-0.5 rounded-full">
+                                                    当前匹配：{{ activeImageWorldbookRuleLabel }}
+                                                </span>
+                                            </div>
+                                            <custom-select v-model="settings.imageWorldbookVersion" :options="imageWorldbookVersionOptions"
                                                 button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
                                                 menu-class="text-sm">
                                             </custom-select>
                                             <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                实际出图：<span class="font-bold text-teal-700">{{ naiOfficialSizeLabel }}</span>。
-                                                标「扣 Anlas」的档位超过 1MP 免费线，非 Opus 或超线都会按 Anlas 计费。
+                                                <span class="font-bold text-teal-700">修改版 Plus</span>按当前段落核对人物、衣着和动作，不强制凑标签。修改版强调信息量下限，原版保留原有写法。切换版本后对新生成的提示词生效。
                                             </p>
                                         </div>
 
-                                        <!-- 自定义分辨率 -->
-                                        <div class="generation-setting-card">
+                                        <!-- Image Tag Lexicon Worldbook Toggle -->
+                                        <div class="generation-setting-card md:col-span-2">
                                             <label class="flex items-center justify-between gap-3 text-left cursor-pointer group">
-                                                <span class="text-sm font-medium text-gray-600 group-hover:text-gray-900 transition-colors">
-                                                    自定义分辨率（宽 × 高）
+                                                <span class="text-sm font-medium text-gray-700 group-hover:text-gray-900 transition-colors">
+                                                    生图 Tag 词典世界书（《生图Tag词典》）
                                                 </span>
                                                 <div class="relative inline-flex flex-none items-center">
-                                                    <input type="checkbox" v-model="settings.naiOfficialCustomSizeEnabled" class="settings-toggle-input sr-only">
+                                                    <input type="checkbox" v-model="settings.imageTagLexiconEnabled" class="settings-toggle-input sr-only">
                                                     <div class="settings-toggle settings-toggle--teal"></div>
                                                 </div>
                                             </label>
-                                            <div v-if="settings.naiOfficialCustomSizeEnabled" class="mt-3 space-y-3">
-                                                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                                    <div>
-                                                        <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">宽度（像素）</label>
-                                                        <input v-model.number="settings.naiOfficialCustomWidth" type="number"
-                                                            :min="naiOfficialSizeLimits.min" :max="naiOfficialSizeLimits.max" :step="naiOfficialSizeLimits.step"
-                                                            class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
-                                                    </div>
-                                                    <div>
-                                                        <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">高度（像素）</label>
-                                                        <input v-model.number="settings.naiOfficialCustomHeight" type="number"
-                                                            :min="naiOfficialSizeLimits.min" :max="naiOfficialSizeLimits.max" :step="naiOfficialSizeLimits.step"
-                                                            class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
-                                                    </div>
-                                                </div>
-                                                <p class="text-xs text-gray-500 leading-relaxed">
-                                                    实际出图：<span class="font-bold text-teal-700">{{ naiOfficialSizeLabel }}</span>
-                                                </p>
-                                                <p v-if="naiOfficialFreeHint" class="text-xs text-amber-600 leading-relaxed">{{ naiOfficialFreeHint }}</p>
-                                                <p class="text-xs text-gray-400 leading-relaxed">
-                                                    官方要求宽高都是 64 的倍数，会按 64 对齐；范围 {{ naiOfficialSizeLimits.min }}–{{ naiOfficialSizeLimits.max }}。
-                                                </p>
-                                            </div>
+                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
+                                                开启后，启用「自动生图」时会同步注入《生图Tag词典》世界书（并随当前模型自动切换 NovelAI / SDXL / Anima 词典）；关闭后不再注入该词典世界书，可节省上下文 Token 或改用自定义词典。
+                                            </p>
                                         </div>
 
+                                        <!-- 附加正面提示词：四条生图链路共用（第 82 条） -->
+                                        <div class="generation-setting-card md:col-span-2">
+                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">附加正面提示词（可选 · 四种生图方式共用）</label>
+                                            <textarea v-model="settings.sdPromptPrefix" rows="2"
+                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm resize-y custom-scrollbar"
+                                                placeholder="追加在画师串之后、角色标签之前（如：year 2025, realistic, 4k）"></textarea>
+                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
+                                                所有生图方式均按「画师串 → 附加前缀 → 角色标签」拼接。
+
+                                            </p>
+                                        </div>
+                                    </div>
+                                    </div>
+                                    <div v-show="imagePanel === 'advanced'" class="media-panel">
+                                        <div v-if="isNaiProvider" class="media-grid">
+                                        <!-- Nai2API (RP HUB 网关) 出图参数：这些值是直接写进生图 URL 的，
+                                             以前硬编码在正则里（steps=40 + 一条旧负面词），界面上看不到也改不了。 -->
+                                        <div v-if="isNaiProvider" class="generation-setting-card">
+                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">迭代步数</label>
+                                            <input v-model.number="settings.naiGatewaySteps" type="number" min="1" max="50"
+                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
+                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
+                                                网关默认 28；超过 28 步会进入更高扣费档位。
+                                            </p>
+                                        </div>
+                                        <div v-if="isNaiProvider" class="generation-setting-card">
+                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">提示词引导强度</label>
+                                            <input v-model.number="settings.naiGatewayScale" type="number" min="1" max="20" step="0.5"
+                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
+                                        </div>
+                                        <div v-if="isNaiProvider" class="generation-setting-card">
+                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">引导重缩放（CFG Rescale）</label>
+                                            <input v-model.number="settings.naiGatewayCfg" type="number" min="0" max="1" step="0.05"
+                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
+                                        </div>
+                                        <div v-if="isNaiProvider" class="generation-setting-card">
+                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">采样器</label>
+                                            <custom-select v-model="settings.naiGatewaySampler" :options="naiGatewaySamplerOptions"
+                                                button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
+                                                menu-class="text-sm">
+                                            </custom-select>
+                                        </div>
+                                        <div v-if="isNaiProvider" class="generation-setting-card">
+                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">噪声计划</label>
+                                            <custom-select v-model="settings.naiGatewayNoiseSchedule" :options="naiGatewayNoiseScheduleOptions"
+                                                button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
+                                                menu-class="text-sm">
+                                            </custom-select>
+                                        </div>
+                                        <div v-if="isNaiProvider" class="generation-setting-card md:col-span-2">
+                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">负面提示词（网关）</label>
+                                            <textarea v-model="settings.naiGatewayNegativePrompt" rows="3"
+                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm resize-y custom-scrollbar"
+                                                placeholder="留空 = 用内置默认负面词（与官方那条同一份）"></textarea>
+                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
+                                                这里是写进生图 URL 的 <code class="px-1 rounded bg-amber-50">negative</code> 参数，留空即用内置默认。
+                                                它与官方面板的「附加负面提示词」共用同一份默认文本；<span class="font-bold">要让两边完全一致，两处都留空（或贴同一段文本）即可</span>。
+                                            </p>
+                                        </div>
+                                        </div>
+                                    <!-- Stable Diffusion 专用参数 -->
+                                    <div v-if="isSdProvider" class="media-panel">
+                                        <div class="flex items-center justify-between gap-3">
+                                            <h5 class="text-xs font-bold text-gray-500 uppercase tracking-wider">Stable Diffusion 参数</h5>
+                                            <span class="text-xs text-gray-400" v-if="settings.sdCustomSizeEnabled">使用自定义分辨率</span>
+                                            <span class="text-xs text-gray-400" v-else>沿用常用设置中的生图比例</span>
+                                        </div>
+                                    <div class="media-grid">
+                                        <!-- Forge UI Preset（架构档位）：SDXL ↔ Anima 就是在这里切。
+                                             只在服务端确实是 Forge 时显示（A1111 没有这套机制）。 -->
+                                        <div v-if="isSdProvider && (sdCapabilities.isForge || sdCapabilities.uiPresets.length)" class="generation-setting-card md:col-span-2">
+                                            <div class="flex items-center justify-between gap-2 mb-2">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider">UI Preset（架构档位）</label>
+                                                <button type="button" @click="refreshSdCapabilities(true)"
+                                                    class="px-2 py-0.5 text-xs font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md active:scale-95 transition-all shrink-0 flex items-center gap-1">
+                                                    <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
+                                                    拉取
+                                                </button>
+                                            </div>
+                                            <div class="flex flex-wrap items-end gap-2">
+                                                <div class="flex-1 min-w-[200px]">
+                                                    <custom-select v-model="sdUiPresetModel" :options="sdUiPresetOptions"
+                                                        button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
+                                                        menu-class="text-sm">
+                                                    </custom-select>
+                                                </div>
+                                                <button type="button" @click="applySdPresetFromServer"
+                                                    :disabled="!settings.sdUiPreset"
+                                                    class="px-2.5 py-1.5 text-xs font-bold text-teal-700 bg-white hover:bg-teal-50 border border-teal-200 rounded-lg active:scale-95 transition-all shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                                                    title="把 Forge 为这个档位保存的底模与 VAE/Text Encoder 一键填进来">
+                                                    套用服务端配置
+                                                </button>
+                                            </div>
+                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
+                                                Forge 的架构档位。切到 <span class="font-bold text-teal-700">Anima</span> / Qwen-Image 这类架构时，
+                                                <span class="font-bold">光换底模跑不起来</span>——它们还需要挂 VAE 与 Text Encoder（下面两项）。
+                                                最省事的做法：选好档位后点<span class="font-bold text-teal-700">「套用服务端配置」</span>，
+                                                直接沿用你在 Forge 界面里为该档位存好的那一套。
+                                            </p>
+                                            <p class="mt-1 text-xs text-gray-400 leading-relaxed">
+                                                选「不切换」则完全不干预服务端的当前档位。
+                                                <span v-if="!sdCapabilities.uiPresets.length" class="text-amber-600">尚未拉到服务端档位清单，当前显示的是内置兜底清单，请点「拉取」。</span>
+                                            </p>
+                                        </div>
+
+                                        <!-- SD VAE (SD only)：默认不使用，需要外挂 VAE 的模型再选 -->
+                                        <div v-if="isSdProvider" class="generation-setting-card">
+                                            <div class="flex items-center justify-between gap-2 mb-2">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider">VAE（可选）</label>
+                                                <button type="button" @click="refreshSdCapabilities(true)"
+                                                    class="px-2 py-0.5 text-xs font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md active:scale-95 transition-all shrink-0 flex items-center gap-1">
+                                                    <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
+                                                    拉取
+                                                </button>
+                                            </div>
+                                            <custom-select v-model="settings.sdVae" :options="sdVaeOptions"
+                                                button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
+                                                menu-class="text-sm">
+                                            </custom-select>
+                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
+                                                默认「不使用」，即不向服务端下发 VAE，模型自带的 VAE 照常生效。需要外挂 VAE 的底模（如部分 SD1.5/SDXL 模型）再在这里选一个，仅对本次生成生效并随预设一起保存。
+                                                <span v-if="sdCapabilities.loaded && !sdCapabilities.vaes.length" class="text-amber-600">服务端未返回任何 VAE，请确认 Forge 的 models/VAE 目录。</span>
+                                            </p>
+                                        </div>
+
+                                        <!-- Forge Text Encoder（多选）：Anima / Qwen-Image 这类架构必需。
+                                             以前这个列表被代码主动剔除（当成 VAE 的噪声），界面上根本选不到。 -->
+                                        <div v-if="isSdProvider && (sdCapabilities.isForge || sdCapabilities.textEncoders.length)" class="generation-setting-card">
+                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">Text Encoder（多选 · Forge）</label>
+                                            <div v-if="!sdTextEncoderOptions.length" class="text-xs text-gray-400 leading-relaxed">
+                                                服务端未返回任何 Text Encoder（Forge 的 models/text_encoder 目录为空）。
+                                            </div>
+                                            <div v-else class="flex flex-wrap gap-2">
+                                                <button v-for="option in sdTextEncoderOptions" :key="option.value"
+                                                    type="button"
+                                                    @click="toggleSdTextEncoder(option.value)"
+                                                    :title="option.value"
+                                                    :class="['px-2.5 py-1 text-xs rounded-lg border transition-all active:scale-95',
+                                                        isSdTextEncoderSelected(option.value)
+                                                            ? 'bg-teal-600 border-teal-600 text-white font-bold shadow-sm'
+                                                            : 'bg-white border-gray-200 text-gray-600 hover:border-teal-300 hover:text-teal-700']">
+                                                    {{ option.label }}
+                                                </button>
+                                            </div>
+                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
+                                                Anima / Qwen-Image 这类架构<span class="font-bold text-teal-700">必须</span>挂上 Text Encoder（如
+                                                <code class="px-1 rounded bg-gray-50">qwen_3_06b_base.safetensors</code>），否则加载会直接失败。
+                                                可多选。选了 Text Encoder 后，VAE 会与它一起按「附加模块」整份下发（Forge 的 sd_vae 装不下 Text Encoder）。
+                                            </p>
+                                        </div>
+
+                                        <!-- Forge Shift / Distilled CFG Scale：同一个滑杆，语义随架构变。
+                                             该架构在 Forge 里不显示这个滑杆时（sd / qwen）整块隐藏。 -->
+                                        <div v-if="isSdProvider && sdPresetExtraInfo" class="generation-setting-card">
+                                            <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">
+                                                {{ sdPresetExtraInfo.label }}
+                                            </label>
+                                            <input v-model="settings.sdPresetExtra" type="number"
+                                                :min="sdPresetExtraInfo.min" :max="sdPresetExtraInfo.max" :step="sdPresetExtraInfo.step"
+                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
+                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
+                                                留空 = 不干预（沿用服务端设置）。切换档位时会自动带成该架构的 Forge 默认值
+                                                （当前 <span class="font-bold text-teal-700">{{ sdPresetExtraInfo.default }}</span>），之后可自由改。
+                                                在 Forge 里它与「{{ sdPresetExtraInfo.label }}」是同一个滑杆，下发的是
+                                                <code class="px-1 rounded bg-gray-50">distilled_cfg_scale</code>。
+                                            </p>
+                                        </div>
+                                    </div>
+                                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                            <div class="generation-setting-card">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">采样步数</label>
+                                                <input v-model.number="settings.sdSteps" type="number" min="1" max="150"
+                                                    class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
+                                            </div>
+                                            <div class="generation-setting-card">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">CFG Scale</label>
+                                                <input v-model.number="settings.sdCfgScale" type="number" min="1" max="30" step="0.5"
+                                                    class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
+                                            </div>
+                                            <div class="generation-setting-card">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">采样器</label>
+                                                <custom-select v-model="settings.sdSampler" :options="sdSamplerOptions"
+                                                    button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
+                                                    menu-class="text-sm">
+                                                </custom-select>
+                                            </div>
+                                            <div class="generation-setting-card">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">调度器</label>
+                                                <custom-select v-model="settings.sdScheduler" :options="sdSchedulerOptions"
+                                                    button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
+                                                    menu-class="text-sm">
+                                                </custom-select>
+                                            </div>
+
+                                            <div class="generation-setting-card md:col-span-2">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">LoRA（名称:权重，逗号分隔）</label>
+                                                <input v-model="settings.sdLoras" type="text"
+                                                    class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm"
+                                                    placeholder="niji_and_midj_mix217:0.8, Wallpaper_Quality:0.5">
+                                                <p class="mt-2 text-xs text-gray-400 leading-relaxed">
+                                                    会自动转成 &lt;lora:名称:权重&gt; 追加到提示词。LoRA 文件需已放在 Forge 的 models/Lora 目录。
+                                                </p>
+                                            </div>
+
+                                            <div class="generation-setting-card md:col-span-2">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">负面提示词（留空用内置默认）</label>
+                                                <textarea v-model="settings.sdNegativePrompt" rows="3"
+                                                    class="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm resize-y custom-scrollbar"
+                                                    placeholder="bad anatomy, bad hands, low quality, ..."></textarea>
+                                            </div>
+
+                                            <label class="flex items-center justify-between gap-3 p-3 text-left rounded-xl border-2 border-transparent hover:border-gray-100 hover:bg-gray-50 transition-all cursor-pointer group md:col-span-2">
+                                                <span class="text-sm font-medium text-gray-600 group-hover:text-gray-900 transition-colors">
+                                                    保持宽高比（写入后恢复服务端设置）
+                                                </span>
+                                                <div class="relative inline-flex flex-none items-center">
+                                                    <input type="checkbox" v-model="settings.sdKeepAspectRatio" class="settings-toggle-input sr-only">
+                                                    <div class="settings-toggle settings-toggle--teal"></div>
+                                                </div>
+                                            </label>
+                                        </div>
+                                    </div>
+                                    <!-- NovelAI 官方 API 专用参数 -->
+                                    <div v-if="isNaiOfficialProvider" class="media-panel">
+                                        <div class="flex items-center justify-between gap-3">
+                                            <h5 class="text-xs font-bold text-gray-500 uppercase tracking-wider">NovelAI 官方参数</h5>
+                                            <span v-if="naiOfficialIsFree" class="px-2 py-0.5 text-xs font-bold text-teal-700 bg-teal-50 border border-teal-200 rounded-md">
+                                                Opus 免费额度内
+                                            </span>
+                                            <span v-else class="px-2 py-0.5 text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-md">
+                                                会消耗 Anlas
+                                            </span>
+                                        </div>
                                         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                             <div class="generation-setting-card">
                                                 <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">
@@ -3306,7 +3352,7 @@
                                     </div>
 
                                     <!-- ComfyUI 专用参数 -->
-                                    <div v-if="isComfyProvider" class="mt-6 pt-6 border-t border-gray-100 space-y-4">
+                                    <div v-if="isComfyProvider" class="media-panel">
                                         <div class="flex items-center justify-between gap-3">
                                             <h5 class="text-xs font-bold text-gray-500 uppercase tracking-wider">ComfyUI 工作流</h5>
                                             <button type="button" @click="refreshComfyCapabilities(true)"
@@ -3314,33 +3360,6 @@
                                                 <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
                                                 拉取节点信息
                                             </button>
-                                        </div>
-
-                                        <!-- 工作流库：保存多份 JSON，按名字切换 -->
-                                        <div class="generation-setting-card">
-                                            <div class="flex items-center justify-between gap-2 mb-2">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider">工作流库</label>
-                                                <span class="text-xs text-gray-400">{{ comfyLibrary.length }} / 50</span>
-                                            </div>
-                                            <div class="flex items-center gap-2">
-                                                <div class="flex-1 min-w-0">
-                                                    <custom-select v-model="comfyLibrarySelection" :options="comfyLibraryOptions"
-                                                        button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100 bg-white shadow-sm w-full"
-                                                        menu-class="text-sm">
-                                                    </custom-select>
-                                                </div>
-                                                <button type="button" @click="saveComfyWorkflowToLibrary"
-                                                    class="px-2.5 py-1 text-xs font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg active:scale-95 transition-all shrink-0">
-                                                    {{ comfyLibrarySelection ? '更新' : '保存到库' }}
-                                                </button>
-                                                <button v-if="comfyLibrarySelection" type="button" @click="deleteComfyWorkflowFromLibrary"
-                                                    class="px-2.5 py-1 text-xs font-bold text-rose-600 bg-white hover:bg-rose-50 border border-rose-200 rounded-lg active:scale-95 transition-all shrink-0">
-                                                    删除
-                                                </button>
-                                            </div>
-                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                可保存多份 API 工作流随时切换（文生图/图生图/视频各存一份）。选择后会把该工作流的 JSON 与参数绑定一并载入；手动改过 JSON 即脱离库，此时「保存到库」会新建而不是覆盖。
-                                            </p>
                                         </div>
 
                                         <!-- 工作流 JSON -->
@@ -3484,7 +3503,7 @@
                                                     </div>
                                                 </label>
                                                 <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                    默认关闭：很多 ComfyUI 工作流（视频、放大、换脸）自带尺寸，乱改会跑坏。开启后按上面的「生图比例」写入宽高。
+                                                    默认关闭：很多 ComfyUI 工作流（视频、放大、换脸）自带尺寸，乱改会跑坏。开启后按「常用」中的生图比例写入宽高。
                                                 </p>
                                                 <div v-if="settings.comfyOverrideSize" class="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
                                                     <div>
@@ -3522,6 +3541,7 @@
                                             </div>
                                         </div>
                                     </div>
+                                    </div>
                         </div>
                             </div>
                         </div>
@@ -3542,14 +3562,14 @@
 
                         <div id="settings-section-tts" class="settings-collapse" :class="{ 'is-open': settingsSectionOpen.tts }" :aria-hidden="!settingsSectionOpen.tts" :inert="!settingsSectionOpen.tts">
                             <div class="settings-collapse__inner">
-                                <div class="p-6 space-y-6 settings-collapse__content">
-
+                                <div class="media-settings settings-collapse__content">
+                                    <div class="media-grid">
                                     <!-- 总开关 -->
-                                    <div class="generation-setting-card md:col-span-2 bg-gradient-to-r from-rose-50/50 via-pink-50/40 to-fuchsia-50/40 border-rose-100">
+                                    <div class="generation-setting-card bg-gradient-to-r from-rose-50/50 via-pink-50/40 to-fuchsia-50/40 border-rose-100">
                                         <label class="flex items-center justify-between gap-3 text-left cursor-pointer group">
                                             <span class="flex flex-col">
                                                 <span class="text-sm font-bold text-rose-800">启用 TTS 语音</span>
-                                                <span class="text-xs text-gray-500 mt-1 leading-relaxed">开启后，每条 AI 消息旁会出现朗读按钮，点一下就把那句话转成语音播放。</span>
+                                                <span class="text-xs text-gray-500 mt-1 leading-relaxed">在 AI 回复旁显示朗读按钮。</span>
                                             </span>
                                             <div class="relative inline-flex flex-none items-center">
                                                 <input type="checkbox" v-model="settings.ttsEnabled" class="settings-toggle-input sr-only">
@@ -3559,13 +3579,13 @@
                                     </div>
 
                                     <!-- 自动语音开关（与生图开关同构：同时控制世界书条目与两条正则） -->
-                                    <div class="generation-setting-card md:col-span-2 bg-gradient-to-r from-rose-50/50 via-pink-50/40 to-fuchsia-50/40 border-rose-100">
+                                    <div class="generation-setting-card bg-gradient-to-r from-rose-50/50 via-pink-50/40 to-fuchsia-50/40 border-rose-100">
                                         <label class="flex items-center justify-between gap-3 text-left cursor-pointer group">
                                             <span class="flex flex-col">
                                                 <span class="text-sm font-bold text-rose-800">自动语音（台词语音框）</span>
                                                 <span class="text-xs text-gray-500 mt-1 leading-relaxed">
-                                                    AI 生成正文时，会把人物台词包成可点击的语音框，点击即按该角色的音色朗读。
-                                                    开启后会自动启用世界书「自动语音」与正则「语音朗读正则 / 语音标记清理」，可到对应面板手动调整。
+                                                    点击台词即可用角色音色朗读。同步启用对应世界书和正则。
+
                                                 </span>
                                             </span>
                                             <div class="relative inline-flex flex-none items-center">
@@ -3573,17 +3593,17 @@
                                                 <div class="settings-toggle settings-toggle--rose"></div>
                                             </div>
                                         </label>
-                                        <p v-if="!settings.ttsEnabled" class="mt-2 text-xs text-amber-600">提示：上面的「启用 TTS 语音」还没打开，点击语音框会提示未配置。</p>
+                                        <p v-if="!settings.ttsEnabled" class="mt-2 text-xs text-amber-600">请先启用 TTS 语音。</p>
                                     </div>
-
+                                    </div>
                                     <!-- 语音服务 -->
-                                    <div class="pt-2">
-                                        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+                                    <div class="media-panel">
+                                        <div class="flex flex-wrap items-center justify-between gap-3">
                                             <h4 class="flex items-center text-xs font-bold text-gray-500 uppercase tracking-wider">
                                                 <svg class="w-4 h-4 mr-2 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01"></path></svg>
                                                 语音服务
                                             </h4>
-                                            <div class="flex items-center gap-2">
+                                            <div class="flex flex-wrap items-center gap-2">
                                                 <button type="button" @click="testTtsConnection" :disabled="ttsState.testing"
                                                     class="px-3 py-1.5 text-xs font-bold text-rose-700 bg-white hover:bg-rose-50 border border-rose-200 rounded-lg active:scale-95 transition-all shadow-sm disabled:opacity-40">
                                                     {{ ttsState.testing ? '检测中...' : '检测连接' }}
@@ -3592,8 +3612,6 @@
                                                     :class="ttsState.statusOk ? 'text-green-600' : 'text-red-500'">{{ ttsState.status }}</span>
                                             </div>
                                         </div>
-
-                                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                             <!-- TTS 方式 -->
                                             <div class="generation-setting-card">
                                                 <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">TTS 方式</label>
@@ -3601,17 +3619,14 @@
                                                     button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-rose-400 focus:ring-rose-100"
                                                     menu-class="text-sm">
                                                 </custom-select>
-                                                <p class="mt-2 text-xs text-gray-400 leading-relaxed">MiniMax / NovelAI / GPT-SoVITS-V2 的请求格式分别对齐酒馆官方扩展；小米 MiMo-V2.5-TTS 走 OpenAI 兼容的对话接口，支持预置音色、音色设计与音色克隆。</p>
                                             </div>
-
-                                            <!-- 播放设置 -->
-                                            <div class="generation-setting-card">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">播放音量（{{ Number(settings.ttsVolume).toFixed(2) }}）</label>
-                                                <input v-model.number="settings.ttsVolume" type="range" min="0" max="1" step="0.05" class="w-full accent-rose-500">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 mt-3">播放速度（{{ Number(settings.ttsRate).toFixed(2) }}x）</label>
-                                                <input v-model.number="settings.ttsRate" type="range" min="0.5" max="2" step="0.05" class="w-full accent-rose-500">
-                                            </div>
-
+                                    <div class="media-switch" role="group" aria-label="语音设置分组">
+                                        <button type="button" :aria-pressed="voicePanel === 'service'" @click="voicePanel = 'service'">服务与试听</button>
+                                        <button type="button" :aria-pressed="voicePanel === 'voices'" @click="voicePanel = 'voices'">角色与音色</button>
+                                        <button type="button" :aria-pressed="voicePanel === 'play'" @click="voicePanel = 'play'">播放设置</button>
+                                    </div>
+                                    <div v-show="voicePanel === 'service'" class="media-panel">
+                                    <div class="media-grid">
                                             <!-- MiniMax -->
                                             <div v-if="settings.ttsProvider === 'minimax'" class="generation-setting-card">
                                                 <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">API Host</label>
@@ -3634,9 +3649,8 @@
                                                     menu-class="text-sm">
                                                 </custom-select>
                                                 <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                    Speech-2.8 是最新一代（官方主推，音质与自然度更好），2.6 与 02 系列已归入 Legacy。情绪（7 种枚举）与停顿标记全系都支持；
-                                                    <span class="font-semibold text-rose-700">语气词标签</span>（<code class="px-1 rounded bg-gray-50">[[sfx:叹气]]</code> → <code class="px-1 rounded bg-gray-50">(sighs)</code>）只有
-                                                    <span class="font-semibold text-rose-700">Speech-2.8-HD / 2.8-Turbo</span> 支持——选其它模型时世界书会自动改成「不要写」，避免标签被逐字念出来。
+                                                    2.8 系列支持笑声、叹气等语气词，其他型号会自动忽略这些标记。
+
                                                 </p>
                                             </div>
                                             <div v-if="settings.ttsProvider === 'minimax'" class="generation-setting-card">
@@ -3665,31 +3679,9 @@
                                                         class="px-2.5 py-1.5 text-xs font-bold text-red-600 bg-white hover:bg-red-50 border border-red-200 rounded-lg active:scale-95 transition-all shadow-sm">删除</button>
                                                 </div>
                                                 <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                    与酒馆一样，只内置 1 个示例音色：MiniMax 官方不提供音色列表接口，音色有几百个且会变，
-                                                    写死在代码里必然过期。要用的音色请到 MiniMax 控制台复制 voice_id 后在这里添加，只能删除自己加的。
+                                                    从 MiniMax 控制台复制 voice_id 即可添加音色。
                                                 </p>
                                             </div>
-                                            <div v-if="settings.ttsProvider === 'minimax'" class="generation-setting-card">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">语速（{{ Number(settings.ttsMinimaxSpeed).toFixed(1) }}）</label>
-                                                <input v-model.number="settings.ttsMinimaxSpeed" type="range" min="0.5" max="2" step="0.1" class="w-full accent-rose-500">
-                                            </div>
-                                            <div v-if="settings.ttsProvider === 'minimax'" class="generation-setting-card">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">音量（{{ Number(settings.ttsMinimaxVol).toFixed(1) }}）</label>
-                                                <input v-model.number="settings.ttsMinimaxVol" type="range" min="0" max="10" step="0.1" class="w-full accent-rose-500">
-                                            </div>
-                                            <div v-if="settings.ttsProvider === 'minimax'" class="generation-setting-card">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">音调（{{ settings.ttsMinimaxPitch }}）</label>
-                                                <input v-model.number="settings.ttsMinimaxPitch" type="range" min="-12" max="12" step="1" class="w-full accent-rose-500">
-                                                <p class="mt-2 text-xs text-gray-400 leading-relaxed">-12 ~ 12，0 为原声。</p>
-                                            </div>
-                                            <div v-if="settings.ttsProvider === 'minimax'" class="generation-setting-card">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">音频格式</label>
-                                                <custom-select v-model="settings.ttsMinimaxFormat" :options="ttsMinimaxFormatOptions"
-                                                    button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-rose-400 focus:ring-rose-100"
-                                                    menu-class="text-sm">
-                                                </custom-select>
-                                            </div>
-
                                             <!-- NovelAI -->
                                             <div v-if="settings.ttsProvider === 'novel'" class="generation-setting-card">
                                                 <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">API 地址</label>
@@ -3703,7 +3695,7 @@
                                                     class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm font-mono focus:ring-2 focus:ring-rose-100 focus:border-rose-400 focus:outline-none transition-all shadow-sm"
                                                     placeholder="pst-...">
                                             </div>
-                                            <div v-if="settings.ttsProvider === 'novel'" class="generation-setting-card md:col-span-2">
+                                            <div v-if="settings.ttsProvider === 'novel'" class="generation-setting-card">
                                                 <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">音色</label>
                                                 <div class="flex flex-wrap items-center gap-2">
                                                     <div class="flex-1 min-w-[12rem]">
@@ -3784,14 +3776,13 @@
                                             </div>
 
                                             <!-- 小米 MiMo-V2.5-TTS -->
-                                            <div v-if="settings.ttsProvider === 'mimo'" class="generation-setting-card md:col-span-2">
+                                            <div v-if="settings.ttsProvider === 'mimo'" class="generation-setting-card">
                                                 <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">API 地址</label>
                                                 <input v-model="settings.ttsMimoBaseUrl" type="text"
                                                     class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm font-mono focus:ring-2 focus:ring-rose-100 focus:border-rose-400 focus:outline-none transition-all shadow-sm"
                                                     placeholder="https://api.xiaomimimo.com/v1">
                                                 <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                    小米 MiMo 开放平台默认 <code class="px-1 rounded bg-gray-50">https://api.xiaomimimo.com/v1</code>（不写 <code class="px-1 rounded bg-gray-50">/v1</code> 会自动补上）。
-                                                    浏览器直连若被 CORS 拦，可填自建反代地址（见 <code class="px-1 rounded bg-gray-50">docker/default.conf</code> 的 <code class="px-1 rounded bg-gray-50">/mimo/</code> 示例）。
+                                                    默认使用小米开放平台。浏览器跨域受限时可填写代理地址。
                                                 </p>
                                             </div>
                                             <div v-if="settings.ttsProvider === 'mimo'" class="generation-setting-card">
@@ -3800,14 +3791,6 @@
                                                     class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm font-mono focus:ring-2 focus:ring-rose-100 focus:border-rose-400 focus:outline-none transition-all shadow-sm"
                                                     placeholder="MiMo API Key">
                                             </div>
-                                            <div v-if="settings.ttsProvider === 'mimo'" class="generation-setting-card">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">输出格式</label>
-                                                <custom-select v-model="settings.ttsMimoFormat" :options="ttsMimoFormatOptions"
-                                                    button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-rose-400 focus:ring-rose-100"
-                                                    menu-class="text-sm">
-                                                </custom-select>
-                                                <p class="mt-2 text-xs text-gray-400 leading-relaxed">非流式调用用 WAV / MP3 即可；PCM16 仅在流式拼接时才有意义。</p>
-                                            </div>
                                             <div v-if="settings.ttsProvider === 'mimo'" class="generation-setting-card md:col-span-2">
                                                 <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">默认音色</label>
                                                 <custom-select v-model="settings.ttsMimoVoice" :options="ttsVoiceOptions"
@@ -3815,14 +3798,66 @@
                                                     menu-class="text-sm">
                                                 </custom-select>
                                                 <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                    下拉里同时列出三类音色：官方预置（8 个）、<span class="font-semibold text-rose-700">设计音色</span>（文字描述生成）、
-                                                    <span class="font-semibold text-rose-700">克隆音色</span>（音频样本复刻）。系统按音色类型自动选用对应模型，
-                                                    未绑定专属音色的角色与旁白一律走这里选中的音色。
+                                                    默认模型 <code class="media-model">{{ ttsMimoModel }}</code>
+                                                    按音色类型自动切换，角色专属音色优先。
                                                 </p>
                                             </div>
+                                    </div>
+                                            <!-- 试听 -->
+                                            <div class="generation-setting-card md:col-span-2">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">试听文本</label>
+                                                <div class="flex flex-wrap items-start gap-2">
+                                                    <textarea v-model="ttsState.previewText" rows="2"
+                                                        class="flex-1 min-w-[14rem] bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm focus:ring-2 focus:ring-rose-100 focus:border-rose-400 focus:outline-none transition-all shadow-sm"></textarea>
+                                                    <button type="button" @click="previewTts" :disabled="ttsState.busy"
+                                                        class="px-4 py-2 text-sm font-bold text-white bg-rose-600 rounded-xl shadow-sm hover:bg-rose-700 active:scale-95 transition-all disabled:opacity-40 whitespace-nowrap">
+                                                        {{ ttsState.busy ? '合成中...' : '试听' }}
+                                                    </button>
+                                                    <button type="button" @click="stopTts" :disabled="!ttsState.playing"
+                                                        class="px-4 py-2 text-sm font-bold text-gray-600 bg-white border border-gray-200 rounded-xl shadow-sm hover:bg-gray-50 active:scale-95 transition-all disabled:opacity-40 whitespace-nowrap">
+                                                        停止
+                                                    </button>
+                                                </div>
+                                                <p class="mt-2 text-xs text-gray-400 leading-relaxed">Key / token 随设置一起保存在本机，并会进入跨设备同步快照。</p>
+                                            </div>
+                                    </div>
+                                    <div v-show="voicePanel === 'voices'" class="media-panel">
+                                            <!-- 多角色音色绑定 -->
+                                            <div class="generation-setting-card md:col-span-2">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">多角色音色绑定</label>
+                                                <p class="mb-3 text-xs text-gray-400 leading-relaxed">
+                                                    开启「自动语音」后，AI 会把人物台词写成 <code class="px-1 rounded bg-gray-50">[[voice:角色名|情绪]]台词[[/voice]]</code>。
+                                                    未绑定的角色与旁白使用默认音色。
+                                                </p>
+                                                <div class="flex flex-wrap items-center gap-2">
+                                                    <input v-model="ttsState.newVoiceBindingName" type="text" placeholder="角色名（需与卡内写法一致）"
+                                                        class="w-52 bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-gray-700 text-sm focus:border-rose-400 focus:outline-none shadow-sm">
+                                                    <div class="min-w-[12rem] flex-1">
+                                                        <custom-select v-model="ttsState.newVoiceBindingVoice" :options="ttsVoiceBindingOptions"
+                                                            button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-rose-400 focus:ring-rose-100"
+                                                            menu-class="text-sm">
+                                                        </custom-select>
+                                                    </div>
+                                                    <button type="button" @click="addTtsVoiceBinding"
+                                                        class="px-2.5 py-1.5 text-xs font-bold text-rose-700 bg-white hover:bg-rose-50 border border-rose-200 rounded-lg active:scale-95 transition-all shadow-sm">绑定</button>
+                                                </div>
+                                                <div v-if="Array.isArray(settings.ttsVoiceBindings) && settings.ttsVoiceBindings.length"
+                                                    class="mt-3 space-y-1.5">
+                                                    <div v-for="(binding, bindingIndex) in settings.ttsVoiceBindings" :key="'tts-binding-' + bindingIndex"
+                                                        class="flex items-center justify-between gap-2 rounded-xl border border-gray-100 bg-gray-50/70 px-3 py-2">
+                                                        <span class="min-w-0 truncate text-sm font-medium text-gray-700">{{ binding.name }}</span>
+                                                        <span class="min-w-0 flex-1 truncate text-xs text-gray-500" :title="binding.voice">→ {{ binding.voice }}</span>
+                                                        <button type="button" @click="removeTtsVoiceBinding(binding.name)"
+                                                            class="flex-none text-xs font-bold text-red-600 hover:text-red-700">解除</button>
+                                                    </div>
+                                                </div>
+                                                <p v-else class="mt-3 text-xs text-gray-400">还没有绑定任何角色，全部走默认音色。</p>
+                                            </div>
 
+                                    <details v-if="settings.ttsProvider === 'mimo'" class="media-fold">
+                                        <summary>设计音色 · 文字描述</summary>
                                             <!-- MiMo 音色设计 -->
-                                            <div v-if="settings.ttsProvider === 'mimo'" class="generation-setting-card md:col-span-2">
+                                            <div class="generation-setting-card">
                                                 <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">音色设计（用文字凭空造一副嗓子）</label>
                                                 <p class="mb-3 text-xs text-gray-400 leading-relaxed">
                                                     对应模型 <code class="px-1 rounded bg-gray-50">mimo-v2.5-tts-voicedesign</code>：音色完全由一段「音色描述」决定。
@@ -3864,8 +3899,11 @@
                                                 <p v-else class="mt-3 text-xs text-gray-400">还没有设计音色。</p>
                                             </div>
 
+                                    </details>
+                                    <details v-if="settings.ttsProvider === 'mimo'" class="media-fold">
+                                        <summary>克隆音色 · 音频样本</summary>
                                             <!-- MiMo 音色克隆 -->
-                                            <div v-if="settings.ttsProvider === 'mimo'" class="generation-setting-card md:col-span-2">
+                                            <div class="generation-setting-card">
                                                 <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">音色克隆（上传音频样本复刻音色）</label>
                                                 <p class="mb-3 text-xs text-gray-400 leading-relaxed">
                                                     对应模型 <code class="px-1 rounded bg-gray-50">mimo-v2.5-tts-voiceclone</code>：只支持
@@ -3896,8 +3934,11 @@
                                                 <p v-else class="mt-3 text-xs text-gray-400">还没有克隆音色。</p>
                                             </div>
 
+                                    </details>
+                                    <details v-if="settings.ttsProvider === 'mimo'" class="media-fold">
+                                        <summary>导演演绎 · 角色与场景</summary>
                                             <!-- MiMo 导演演绎 -->
-                                            <div v-if="settings.ttsProvider === 'mimo'" class="generation-setting-card md:col-span-2">
+                                            <div class="generation-setting-card">
                                                 <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">导演演绎（角色 / 场景 / 指导）</label>
                                                 <p class="mb-3 text-xs text-gray-400 leading-relaxed">
                                                     MiMo 的「导演模式」：把下面这段文字作为风格指令随台词一起发给模型，像给演员写剧本一样决定他/她怎么开口。
@@ -3944,8 +3985,11 @@
                                                     placeholder="留空即可。若填写，会作为所有未单独设置角色的声线底稿。"></textarea>
                                             </div>
 
+                                    </details>
+                                    <details v-if="settings.ttsProvider === 'mimo'" class="media-fold">
+                                        <summary>MiMo 表演标记说明</summary>
                                             <!-- MiMo 表演标记用法 -->
-                                            <div v-if="settings.ttsProvider === 'mimo'" class="generation-setting-card md:col-span-2 bg-gradient-to-r from-rose-50/50 via-pink-50/40 to-fuchsia-50/40 border-rose-100">
+                                            <div class="generation-setting-card bg-gradient-to-r from-rose-50/50 via-pink-50/40 to-fuchsia-50/40 border-rose-100">
                                                 <label class="block text-xs font-bold text-rose-800 uppercase tracking-wider mb-2">MiMo 表演标记（AI 写这些，系统负责翻译）</label>
                                                 <ul class="text-xs text-gray-600 leading-relaxed space-y-1">
                                                     <li><code class="px-1 rounded bg-white/70">[[voice:角色名|情绪]]『台词』[[/voice]]</code>：情绪是<span class="font-semibold">自然语言中文</span>，可以复合——「压抑的愤怒」「带着哽咽的笑意」「温柔但疲惫」。</li>
@@ -3955,42 +3999,49 @@
                                                     <li>显示层：语气词会以「（叹气）」的形式留在正文里当作表演提示；停顿与其它标记不会显示出来。</li>
                                                 </ul>
                                             </div>
+                                    </details>
                                             <datalist id="tts-mimo-characters">
                                                 <option v-for="characterName in ttsMimoCharacterOptions" :key="'tts-mimo-char-' + characterName" :value="characterName"></option>
                                             </datalist>
-
-                                            <!-- 多角色音色绑定 -->
+                                    </div>
+                                    <div v-show="voicePanel === 'play'" class="media-panel">
+                                    <div class="media-grid">
+                                            <!-- 播放设置 -->
                                             <div class="generation-setting-card md:col-span-2">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">多角色音色绑定</label>
-                                                <p class="mb-3 text-xs text-gray-400 leading-relaxed">
-                                                    开启「自动语音」后，AI 会把人物台词写成 <code class="px-1 rounded bg-gray-50">[[voice:角色名|情绪]]台词[[/voice]]</code>。
-                                                    这里给角色名绑定音色；未绑定的角色与旁白一律走上面的默认音色。
-                                                </p>
-                                                <div class="flex flex-wrap items-center gap-2">
-                                                    <input v-model="ttsState.newVoiceBindingName" type="text" placeholder="角色名（需与卡内写法一致）"
-                                                        class="w-52 bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-gray-700 text-sm focus:border-rose-400 focus:outline-none shadow-sm">
-                                                    <div class="min-w-[12rem] flex-1">
-                                                        <custom-select v-model="ttsState.newVoiceBindingVoice" :options="ttsVoiceBindingOptions"
-                                                            button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-rose-400 focus:ring-rose-100"
-                                                            menu-class="text-sm">
-                                                        </custom-select>
-                                                    </div>
-                                                    <button type="button" @click="addTtsVoiceBinding"
-                                                        class="px-2.5 py-1.5 text-xs font-bold text-rose-700 bg-white hover:bg-rose-50 border border-rose-200 rounded-lg active:scale-95 transition-all shadow-sm">绑定</button>
-                                                </div>
-                                                <div v-if="Array.isArray(settings.ttsVoiceBindings) && settings.ttsVoiceBindings.length"
-                                                    class="mt-3 space-y-1.5">
-                                                    <div v-for="(binding, bindingIndex) in settings.ttsVoiceBindings" :key="'tts-binding-' + bindingIndex"
-                                                        class="flex items-center justify-between gap-2 rounded-xl border border-gray-100 bg-gray-50/70 px-3 py-2">
-                                                        <span class="min-w-0 truncate text-sm font-medium text-gray-700">{{ binding.name }}</span>
-                                                        <span class="min-w-0 flex-1 truncate text-xs text-gray-500" :title="binding.voice">→ {{ binding.voice }}</span>
-                                                        <button type="button" @click="removeTtsVoiceBinding(binding.name)"
-                                                            class="flex-none text-xs font-bold text-red-600 hover:text-red-700">解除</button>
-                                                    </div>
-                                                </div>
-                                                <p v-else class="mt-3 text-xs text-gray-400">还没有绑定任何角色，全部走默认音色。</p>
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">播放音量（{{ Number(settings.ttsVolume).toFixed(2) }}）</label>
+                                                <input v-model.number="settings.ttsVolume" type="range" min="0" max="1" step="0.05" class="w-full accent-rose-500">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 mt-3">播放速度（{{ Number(settings.ttsRate).toFixed(2) }}x）</label>
+                                                <input v-model.number="settings.ttsRate" type="range" min="0.5" max="2" step="0.05" class="w-full accent-rose-500">
                                             </div>
-
+                                            <div v-if="settings.ttsProvider === 'minimax'" class="generation-setting-card">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">语速（{{ Number(settings.ttsMinimaxSpeed).toFixed(1) }}）</label>
+                                                <input v-model.number="settings.ttsMinimaxSpeed" type="range" min="0.5" max="2" step="0.1" class="w-full accent-rose-500">
+                                            </div>
+                                            <div v-if="settings.ttsProvider === 'minimax'" class="generation-setting-card">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">音量（{{ Number(settings.ttsMinimaxVol).toFixed(1) }}）</label>
+                                                <input v-model.number="settings.ttsMinimaxVol" type="range" min="0" max="10" step="0.1" class="w-full accent-rose-500">
+                                            </div>
+                                            <div v-if="settings.ttsProvider === 'minimax'" class="generation-setting-card">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">音调（{{ settings.ttsMinimaxPitch }}）</label>
+                                                <input v-model.number="settings.ttsMinimaxPitch" type="range" min="-12" max="12" step="1" class="w-full accent-rose-500">
+                                                <p class="mt-2 text-xs text-gray-400 leading-relaxed">-12 ~ 12，0 为原声。</p>
+                                            </div>
+                                            <div v-if="settings.ttsProvider === 'minimax'" class="generation-setting-card">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">音频格式</label>
+                                                <custom-select v-model="settings.ttsMinimaxFormat" :options="ttsMinimaxFormatOptions"
+                                                    button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-rose-400 focus:ring-rose-100"
+                                                    menu-class="text-sm">
+                                                </custom-select>
+                                            </div>
+                                            <div v-if="settings.ttsProvider === 'mimo'" class="generation-setting-card md:col-span-2">
+                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">输出格式</label>
+                                                <custom-select v-model="settings.ttsMimoFormat" :options="ttsMimoFormatOptions"
+                                                    button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-rose-400 focus:ring-rose-100"
+                                                    menu-class="text-sm">
+                                                </custom-select>
+                                                <p class="mt-2 text-xs text-gray-400 leading-relaxed">非流式调用用 WAV / MP3 即可；PCM16 仅在流式拼接时才有意义。</p>
+                                            </div>
+                                    </div>
                                             <!-- 朗读行为 -->
                                             <div class="generation-setting-card md:col-span-2">
                                                 <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-3">朗读行为</label>
@@ -4041,25 +4092,7 @@
                                                     <p class="mt-2 text-xs text-gray-400 leading-relaxed">超长正文会按句末标点切段，逐段合成后连续播放（NovelAI 官方单次上限约 1000 字）。</p>
                                                 </div>
                                             </div>
-
-                                            <!-- 试听 -->
-                                            <div class="generation-setting-card md:col-span-2">
-                                                <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">试听文本</label>
-                                                <div class="flex flex-wrap items-start gap-2">
-                                                    <textarea v-model="ttsState.previewText" rows="2"
-                                                        class="flex-1 min-w-[14rem] bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm focus:ring-2 focus:ring-rose-100 focus:border-rose-400 focus:outline-none transition-all shadow-sm"></textarea>
-                                                    <button type="button" @click="previewTts" :disabled="ttsState.busy"
-                                                        class="px-4 py-2 text-sm font-bold text-white bg-rose-600 rounded-xl shadow-sm hover:bg-rose-700 active:scale-95 transition-all disabled:opacity-40 whitespace-nowrap">
-                                                        {{ ttsState.busy ? '合成中...' : '试听' }}
-                                                    </button>
-                                                    <button type="button" @click="stopTts" :disabled="!ttsState.playing"
-                                                        class="px-4 py-2 text-sm font-bold text-gray-600 bg-white border border-gray-200 rounded-xl shadow-sm hover:bg-gray-50 active:scale-95 transition-all disabled:opacity-40 whitespace-nowrap">
-                                                        停止
-                                                    </button>
-                                                </div>
-                                                <p class="mt-2 text-xs text-gray-400 leading-relaxed">Key / token 随设置一起保存在本机，并会进入跨设备同步快照。</p>
-                                            </div>
-                                        </div>
+                                    </div>
                                     </div>
 
                                 </div>

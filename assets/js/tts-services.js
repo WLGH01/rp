@@ -33,21 +33,32 @@
     const MINIMAX_MODELS = Object.freeze([
         // 2.8 是当前主推的一代：官方 Audio 表里写明「40 languages / 7 emotions」，
         // 而 2.8-hd 的特色是 sound tags（语气词标签）——那是**只有 2.8 才有的能力**（见下）。
-        { value: 'speech-2.8-hd', label: 'Speech-2.8-HD（最新・支持语气词）' },
-        { value: 'speech-2.8-turbo', label: 'Speech-2.8-Turbo（最新・低延迟・支持语气词）' },
+        { value: 'speech-2.8-hd', label: 'Speech-2.8-HD（高音质）' },
+        { value: 'speech-2.8-turbo', label: 'Speech-2.8-Turbo（低延迟）' },
         // 2.6 已被官方归入 Legacy，但仍在售：同样 40 语言 + 7 情绪，**没有**语气词标签。
         { value: 'speech-2.6-hd', label: 'Speech-2.6-HD（旧版・高音质）' },
         { value: 'speech-2.6-turbo', label: 'Speech-2.6-Turbo（旧版・低延迟）' },
         { value: 'speech-02-hd', label: 'Speech-02-HD（旧版・高音质）' },
         { value: 'speech-02-turbo', label: 'Speech-02-Turbo（旧版・低延迟）' },
-        { value: 'speech-01', label: 'Speech-01（更旧）' },
-        { value: 'speech-01-240228', label: 'Speech-01-240228（更旧）' }
+        { value: 'speech-01-hd', label: 'Speech-01-HD（旧版・高音质）' },
+        { value: 'speech-01-turbo', label: 'Speech-01-Turbo（旧版・低延迟）' }
     ]);
+
+    // 只迁移已知旧 ID，保留兼容服务的自定义模型。
+    const normalizeMinimaxModel = (value) => {
+        const model = String(value || '').trim();
+        if (['speech-01', 'speech-01-240228'].includes(model)) return 'speech-01-hd';
+        if (model === 'speech-01-turbo-240228') return 'speech-01-turbo';
+        if (model === 'speech-2.5-hd-preview') return 'speech-2.6-hd';
+        if (model === 'speech-2.5-turbo-preview') return 'speech-2.6-turbo';
+        return model || MINIMAX_MODELS[0].value;
+    };
 
     const MINIMAX_HOSTS = Object.freeze([
         { value: 'https://api.minimax.io', label: '国际站 api.minimax.io' },
-        { value: 'https://api.minimaxi.chat', label: 'Global api.minimaxi.chat' },
-        { value: 'https://api.minimax.chat', label: '国内站 api.minimax.chat' }
+        { value: 'https://api.minimax.cn', label: '国内站 api.minimax.cn' },
+        { value: 'https://api.minimaxi.chat', label: '兼容地址 api.minimaxi.chat' },
+        { value: 'https://api.minimax.chat', label: '兼容地址 api.minimax.chat' }
     ]);
 
     // 内置示例音色（与酒馆 minimax.js 的 defaultVoices 同一项）。
@@ -253,9 +264,7 @@
         // --- MiniMax ---
         ttsMinimaxHost: 'https://api.minimax.io',
         ttsMinimaxKey: '',
-        // 默认仍是 02-hd：2.8 虽然更新，但并非所有站点/账号都已开放，
-        // 默认落到不支持的模型会让新用户第一次合成就报错。想用语气词的人自己切到 2.8。
-        ttsMinimaxModel: 'speech-02-hd',
+        ttsMinimaxModel: normalizeMinimaxModel(),
         ttsMinimaxVoiceId: MINIMAX_BUILTIN_VOICES[0].voice_id,
         ttsMinimaxSpeed: 1,
         ttsMinimaxVol: 1,
@@ -917,7 +926,7 @@
 
         const host = normalizeBaseUrl(settings?.ttsMinimaxHost || 'https://api.minimax.io');
         const format = String(settings?.ttsMinimaxFormat || 'mp3');
-        const model = settings?.ttsMinimaxModel || 'speech-02-hd';
+        const model = normalizeMinimaxModel(settings?.ttsMinimaxModel);
         const body = {
             model,
             text,
@@ -1104,7 +1113,7 @@
         const provider = String(settings?.ttsProvider || 'minimax');
         // 停顿与语气词都按 provider 翻译成它自己的语法
         // （MiMo 是括号音频标签；MiniMax 是 <#x#> 停顿，语气词标签只有 2.8 能收）。
-        const spoken = translateVoiceMarkers(text, provider, { minimaxModel: settings?.ttsMinimaxModel });
+        const spoken = translateVoiceMarkers(text, provider, { minimaxModel: normalizeMinimaxModel(settings?.ttsMinimaxModel) });
         if (provider === 'novel') return synthesizeNovel(spoken, settings, options);
         if (provider === 'gpt-sovits') return synthesizeGptSovits(spoken, settings, options);
         if (provider === 'mimo') return synthesizeMimo(spoken, settings, options);
@@ -1146,7 +1155,7 @@
                 voice,
                 // MiMo 的整体风格标签要在翻译前贴到文本开头（它规定标签必须在开头）。
                 text: applyMimoStyleTag(
-                    translateVoiceMarkers(clean, provider, { minimaxModel: settings?.ttsMinimaxModel }),
+                    translateVoiceMarkers(clean, provider, { minimaxModel: normalizeMinimaxModel(settings?.ttsMinimaxModel) }),
                     provider === 'mimo' ? segment.emotion : ''
                 )
             });
@@ -1310,6 +1319,7 @@
         PROVIDER_LABELS,
         MINIMAX_MODELS,
         MINIMAX_HOSTS,
+        normalizeMinimaxModel,
         MINIMAX_LANGUAGES,
         MINIMAX_BUILTIN_VOICES,
         MINIMAX_EMOTIONS,

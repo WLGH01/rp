@@ -659,7 +659,7 @@ console.log('\n21) MiniMax 语气词标签：仅 speech-2.8 支持，中文标�
         ['speech-2.8-hd', 'speech-2.8-turbo', 'speech-2.6-hd', 'speech-2.6-turbo']
             .every(model => tts.MINIMAX_MODELS.some(item => item.value === model)));
     assertTrue('旧型号仍保留在列表里（老存档不能失去自己的选项）',
-        ['speech-02-hd', 'speech-02-turbo', 'speech-01', 'speech-01-240228']
+        ['speech-02-hd', 'speech-02-turbo', 'speech-01-hd', 'speech-01-turbo']
             .every(model => tts.MINIMAX_MODELS.some(item => item.value === model)));
 
     assertEqual('中文「叹气」→ sighs', tts.normalizeMinimaxInterjection('叹气'), 'sighs');
@@ -693,8 +693,14 @@ console.log('\n21) MiniMax 语气词标签：仅 speech-2.8 支持，中文标�
         tts.translateSfx('a[[sfx:转身]]b', 'minimax', { minimaxModel: 'speech-2.8-hd' }), 'ab');
     assertEqual('MiMo 路径不受 MiniMax 模型判定影响',
         tts.translateSfx('a[[sfx:叹气]]b', 'mimo'), 'a（叹气）b');
-    assertEqual('默认模型仍是 speech-02-hd（不擅自改默认值）',
-        tts.DEFAULTS.ttsMinimaxModel, 'speech-02-hd');
+    assertEqual('新设置默认使用 2.8 HD', tts.DEFAULTS.ttsMinimaxModel, 'speech-2.8-hd');
+    for (const old of ['speech-01', 'speech-01-240228']) {
+        assertTrue('移除旧选项 ' + old, !tts.MINIMAX_MODELS.some(item => item.value === old));
+        assertEqual('迁移旧设置 ' + old, tts.normalizeMinimaxModel(old), 'speech-01-hd');
+    }
+    assertEqual('旧版 Turbo 预览迁移', tts.normalizeMinimaxModel('speech-2.5-turbo-preview'), 'speech-2.6-turbo');
+    assertEqual('保留自定义模型', tts.normalizeMinimaxModel('custom'), 'custom');
+    assertTrue('现有选项不变', tts.MINIMAX_MODELS.every(({ value }) => tts.normalizeMinimaxModel(value) === value));
 }
 
 // ---------------------------------------------------------------------------
