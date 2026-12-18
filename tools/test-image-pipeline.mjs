@@ -2025,14 +2025,24 @@ for (const [provider, model, syntax, marker] of [
     const tail = builtinPrompts.buildNextResponsePrompt({ autoImageGenEnabled: true, imageProvider: provider,
         imageModel: model, imageGenCount: 3, imageWorldbookVersion: 'plus' });
     assertTrue('Plus 世界书与每轮提醒使用同一语法 ' + model, [rule, tail].every(t =>
-        t.includes(syntax) && t.includes(marker) && t.includes('image###英文Tag###') && !t.includes('不少于 60')));
+        t.includes(syntax) && t.includes(marker) && t.includes('image###英文Tag###')));
     assertTrue('Plus 保留场景校对与张数 ' + model, rule.includes('连续性') && tail.includes('3 张图'));
-    const shorter = builtinPrompts.buildAutoImageGenPrompt({ provider, model, version: 'plus', imagePrefixLength: 120 });
-    const reminder = builtinPrompts.buildNextResponsePrompt({ autoImageGenEnabled: true, imageProvider: provider,
-        imageModel: model, imageWorldbookVersion: 'plus', imagePrefixLength: 120 });
-    const budget = s => Number(s.match(/建议不超过 (\d+) 个短标签/)?.[1]);
-    assertTrue('Plus 前缀预算与提醒一致 ' + model, budget(shorter) < budget(rule)
-        && budget(shorter) === budget(reminder) && shorter.includes('手的占用') && reminder.includes('禁止复述'));
+    const target = model === 'anima' ? '每张至少 200 token'
+        : '每张合计不少于 ' + (model === 'xl' ? 100 : model.startsWith('nai-diffusion-5') ? 70 : 60) + ' 个英文 tag';
+    for (const version of ['plus', 'original', 'modified']) {
+        const reminder = builtinPrompts.buildNextResponsePrompt({ autoImageGenEnabled: true, imageProvider: provider,
+            imageModel: model, imageWorldbookVersion: version, imagePrefixLength: 960 });
+        assertTrue(version + ' 每轮逐张检查信息量 ' + model, reminder.includes(target)
+            && reminder.includes('逐张独立检查') && reminder.includes('禁止复述'));
+        if (version === 'modified') continue;
+        const book = builtinPrompts.buildAutoImageGenPrompt({ provider, model, count: 3, version, imagePrefixLength: 960 });
+        assertTrue(version + ' 世界书与提醒目标一致 ' + model, book.includes(target) && !book.includes('可更少'));
+        if (version === 'plus') {
+            assertTrue('Plus 长前缀不挤占场景标签 ' + model, book === rule && book.includes('手的占用'));
+            assertTrue('Plus 仅分栏模型要求逐人数量 ' + model,
+                book.includes('每位清晰入镜的角色至少 30 个') === syntax.startsWith('公共场景'));
+        }
+    }
 }
 assertTrue('世界书里带上模型约束段', worldbookV45.includes('<模型约束 · NovelAI V4.5>'));
 assertTrue('旧签名（只传数量）仍然可用，且不带模型段', worldbookGeneric.includes('image###英文Tag###') && !worldbookGeneric.includes('<模型约束'));

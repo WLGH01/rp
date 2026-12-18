@@ -11064,7 +11064,6 @@ let removedProviderConfigCleared = false;
                 imageProvider: settings.imageProvider,
                 imageModel: autoImageGenModel,
                 imageWorldbookVersion: settings.imageWorldbookVersion,
-                imagePrefixLength: imageArtistsWithPrefix().length,
                 memoryEnabled: memorySettings.enabled,
                 useThinkingTag,
                 writingStylePrompt,
@@ -14249,7 +14248,6 @@ let removedProviderConfigCleared = false;
                     provider: settings.imageProvider,
                     model: autoImageGenModel,
                     version: settings.imageWorldbookVersion,
-                    imagePrefixLength: imageArtistsWithPrefix().length,
                     // 只有「主模型自己调用」的那种模式才需要在世界书里教它调工具；
                     // 两种模式均使用已启用的工具名。
                     tagLookupTool: getEnabledActiveTools().find(isTagActiveTool)?.callName || ''

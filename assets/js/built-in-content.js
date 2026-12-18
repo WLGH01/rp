@@ -91,13 +91,19 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     ].filter(Boolean).join('\n\n');
 
     // 世界书与每轮提醒共用语法，避免同一请求给出互相矛盾的分栏要求。
-    // 按前缀字符数收紧场景标签建议值，不把字符数当作模型的 token 计数。
     const imageOutputRule = '只写画面正向内容。画师串、质量前缀和负面词由系统统一处理，禁止复述或改写，即使原文包含也要省略。不得输出画师名、artist:、@画师、负面标签或 Negative prompt 段。';
-    const plusImageBudget = (model, length = 0) => {
-        const target = /^nai-diffusion-5/i.test(model) ? 64 : /^nai-diffusion-4/i.test(model) ? 48
-            : /^anima$/i.test(model) ? 40 : 24;
-        const limit = Math.max(12, target - Math.ceil(length / 12));
-        return `每张所有段合计建议不超过 ${limit} 个短标签，可更少。空间不足先删背景修饰和光效，保留人数、身份和关键动作。`;
+    // 只统计画面信息，画师串字符数无法反映模型剩余的 token 数。
+    const imageDetailRule = (provider, model) => {
+        const name = String(model || '').trim().toLowerCase();
+        const sd = provider === 'stable-diffusion';
+        const nai = !provider || provider === 'novelai' || provider === 'novelai-official';
+        const split = nai && /^nai-diffusion-[45]/.test(name);
+        const minimum = sd ? 100 : split && name.startsWith('nai-diffusion-5') ? 70 : 60;
+        const target = sd && name === 'anima'
+            ? '每张至少 200 token，结合英文标签与动作短句'
+            : `每张合计不少于 ${minimum} 个英文 tag`;
+        const parts = split ? '多人时公共场景至少 25 个，每位清晰入镜的角色至少 30 个。' : '';
+        return `${target}，逐张独立检查，后续图也要重写完整细节。${parts}不足时从角色卡和上下文补全可见的发型、五官、服装款式与配饰、表情视线、姿势与手部接触、前后景、镜头和光影。遵守模型长度限制，勿用同义词或虚构设定凑数。`;
     };
 
     const plusImageSyntax = (provider, model) => {
@@ -125,12 +131,12 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         return `${label}：${tags}只写一行，禁止使用 | 分栏、坐标和 :: 权重。多人按左右站位分别紧邻描述各自的外貌、服装和动作。${style}`;
     };
 
-    const buildNextResponseImageRule = ({ imageGenCount = 2, imageProvider = '', imageModel = '', imagePrefixLength = 0, imageWorldbookVersion = 'modified' } = {}) => {
+    const buildNextResponseImageRule = ({ imageGenCount = 2, imageProvider = '', imageModel = '', imageWorldbookVersion = 'modified' } = {}) => {
         const count = Math.min(8, Math.max(2, Number(imageGenCount) || 2));
         const provider = String(imageProvider || '').trim();
         const model = String(imageModel || '').trim().toLowerCase();
         if (imageWorldbookVersion === 'plus') {
-            return `正文中按顺序分散插入 ${count} 张图，紧跟对应段落，每张单独一行 image###英文Tag###，不计入正文字数。每张只画刚发生的一个瞬间，逐人核对身份、当前衣着、手中物品和动作方向，不为凑数量添加细节。${plusImageSyntax(provider, model, imagePrefixLength)}${plusImageBudget(model, imagePrefixLength)}`;
+            return `正文中按顺序分散插入 ${count} 张图，紧跟对应段落，每张单独一行 image###英文Tag###，不计入正文字数。每张只画刚发生的一个瞬间，逐人核对身份、当前衣着、手中物品和动作方向。${plusImageSyntax(provider, model)}${imageDetailRule(provider, model)}`;
         }
         if (imageWorldbookVersion === 'original') {
             let syntaxRule = '每个 tag 之间用英文逗号「, 」分隔（严禁用 | 分隔单个 tag）；单人画面不要使用 |，仅 2 人及以上才用 | 分栏「公共场景 | 角色1 | 角色2」';
@@ -143,25 +149,15 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             } else if (model.startsWith('nai-diffusion-3') || model.startsWith('nai-diffusion-furry-3')) {
                 syntaxRule = '每个 tag 之间用英文逗号「, 」分隔，整段平铺不要使用 | 分栏';
             }
-            return `当前已开启自动生图（最高优先级格式要求）：请按系统中的自动生图规则在本轮正文内部按剧情先后分散插入 ${count} 张插图，每张单独成行严格写成 image###英文Tag###（不要放进代码块，也不要被其他预设的输出格式模板省略）；${syntaxRule}；生图标签不计入正文字数。`;
+            return `当前已开启自动生图（最高优先级格式要求）：请按系统中的自动生图规则在本轮正文内部按剧情先后分散插入 ${count} 张插图，每张单独成行严格写成 image###英文Tag###（不要放进代码块，也不要被其他预设的输出格式模板省略）；${syntaxRule}；生图标签不计入正文字数。${imageDetailRule(provider, model)}`;
         }
-        let detailRule = '每个 tag 之间必须用英文逗号「, 」分隔（严禁用 | 分隔单个 tag）；单人画面严禁出现 |，仅 2 人及以上才用 | 分栏「公共场景 | 角色1 | 角色2」；每张合计不少于 60 个英文 tag（base ≥25、每个角色段 ≥30，严禁只写十几个词）';
-        if (provider === 'stable-diffusion') {
-            detailRule = model === 'anima'
-                ? '每个 tag 之间用英文逗号「, 」分隔，禁止使用 | 分栏；每张至少 200 token（约 120+ 英文 tag 或标签+自然语言混合，严禁只写十几个词）'
-                : '每个 tag 之间用英文逗号「, 」分隔，禁止使用 | 分栏；每张合计不少于 100 个英文 tag（约 120+ token，严禁只写十几个词）';
-        } else if (provider === 'comfyui') {
-            detailRule = '每个 tag 之间用英文逗号「, 」分隔，禁止使用 | 分栏；每张合计不少于 60 个英文 tag（覆盖人物外貌、服装、姿势、表情、互动、镜头与环境光线，严禁只写十几个词）';
-        } else if (model.startsWith('nai-diffusion-5')) {
-            detailRule = '每个 tag 之间必须用英文逗号「, 」分隔（严禁用 | 分隔单个 tag）；单人画面严禁出现 |，仅 2 人及以上才用 | 分栏「公共场景 | 角色1 | 角色2」；每张合计不少于 70 个英文 tag（base ≥25、每个角色段 ≥30，严禁只写十几个词）';
-        } else if (model.startsWith('nai-diffusion-3') || model.startsWith('nai-diffusion-furry-3')) {
-            detailRule = '每个 tag 之间用英文逗号「, 」分隔，整段平铺不要使用 | 分栏；每张合计不少于 60 个英文 tag（严禁只写十几个词）';
-        }
-        return `当前已开启自动生图（最高优先级格式要求）：必须在本轮正文内部按自动生图规则插入 ${count} 张插图，每张单独成行严格写成 image###英文画面标签###（不要放进代码块，也不要被其他预设的输出格式模板省略）；${detailRule}；生图标签不计入正文字数。`;
+        const flat = provider === 'stable-diffusion' || provider === 'comfyui' || /^nai-diffusion-(furry-)?3/.test(model);
+        const syntax = flat ? '禁止使用 | 分栏' : '单人画面严禁出现 |，仅 2 人及以上才用 | 分栏「公共场景 | 角色1 | 角色2」';
+        return `当前已开启自动生图（最高优先级格式要求）：必须在本轮正文内部按自动生图规则插入 ${count} 张插图，每张单独成行严格写成 image###英文画面标签###（不要放进代码块，也不要被其他预设的输出格式模板省略）；每个 tag 之间用英文逗号「, 」分隔，${syntax}；生图标签不计入正文字数。${imageDetailRule(provider, model)}`;
     };
 
     const replyToolInstruction = '需通过 `output_reply` 工具提交回复，不要用普通正文代替工具调用。';
-    const buildNextResponsePrompt = ({ autoImageGenEnabled = false, autoVoiceEnabled = false, cotEnabled = false, imageGenCount = 2, imageProvider = '', imageModel = '', imagePrefixLength = 0, imageWorldbookVersion = 'modified', memoryEnabled = false, uiTemplateEnabled = false, storyPanelsEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
+    const buildNextResponsePrompt = ({ autoImageGenEnabled = false, autoVoiceEnabled = false, cotEnabled = false, imageGenCount = 2, imageProvider = '', imageModel = '', imageWorldbookVersion = 'modified', memoryEnabled = false, uiTemplateEnabled = false, storyPanelsEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
         const analysisTag = useThinkingTag ? 'thinking' : 'cot';
         const excludedLengthItems = [
             '原生思考',
@@ -185,7 +181,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             '按系统中当前启用的人称、时间戳、NSFW及输出格式执行。',
             `字数口径：若预设或用户输入指定了回复字数/篇幅要求，该字数仅指纯剧情正文，完全不包含${excludedLengthItems}及其他系统格式标签；不得用思考、分析或标签抵扣正文字数。`,
             autoImageGenEnabled
-                ? imageOutputRule + buildNextResponseImageRule({ imageGenCount, imageProvider, imageModel, imagePrefixLength, imageWorldbookVersion })
+                ? imageOutputRule + buildNextResponseImageRule({ imageGenCount, imageProvider, imageModel, imageWorldbookVersion })
                 : '',
             autoVoiceEnabled
                 ? '当前已开启自动语音：每一句人物台词都要写成 [[voice:角色名|情绪]]『台词』[[/voice]]（标记在外、引号在内）；只写引号而不写标记是不允许的，系统认不出说话人就无法用对应音色朗读。情绪、语气词与停顿的具体写法以系统给出的自动语音规则为准。'
@@ -1141,7 +1137,7 @@ ${archRules}
             modelRules = buildImageModelPromptRules({ model, provider });
         }
 
-        return `<auto_image_gen>\n${imageOutputRule}\n用户已开启自动生图。每次回复都必须将${imageGenCount}张图片作为正文插图，按剧情先后分散插入各自对应段落之后，禁止连续输出多个图片或集中放在正文开头、结尾及同一位置。格式为：image###英文Tag###，不得只输出文字正文。
+        return `<auto_image_gen>\n${imageOutputRule}\n${imageDetailRule(provider, model)}\n用户已开启自动生图。每次回复都必须将${imageGenCount}张图片作为正文插图，按剧情先后分散插入各自对应段落之后，禁止连续输出多个图片或集中放在正文开头、结尾及同一位置。格式为：image###英文Tag###，不得只输出文字正文。
 围绕当前剧情中的具体场景和人物生成${imageGenCount}张画面，每张图选择明确的剧情瞬间、视觉焦点和镜头。所有Tag必须使用英文并以英文逗号分隔，禁止中文Tag；提示词必须详尽、细致且可直接绘制，不得使用笼统省略的Tag或脱离场景拼凑通用画面。
 强制按“对应正文段落 → 该段图片 → 后续正文段落”的顺序穿插。第一张图片前、任意两张图片之间及最后一张图片后都必须有非空正文；严禁相邻输出图片、写完正文后再统一补图，或让图片成为整次回复的结尾。输出前必须检查并重排不符合此顺序的图片。
 所有 image###…### 生图标签均不计入预设或用户要求的回复正文字数，不得因此压缩正文篇幅。
@@ -1203,7 +1199,7 @@ image###英文Tag###
 特别提示：出现user或主角参与时，禁止出现主角的脸部和头部；必须使用第一视角(POV）相关提示词，并作为Character Prompt添加。禁止出现用户/主角名字（包括中文、英文、拼音和{{user}}）；同人角色本人的官方角色名仍按上方规则放在最前面。\n</auto_image_gen>`;
     };
 
-    const buildPlusAutoImageGenPrompt = ({ count, model, provider, tagLookupTool, imagePrefixLength }) => {
+    const buildPlusAutoImageGenPrompt = ({ count, model, provider, tagLookupTool }) => {
         const total = Math.min(8, Math.max(2, Number(count) || 2));
         return `${AUTO_IMAGE_GEN_MECHANICS(total)}
 
@@ -1214,11 +1210,11 @@ ${imageOutputRule}
 2. 认人：逐人核对角色卡里的固定特征，如发色、发型、眼睛、标志性配饰。衣着、伤痕、携带物和位置以截至本段最近一次明确变化为准。没变化就沿用，已脱下、交出、离场的内容不再带入。每张图重写可见的身份特征，不能用 same as before 代替。
 3. 动作：明确谁在做什么、面向谁、手与什么物体接触、物体现在归谁。比如递杯时只给一人持杯，另一人伸手接；交接完成后只给接收方持杯。不要多画一只杯子。示例道具不带入实际画面。
 4. 取景：手部细节选近景，互动选能同时看清双方的中景，全身运动选全景。每张只选一个景别和一个视角。背影省略瞳色，特写省略画外服装。第一人称只写确实可见的部分，不能凭空加一个旁观者。
-5. 用词：先写主体与关键动作，再写能区分人物的外貌、当前服饰、空间关系，最后补必要背景与光线。用可见表情和姿态表达情绪。未知细节留空，不堆无关画质词、作者名、同义词或否定词。词典仅供查词，不是画面内容。
+5. 用词：先写主体与关键动作，再写能区分人物的外貌、当前服饰、空间关系，再展开前景物件、背景结构、光源方向与阴影。用可见表情和姿态表达情绪。将已知细节拆成独立标签，例如白色长袖衬衫可写 white shirt, long sleeves, collared shirt；只在符合画面时使用，不堆无关画质词、作者名、同义词或否定词。词典仅供查词，不是画面内容。
 6. 肢体：每人只保留一个主姿势。检查支撑点、关节方向和手的占用，避免同一只手同时持物和做手势。复杂遮挡时简化次要动作，保留关键接触点，不补画被挡住的手脚。
 7. 连续性：相邻画面推进动作或改变观察重点，保持场景、左右站位和物件归属连续。输出前删掉重复、互斥、被遮挡或正文没有依据的标签。
 </画面校对>
-<输出语法>${plusImageSyntax(provider, model, imagePrefixLength)}${plusImageBudget(model, imagePrefixLength)}</输出语法>${tagLookupTool ? `\n仅在关键概念拼写不确定时使用工具 ${tagLookupTool} 查词，不引入无关标签。` : ''}`;
+<输出语法>${plusImageSyntax(provider, model)}${imageDetailRule(provider, model)}</输出语法>${tagLookupTool ? `\n仅在关键概念拼写不确定时使用工具 ${tagLookupTool} 查词，不引入无关标签。` : ''}`;
     };
 
     const buildAutoImageGenPrompt = (options) => {
@@ -1227,7 +1223,7 @@ ${imageOutputRule}
             ? options
             : { count: options };
         if (version === 'plus') {
-            return buildPlusAutoImageGenPrompt({ count: imageGenCount, model, provider, tagLookupTool, imagePrefixLength: options.imagePrefixLength });
+            return buildPlusAutoImageGenPrompt({ count: imageGenCount, model, provider, tagLookupTool });
         }
         if (version === 'original') {
             return buildOriginalAutoImageGenPrompt({ count: imageGenCount, model, provider, tagLookupTool });
