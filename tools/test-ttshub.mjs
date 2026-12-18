@@ -28,6 +28,14 @@ try {
         ttsHubRefAudio: 'D:/中文.wav', ttsHubRefText: '你好', ttsHubDepth: 16,
         ttsSplitByParagraph: false, ttsHubVoiceBindings: [{ name: '小雨', voice: 'D:/2.wav' }] };
     assert.deepEqual(tts.PROVIDERS.slice(-4).map(v => v.value), ['mimo', 'indextts', 'qwentts', 'mosstts']);
+    assert.equal(tts.hubBase(''), 'http://127.0.0.1:9880');
+    assert.equal(tts.hubBase('192.168.1.10:9880'), 'http://192.168.1.10:9880');
+    const custom = 'https://tts.example.com:9882/prefix';
+    const base = tts.hubBase(custom + '/indextts/tts');
+    assert.equal(base, custom);
+    for (const [provider, engine] of [['qwentts', 'qwen'], ['mosstts', 'moss'], ['indextts', 'indextts']]) {
+        assert.equal(base + tts.hubSpeechPath(provider), custom + '/' + engine + '/tts');
+    }
     const direct = { ...settings, ttsHubEndpoint: 'http://127.0.0.1:' + hub.address().port,
         ttsProvider: 'indextts', ttsHubKey: ' test-only ' };
     await tts.testConnection(direct);

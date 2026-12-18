@@ -25,6 +25,8 @@
 (function () {
     const hubEngines = new Map([['indextts', 'indextts'], ['qwentts', 'qwen'], ['mosstts', 'moss']]);
     const isHub = provider => hubEngines.has(provider);
+    const hubApiDefault = 'http://127.0.0.1:9880';
+    const hubSpeechPath = provider => '/' + hubEngines.get(provider) + '/tts';
     const PROVIDERS = Object.freeze([
         { value: 'minimax', label: 'MiniMax' },
         { value: 'novel', label: 'NovelAI 官方 TTS' },
@@ -252,7 +254,7 @@
         // --- 通用 ---
         ttsEnabled: false,
         ttsProvider: 'minimax',
-        ttsHubEndpoint: '',
+        ttsHubEndpoint: hubApiDefault,
         ttsHubKey: '',
         ttsHubRefAudio: '',
         ttsHubVoices: [],
@@ -1051,11 +1053,14 @@
         return splitText(text, capped ? Math.min(300, limit) : limit);
     };
 
-    const hubApiDefault = 'http://127.0.0.1:9880';
+    // 网关面板可复制根地址或某个引擎的完整接口。保留反代前缀，按当前模型拼接路由。
+    const hubBase = value => {
+        let address = String(value || '').trim() || hubApiDefault;
+        if (/^(?:[\w.-]+|\[[\da-f:]+\]):\d+(?:\/|$)/i.test(address)) address = 'http://' + address;
+        return address.replace(/\/+$/, '').replace(/\/(?:(?:indextts|qwen|moss)\/tts|health)$/i, '') || '/';
+    };
     const hubRequest = async (settings, path, body) => {
-        // 网关面板可复制根地址或某个引擎的完整接口。保留反代前缀，按当前模型拼接路由。
-        const base = (String(settings.ttsHubEndpoint || '').trim() || hubApiDefault)
-            .replace(/\/+$/, '').replace(/\/(?:(?:indextts|qwen|moss)\/tts|health)$/i, '');
+        const base = hubBase(settings.ttsHubEndpoint).replace(/\/$/, '');
         const key = String(settings.ttsHubKey || '').trim();
         const headers = key ? { Authorization: 'Bearer ' + key } : {};
         if (body && !(body instanceof FormData)) {
@@ -1103,7 +1108,7 @@
                 else payload.append(key, Array.isArray(value) ? JSON.stringify(value) : String(value));
             }
         }
-        const response = await hubRequest(settings, '/' + engine + '/tts', payload);
+        const response = await hubRequest(settings, hubSpeechPath(settings.ttsProvider), payload);
         const audio = await response.blob();
         if (!audio.size || !audio.type.startsWith('audio/')) throw new Error('未返回音频，请检查 API 地址');
         return audio;
@@ -1469,7 +1474,7 @@
         buildMimoRequest,
         DEFAULTS,
         sanitizeText,
-        splitText, speechChunks, isHub, hubApiDefault,
+        splitText, speechChunks, isHub, hubApiDefault, hubBase, hubSpeechPath,
         synthesize,
         testConnection,
         fetchGptSovitsSpeakers,

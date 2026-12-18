@@ -4761,6 +4761,7 @@ let removedProviderConfigCleared = false;
                     settings.ttsProvider = tts.DEFAULTS?.ttsProvider || 'minimax';
                 }
                 settings.ttsMinimaxModel = tts.normalizeMinimaxModel(settings.ttsMinimaxModel);
+                settings.ttsHubEndpoint = tts.hubBase(settings.ttsHubEndpoint);
                 // 历史图缓存条数上限：老存档没有这个键，默认 2 万条。
                 // 范围收在 100 ~ 200000（下界保证还能用，上界避免手滑输入把快照顶爆）。
                 settings.imageCacheMaxEntries = Math.max(100, Math.min(200000,
@@ -5216,6 +5217,12 @@ let removedProviderConfigCleared = false;
         });
 
         const isTtsHub = computed(() => tts.isHub(settings.ttsProvider));
+        const hubSpeechUrl = computed(() => isTtsHub.value
+            ? tts.hubBase(settings.ttsHubEndpoint).replace(/\/$/, '') + tts.hubSpeechPath(settings.ttsProvider)
+            : '');
+        const normalizeHubAddress = () => {
+            settings.ttsHubEndpoint = tts.hubBase(settings.ttsHubEndpoint);
+        };
         const activeVoiceBindings = computed({
             get: () => (isTtsHub.value ? settings.ttsHubVoiceBindings : settings.ttsVoiceBindings) || [],
             set: list => { settings[isTtsHub.value ? 'ttsHubVoiceBindings' : 'ttsVoiceBindings'] = list; }
@@ -18079,7 +18086,7 @@ let removedProviderConfigCleared = false;
             settingsSectionOpen, toggleSettingsSection, phoneFields, mimoChineseVoices, ttsMimoModel,
             ttsState, isTtsHub, ttsProviderOptions, ttsVoiceOptions, ttsGsvSpeakerOptions,
             hubDraft, hubVoice, pickHubFile, saveHubVoice, resetHubDraft, removeHubVoice, hubApiDefault: tts.hubApiDefault,
-            hubPageOrigin: window.location.origin,
+            hubPageOrigin: window.location.origin, hubSpeechUrl, normalizeHubAddress,
             ttsMinimaxModelOptions, ttsMinimaxHostOptions, ttsMinimaxLangOptions,
             ttsMinimaxFormatOptions, ttsGsvLangOptions, ttsGsvSplitOptions, ttsGsvMediaTypeOptions,
             // MiMo：格式下拉、角色名候选、音色设计 / 音色克隆 / 导演演绎
