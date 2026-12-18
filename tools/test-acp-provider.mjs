@@ -819,6 +819,22 @@ rl.on('line', (line) => {
         // 正常流式返回（先 thought 后 message）
         const cached = sess.turns > 1 ? 750 : 0;
         const reply = '【' + sess.modelId + '|t' + sess.turns + '】' + promptText.slice(0, 40);
+        if (promptText.includes('[SAFETY_TEST')) {
+            const dir = path.join(process.env.HOME || process.env.USERPROFILE, '.gemini', 'antigravity-cli', 'brain', sessionId, '.system_generated', 'logs');
+            fs.mkdirSync(dir, { recursive: true });
+            const file = path.join(dir, 'transcript.jsonl');
+            const error = 'A response attempt was blocked by content safety filters';
+            fs.appendFileSync(file, JSON.stringify({ type: 'USER_INPUT', content: error }) + '\\n');
+            const ignore = promptText.includes('[SAFETY_TEST_IGNORE]');
+            const line = JSON.stringify({ type: ignore ? 'PLANNER_RESPONSE' : 'ERROR_MESSAGE', status: ignore ? 'ERROR' : 'DONE', error });
+            const timers = [
+                setTimeout(() => fs.appendFileSync(file, line.slice(0, 35)), 180),
+                setTimeout(() => fs.appendFileSync(file, line.slice(35) + '\\n'), 320),
+                setTimeout(() => send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }), 1500)
+            ];
+            if (!ignore) activeTimers.set(sessionId, { rpcId: msg.id, timers });
+            return;
+        }
         if (promptText.includes('[TRANSCRIPT_CACHE_TEST]')) {
             const baseHome = process.env.HOME || process.env.USERPROFILE || '';
             const tDir = path.join(baseHome, '.gemini', 'antigravity-cli', 'brain', sessionId, '.system_generated', 'logs');
@@ -1296,6 +1312,30 @@ await checkAsync('旧 RPHubApiClient.requestChatCompletion 对 OpenAI 兼容端�
     }
 });
 
+await checkAsync('ACP 无论辅助任务开关状态都拒绝工具续写，普通聊天仍可用', async () => {
+    const app = await fs.readFile(path.join(ROOT, 'assets/js/app.js'), 'utf8');
+    const source = app.match(/const requestTrackedChatCompletion = [\s\S]*?\n        \};/)[0];
+    const settings = {};
+    const calls = [];
+    const request = vm.runInNewContext(source + '\nrequestTrackedChatCompletion', {
+        settings, resolveProviderRequestTarget: () => ({ kind: 'acp' }),
+        currentCharacter: {}, activeStoryBranchId: {}, buildStoryBranchScopeId: () => '',
+        getCurrentAcpConversationKey: () => 'main', pendingFreshAcpChats: new Set(),
+        acpState: { pendingKeepAliveKeys: [] }, generateUUID: () => 'test',
+        acpProvider: { requestChatCompletion: async data => calls.push(data.conversationKey) }
+    });
+    for (const enabled of [false, true]) {
+        settings.acpAllowAuxTasks = enabled;
+        await assert.rejects(request({}, 'tool_continuation'), /不支持自定义工具自动续写/);
+        await request({}, 'chat');
+        if (enabled) await request({}, 'summary');
+        else await assert.rejects(request({}, 'summary'), /辅助任务/);
+    }
+    assert.deepEqual(calls, ['main', 'main', 'aux::summary::test']);
+    assert.ok(!app.includes('extractAcpToolCalls'));
+    assert.ok(app.includes('!isAcpRequest && responseResult.toolCalls.length'));
+});
+
 await checkAsync('index.html / app.js / docker 配置接线完整', async () => {
     const indexHtml = await fs.readFile(path.join(ROOT, 'index.html'), 'utf8');
     const appJs = await fs.readFile(path.join(ROOT, 'assets/js/app.js'), 'utf8');
@@ -1526,6 +1566,27 @@ try {
         } finally {
             await cleanBridge.dispose();
         }
+    });
+
+    await checkAsync('首条会话安全错误即取消，忽略正文引用，子进程拒绝取消时在模拟重试前回收', async () => {
+        const guard = new AcpRuntimeBridge({
+            binary: process.execPath, args: [mockAcpScript], enableUsageCli: false,
+            dataDir: path.join(transcriptTmp, 'guard-data'), homeDir: path.join(transcriptTmp, 'guard-home'),
+            log: () => {}
+        });
+        try {
+            await guard.authenticate({ methodId: 'oauth-personal' });
+            for (const marker of ['[SAFETY_TEST]', '[SAFETY_TEST_IGNORE]']) {
+                const start = Date.now();
+                await assert.rejects(guard.runChatTurn({
+                    conversationKey: marker, model: 'gemini-4-neon-high',
+                    messages: [{ role: 'user', content: marker }]
+                }), { code: 'ACP_CONTENT_SAFETY', statusCode: 400 });
+                const elapsed = Date.now() - start;
+                assert.ok(elapsed >= 320 && elapsed < 1500, 'unexpected cancellation time: ' + elapsed);
+                assert.equal(guard.isProcessAlive(), marker === '[SAFETY_TEST]');
+            }
+        } finally { await guard.dispose(); }
     });
 
     await checkAsync('当 ACP RPC 返回 cachedReadTokens=0 时，自动从 agy transcript.jsonl 回补真实 cache_read_tokens', async () => {

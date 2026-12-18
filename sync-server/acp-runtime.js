@@ -189,7 +189,7 @@ const ACP_TEXT_AGENT_MD = [
     'mainAgent: true',
     '---',
     'This agent has no local tools; answer directly from the conversation context.',
-    'Follow the conversation instructions, character/world settings, and any requested output formatting tags (such as <cot>/<thinking>, image###...###, [[voice:...]], <ui_template_updates>, and <tool_call> when described) faithfully.'
+    'Follow the conversation instructions, character/world settings, and any requested output formatting tags (such as <cot>/<thinking>, image###...###, [[voice:...]], and <ui_template_updates>) faithfully. Do not request external tool calls.'
 ].join('\n');
 const MAX_CACHED_SESSIONS = 4;
 const SESSION_IDLE_TTL_MS = 10 * 60 * 1000;
@@ -257,6 +257,38 @@ const ACP_LOG_429_RETRY_LINE_RE = /(?:retrying\s+in\b|attempt\s+\d+(?:\s*\/\s*\d
 const ACP_LOG_429_ATTEMPT2_RE = /(?:attempt\s+[2-9]\d*(?:\s*\/\s*\d+)?\s+failed[^\n]*(?:ResourceExhausted|HTTP\s+429|code\s+429|status(?:\s+code)?\s*=?\s*429|RESOURCE_EXHAUSTED|Too Many Requests)|Model unavailable,\s*retrying[^\n]*attempt\s+[2-9]\d*)/i;
 const ACP_LOG_SAFETY_BLOCK_RE = /blocked by content safety filters/i;
 
+// 仅解析本轮追加的结构化错误。正文、思考和用户引用的错误示例都不参与判定。
+const watchTranscriptSafety = (file) => {
+    let offset = 0;
+    try { offset = fsSync.statSync(file).size; } catch { /* 首轮可能尚未建文件 */ }
+    return () => {
+        if (!file) return false;
+        try {
+            const size = fsSync.statSync(file).size;
+            if (size < offset) offset = 0;
+            if (size === offset) return false;
+            const buf = Buffer.alloc(Math.min(size - offset, 65536));
+            const start = size - buf.length;
+            const fd = fsSync.openSync(file, 'r');
+            let bytes;
+            try { bytes = fsSync.readSync(fd, buf, 0, buf.length, start); }
+            finally { fsSync.closeSync(fd); }
+            const data = buf.subarray(0, bytes);
+            // 未写完的末行下次重读，包括跨轮询拆开的 UTF-8 字符。
+            offset = start + data.lastIndexOf(10) + 1;
+            for (const line of data.toString('utf8').split('\n')) {
+                if (!ACP_LOG_SAFETY_BLOCK_RE.test(line)) continue;
+                let row;
+                try { row = JSON.parse(line); } catch { continue; }
+                if ((row.type === 'ERROR_MESSAGE' ||
+                    (row.type === 'PLANNER_RESPONSE' && row.status === 'ERROR')) &&
+                    typeof row.error === 'string' && ACP_LOG_SAFETY_BLOCK_RE.test(row.error)) return true;
+            }
+        } catch { /* 记录暂不可读时保留原有运行日志检测 */ }
+        return false;
+    };
+};
+
 export const detectAcpLogAbortSignal = (delta, { allowSafetyCheck = true } = {}) => {
     const text = String(delta || '');
     if (!text) return null;
@@ -304,7 +336,10 @@ const classifyAcpSoftError = (text) => {
     const raw = sanitizeLogText(String(text || '').trim(), 300);
     const lower = raw.toLowerCase();
     const err = new Error(raw || 'Antigravity ACP 返回上游错误');
-    if (
+    if (ACP_LOG_SAFETY_BLOCK_RE.test(raw)) {
+        err.statusCode = 400;
+        err.code = 'ACP_CONTENT_SAFETY';
+    } else if (
         lower.includes('resource_exhausted')
         || lower.includes('code 429')
         || lower.includes('http 429')
@@ -2024,6 +2059,7 @@ export class AcpRuntimeBridge {
             let idleTimer = null;
             let cancelGraceTimer = null;
             let logWatchTimer = null;
+            let safetyTimer = null;
             let forceSettlePrompt = null;
             let logStartOffset = 0;
             if (this.logFilePath) {
@@ -2042,7 +2078,8 @@ export class AcpRuntimeBridge {
                 clearTimeout(cancelGraceTimer);
                 cancelGraceTimer = setTimeout(() => {
                     forceSettlePrompt?.({ stopReason: 'cancelled', _forcedCancel: true });
-                }, this.cancelGraceTimeoutMs);
+                }, ACP_LOG_SAFETY_BLOCK_RE.test(softErrorText)
+                    ? Math.min(250, this.cancelGraceTimeoutMs) : this.cancelGraceTimeoutMs);
             };
 
             const touchIdleTimer = () => {
@@ -2075,7 +2112,8 @@ export class AcpRuntimeBridge {
                                 });
                                 return;
                             }
-                            if (!fullText && !softErrorText && ACP_SOFT_ERROR_RE.test(text)) {
+                            if (!fullText && !softErrorText && (ACP_SOFT_ERROR_RE.test(text) ||
+                                /^\s*(?:A response attempt|response) was blocked by content safety filters/i.test(text))) {
                                 softErrorText = text.trim();
                                 // 立即取消，防止 agy 内部连续重试数分钟拖死请求
                                 sendCancel();
@@ -2121,11 +2159,13 @@ export class AcpRuntimeBridge {
             // 监控官方 agy 日志：一旦上游连续 2 次返回 429/模型不可用重试循环或明确触发内容安全拦截，
             // 立即快速失败并取消重试，避免 agy 在后台无声重试数分钟甚至陷入死循环。
             if (this.logFilePath) {
+                let lastCheckedSize = logStartOffset;
                 logWatchTimer = setInterval(() => {
                     if (softErrorText || cancelSent) return;
                     try {
                         const stat = fsSync.statSync(this.logFilePath);
-                        if (stat.size <= logStartOffset) return;
+                        if (stat.size < lastCheckedSize) logStartOffset = 0;
+                        if (stat.size === lastCheckedSize || stat.size <= logStartOffset) return;
                         const readLen = Math.min(stat.size - logStartOffset, 65536);
                         const fd = fsSync.openSync(this.logFilePath, 'r');
                         const buf = Buffer.alloc(readLen);
@@ -2135,6 +2175,7 @@ export class AcpRuntimeBridge {
                             fsSync.closeSync(fd);
                         }
                         const delta = buf.toString('utf8');
+                        lastCheckedSize = stat.size;
                         const signalHit = detectAcpLogAbortSignal(delta, { allowSafetyCheck: !fullText });
                         if (signalHit) {
                             softErrorText = signalHit.message;
@@ -2150,11 +2191,19 @@ export class AcpRuntimeBridge {
                     } catch {
                         // 日志读取异常不影响主流程
                     }
-                }, this.logWatchIntervalMs);
+                }, Math.min(150, this.logWatchIntervalMs));
             }
 
             try {
                 const prevTranscriptLines = await this._countTranscriptLines(sessionId);
+                const hasSafetyError = watchTranscriptSafety(this._resolveSessionTranscriptPath(sessionId));
+                const checkSafety = () => {
+                    if (cancelSent || softErrorText || !hasSafetyError()) return;
+                    softErrorText = 'A response attempt was blocked by content safety filters';
+                    this.log('[ACP upstream] 会话记录出现内容安全拦截，取消本轮请求');
+                    sendCancel();
+                };
+                safetyTimer = setInterval(checkSafety, 100);
                 const sendPromptWithRace = async (promptBlocks) => {
                     const forceCancelPromise = new Promise((resolve) => {
                         forceSettlePrompt = resolve;
@@ -2164,7 +2213,15 @@ export class AcpRuntimeBridge {
                         prompt: promptBlocks
                     }, 0);
                     promptRpcPromise.catch(() => {});
-                    return Promise.race([promptRpcPromise, forceCancelPromise]);
+                    try {
+                        const result = await Promise.race([promptRpcPromise, forceCancelPromise]);
+                        checkSafety();
+                        return result;
+                    } catch (err) {
+                        checkSafety();
+                        if (softErrorText) throw classifyAcpSoftError(softErrorText);
+                        throw err;
+                    }
                 };
 
                 let promptResult = null;
@@ -2185,6 +2242,8 @@ export class AcpRuntimeBridge {
                     promptResult = await sendPromptWithRace(currentPlan.promptBlocks);
                 }
 
+                clearInterval(safetyTimer);
+                clearInterval(logWatchTimer);
                 if (promptResult?._forcedCancel) {
                     // 关键熔断：若 agy 子进程无视 session/cancel（例如上游 429 死循环或进程卡死），
                     // 必须强制终止并清理旧进程，杜绝后台继续空转重试与 pendingRequests 泄漏；
@@ -2426,6 +2485,7 @@ export class AcpRuntimeBridge {
                 clearTimeout(idleTimer);
                 clearTimeout(cancelGraceTimer);
                 clearInterval(logWatchTimer);
+                clearInterval(safetyTimer);
                 forceSettlePrompt = null;
                 signal?.removeEventListener('abort', onAbort);
                 this.activeTurnsBySession.delete(sessionId);

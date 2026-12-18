@@ -4141,7 +4141,11 @@ let removedProviderConfigCleared = false;
             const reqCharacterId = String(currentCharacter.value?.uuid || '');
             const reqStoryScopeId = String(buildStoryBranchScopeId(reqCharacterId, activeStoryBranchId.value) || '');
             if (target.kind === 'acp') {
-                const isMainChat = type === 'chat' || type === 'tool_continuation';
+                // 即使允许辅助任务，或在工具执行期间切换了提供商，也不能用 ACP 自动续写。
+                if (type === 'tool_continuation') {
+                    return Promise.reject(new Error('Google Antigravity ACP 不支持自定义工具自动续写。'));
+                }
+                const isMainChat = type === 'chat';
                 const isAuthorizedRollover = type === 'acp_rollover' && options?.allowUserInitiatedAcpRollover === true;
                 if (!isMainChat && !isAuthorizedRollover && !settings.acpAllowAuxTasks) {
                     return Promise.reject(new Error('合规保护已拦截：辅助任务默认不走 Google Antigravity ACP（避免后台自动化多次调用触发风控）。请为该辅助任务单独指定 API Key 模型，或在「设置 → Google Antigravity ACP」中显式开启「允许辅助任务使用 ACP」。'));
@@ -11057,34 +11061,6 @@ let removedProviderConfigCleared = false;
             }
             return out;
         };
-        const extractAcpToolCalls = (rawText, allowedTools = []) => {
-            const source = String(rawText || '');
-            const allowedNames = new Set((Array.isArray(allowedTools) ? allowedTools : []).map(t => t?.callName).filter(Boolean));
-            const toolCalls = [];
-            let index = 0;
-            for (const match of source.matchAll(ACP_TOOL_CALL_BLOCK_RE)) {
-                if (toolCalls.length >= 5) break;
-                const jsonText = String(match[1] || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-                if (!jsonText) continue;
-                try {
-                    const parsed = JSON.parse(jsonText);
-                    const name = String(parsed?.name || parsed?.tool || parsed?.function?.name || '').trim();
-                    if (!name || (allowedNames.size && !allowedNames.has(name))) continue;
-                    const rawArgs = parsed?.arguments ?? parsed?.args ?? parsed?.function?.arguments ?? {};
-                    const argsString = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs || {});
-                    toolCalls.push({
-                        id: `acp_call_${generateUUID()}`,
-                        index: index++,
-                        type: 'function',
-                        function: { name, arguments: argsString }
-                    });
-                } catch {
-                    // 忽略无法解析的工具块
-                }
-            }
-            const cleanedText = toolCalls.length ? source.replace(ACP_TOOL_CALL_BLOCK_RE, '').trim() : source;
-            return { toolCalls, cleanedText };
-        };
         const usesThinkingCotTag = (model) => /(?:deepseek|glm|kimi)/i.test(String(model || ''));
         const getMessageThinkingText = (message, includeNativeReasoning = true) => {
             const parts = includeNativeReasoning ? [String(message?.reasoning || '').trim()] : [];
@@ -11135,9 +11111,8 @@ let removedProviderConfigCleared = false;
             const obfuscateInput = !isAcpRequest && /gemini/i.test(String(requestModel || ''));
             const latestUserMessage = [...chatHistory.value].reverse().find(message => message?.role === 'user');
             const latestUserIndex = chatHistory.value.indexOf(latestUserMessage);
-            const enabledActiveTools = getEnabledActiveTools();
-            const requestTools = (activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE)
-                ? enabledActiveTools
+            const requestTools = (!isAcpRequest && activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE)
+                ? getEnabledActiveTools()
                 : [];
 
             if (!currentCharacter.value) {
@@ -11547,7 +11522,7 @@ let removedProviderConfigCleared = false;
                 pinImageRules: isAcpRequest,
                 safeTargetLimit
             });
-            if (activeToolDepth === 0) messages = appendActiveToolReminderToLatestUserMessage(messages);
+            if (!isAcpRequest && activeToolDepth === 0) messages = appendActiveToolReminderToLatestUserMessage(messages);
             // 将动态 UI 模板状态附着到最后一条 user 消息尾部，保持前序 system/history 前缀稳定以提高 KV-Cache 命中率
             if (uiTemplateContextPrompt || mainModelUiTemplatePrompt) {
                 const wrappedMainUiPrompt = mainModelUiTemplatePrompt
@@ -11742,7 +11717,7 @@ let removedProviderConfigCleared = false;
                 }
 
                 // 必须在正则、角色合并和记忆处理之后追加，保留 tool_call_id 及服务端签名。
-                messages.push(...activeToolMessages);
+                if (!isAcpRequest) messages.push(...activeToolMessages);
                 // 上下文查看器的数据只给弹窗用，长对话里整理一次要上百毫秒，等请求发出后再做。
                 const contextViewerInput = { messages, budgetedEntries, triggeredEntries, postprocessedChatHistory, worldInfoSettings };
                 const inputPrompt = inputIndex >= 0 ? messages[inputIndex].content : '';
@@ -11850,7 +11825,7 @@ let removedProviderConfigCleared = false;
                             pendingStreamContent += content;
                             scheduleStreamBufferFlush();
                         }
-                        if (toolCalls?.length) {
+                        if (!isAcpRequest && toolCalls?.length) {
                             flushPendingStreamBuffers();
                             syncNativeActiveToolUis(assistantMessage, toolCalls, requestToolUis, requestTools);
                         }
@@ -11858,21 +11833,6 @@ let removedProviderConfigCleared = false;
                 }, activeToolDepth > 0 ? 'tool_continuation' : 'chat');
                 flushPendingStreamBuffers();
                 if (requestSignal.aborted) throw createAbortReason();
-                if (isAcpRequest && requestTools.length > 0 && !responseResult.toolCalls.length && responseResult.content) {
-                    const extracted = extractAcpToolCalls(responseResult.content, requestTools);
-                    if (extracted.toolCalls.length > 0) {
-                        responseResult.toolCalls = extracted.toolCalls;
-                        responseResult.content = extracted.cleanedText;
-                        responseResult.assistantMessage = {
-                            role: 'assistant',
-                            content: extracted.cleanedText,
-                            tool_calls: extracted.toolCalls
-                        };
-                        if (assistantMessage && typeof assistantMessage.content === 'string') {
-                            assistantMessage.content = stripAcpToolCallTags(assistantMessage.content, false).trim();
-                        }
-                    }
-                }
                 if (activeToolDepth > 0 && !responseResult.toolCalls.length && !responseResult.content.trim()) {
                     throw new Error('工具调用完成，但 API 未返回正文，请重新尝试。');
                 }
@@ -11893,7 +11853,7 @@ let removedProviderConfigCleared = false;
                         }
                     }
                 }
-                if (responseResult.toolCalls.length) {
+                if (!isAcpRequest && responseResult.toolCalls.length) {
                     assistantMessage = ensureAssistantMessage();
                     syncNativeActiveToolUis(assistantMessage, responseResult.toolCalls, requestToolUis, requestTools, true);
                     toolResponse = responseResult;
@@ -11968,7 +11928,7 @@ let removedProviderConfigCleared = false;
                 }
 
                 wasCancelled ||= requestSignal.aborted;
-                const activeToolContinued = !wasCancelled && !generationFailed && toolResponse
+                const activeToolContinued = !isAcpRequest && !wasCancelled && !generationFailed && toolResponse
                     ? await handleActiveToolCallFromAssistant(assistantMessage, toolResponse, requestToolUis, requestTools, activeToolDepth)
                     : false;
                 if (!activeToolContinued) {
