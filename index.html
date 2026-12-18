@@ -5438,6 +5438,7 @@
             </div>
 
             <token-usage-view mode="usage" :show="currentView === 'usage'" :history-length="tokenUsageHistory.length"
+                :nai-timings="naiTimings"
                 :console-tab="acpConsoleTab" :acp-state="acpState" :acp-cache-freshness="acpCacheFreshnessDisplay"
                 :acp-settings="settings" :acp-rollover-stats="currentAcpRolloverStats" :acp-rollover-busy="acpRolloverBusy"
                 :is-acp-active="isAcpApiProvider"
@@ -6314,6 +6315,7 @@
     <script type="module" src="assets/js/modules/index.js"></script>
     <script defer src="assets/js/built-in-content.js"></script>
     <script defer src="assets/js/core-utils.js"></script>
+    <script defer src="assets/js/nai-download.js"></script>
     <script defer src="assets/js/api-utils.js"></script>
     <script defer src="assets/js/acp-provider.js"></script>
     <script defer src="assets/js/remote-sync.js"></script>

@@ -2484,6 +2484,7 @@
         props: {
             show: Boolean,
             historyLength: { type: Number, default: 0 },
+            naiTimings: { type: Array, default: () => [] },
             filter: { type: String, default: 'all' },
             chatScope: { type: String, default: 'all' },
             hasCurrentChat: { type: Boolean, default: false },
@@ -2543,13 +2544,14 @@
             const consoleTabs = Object.freeze([
                 { id: 'overview', label: '用量概览' },
                 { id: 'details', label: '调用明细' },
+                { id: 'images', label: '生图耗时' },
                 { id: 'control', label: '控制中心' },
                 { id: 'prompts', label: '提示词编排' },
                 { id: 'logs', label: '诊断日志' }
             ]);
             const visibleTabs = computed(() => {
-                if (props.mode === 'usage') return consoleTabs.slice(0, 2);
-                if (props.mode === 'acp-console') return consoleTabs.slice(2);
+                if (props.mode === 'usage') return consoleTabs.slice(0, 3);
+                if (props.mode === 'acp-console') return consoleTabs.slice(3);
                 return consoleTabs;
             });
             const activeConsoleTab = computed(() => {
@@ -2557,6 +2559,12 @@
                 return list.some(t => t.id === props.consoleTab) ? props.consoleTab : (list[0]?.id || 'overview');
             });
             const showUsageFilters = computed(() => ['overview', 'details'].includes(activeConsoleTab.value));
+            const seconds = ms => ms == null ? '—' : (ms / 1000).toFixed(2) + ' 秒';
+            const naiStats = computed(() => {
+                const rows = props.naiTimings.filter(row => row.ok);
+                const average = key => seconds(rows.length ? rows.reduce((sum, row) => sum + row[key], 0) / rows.length : null);
+                return { count: rows.length, generation: average('generationMs'), download: average('downloadMs') };
+            });
             const rankingMode = ref('model'); // 'model' | 'chat'
             const rankingSort = ref('tokens'); // 'tokens' | 'speed' | 'calls'
             const expandedRecordId = ref('');
@@ -2887,6 +2895,7 @@
             };
             return {
                 consoleTabs,
+                naiStats, seconds,
                 visibleTabs,
                 activeConsoleTab,
                 showUsageFilters,
@@ -2952,7 +2961,7 @@
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 19V9m5 10V5m5 14v-7m5 7V3M3 21h18"></path>
                         </svg>
                     </template>
-                    <button v-if="historyLength > 0" @click="$emit('clear')" class="settings-icon-button text-red-600"
+                    <button v-if="historyLength > 0 && showUsageFilters" @click="$emit('clear')" class="settings-icon-button text-red-600"
                         title="清空记录" aria-label="清空 Token 用量记录">
                         <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
@@ -3045,6 +3054,32 @@
                     </div>
                 </div>
 
+                <template v-if="activeConsoleTab === 'images'">
+                    <section class="summary-card" aria-label="Nai2API 生图耗时">
+                        <dl class="summary-facts">
+                            <div><dt>成功下载</dt><dd>{{ naiStats.count }}<small>张</small></dd></div>
+                            <div><dt>平均生成</dt><dd>{{ naiStats.generation }}</dd></div>
+                            <div><dt>平均下载</dt><dd>{{ naiStats.download }}</dd></div>
+                        </dl>
+                        <p class="mt-3 text-xs leading-relaxed text-gray-500">生成含排队和轮询。下载包含等待响应和接收原图，不含归档上传。均值只统计成功下载的图片。</p>
+                    </section>
+                    <div class="list-heading"><h3>Nai2API · 本机最近 7 天</h3><span>最多 200 条</span></div>
+                    <ol v-if="naiTimings.length" class="list-card">
+                        <li v-for="(row, index) in naiTimings" :key="row.at + '-' + index" class="px-4 py-3 text-sm tabular-nums">
+                            <div class="flex flex-wrap justify-between gap-1 text-xs text-gray-500">
+                                <time>{{ new Date(row.at).toLocaleString() }}</time>
+                                <span>{{ row.ok ? (row.bytes / 1048576).toFixed(2) + ' MiB' : '下载未完成' }}</span>
+                            </div>
+                            <div class="flex flex-wrap gap-x-5 mt-1 font-semibold">
+                                <span>生成 {{ seconds(row.generationMs) }}</span><span>下载 {{ seconds(row.downloadMs) }}</span>
+                            </div>
+                            <div v-if="row.ok" class="mt-1 text-xs text-gray-500">
+                                等待响应 {{ seconds(row.waitMs) }} · 接收原图 {{ seconds(row.downloadMs - row.waitMs) }}
+                            </div>
+                        </li>
+                    </ol>
+                    <p v-else class="text-center text-sm text-gray-500 py-6">使用 Nai2API 生成新图后，耗时会显示在这里。</p>
+                </template>
                 <!-- ==================== Tab 1: 用量概览 ==================== -->
                 <template v-if="activeConsoleTab === 'overview'">
                     <section class="summary-card" aria-label="用量概览">

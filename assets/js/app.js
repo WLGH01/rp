@@ -1242,6 +1242,9 @@ let removedProviderConfigCleared = false;
             passwordForm: { currentPassword: '', newPassword: '', confirmPassword: '' },
             secretStatus: { top: {}, apiProviderKeys: {} }
         });
+        const { rows: naiTimings, record: recordNaiTiming } = window.RPHubNaiDownloads.useHistory(
+            () => serverAuth.user?.id ?? 'local'
+        );
         const adminState = reactive({
             loading: false,
             users: [],
@@ -1667,7 +1670,7 @@ let removedProviderConfigCleared = false;
         const acpConsoleTab = ref((() => {
             try {
                 const saved = localStorage.getItem('rphub_usage_console_tab');
-                return ['overview', 'details', 'control', 'prompts', 'logs'].includes(saved) ? saved : 'overview';
+                return ['overview', 'details', 'images', 'control', 'prompts', 'logs'].includes(saved) ? saved : 'overview';
             } catch (_) {
                 return 'overview';
             }
@@ -6198,7 +6201,21 @@ let removedProviderConfigCleared = false;
                     if (label) label.textContent = '原图已不可达（生图服务已切换或归档已清理），点右上角 ↻ 重新生成';
                 };
             }
-            image.src = imageUrl;
+            // 消息重绘可能命中刚写入的历史缓存，此时也要接上正在下载的原图。
+            const nai = !isCached && /^https?:/i.test(imageUrl) && task?.nai;
+            const shared = window.RPHubNaiDownloads.show(image, imageUrl, nai ? {
+                generationMs: nai.generationMs,
+                record: row => { if (serverAuth.user?.id === nai.userId) recordNaiTiming(row); },
+                archive: data => serverAuth.user?.id === nai.userId && archiveGeneratedImage({ imageUrl, task, card, job, data })
+            } : null);
+            if (shared) {
+                image.onerror = () => {
+                    if (image.dataset.src !== imageUrl) return;
+                    card.classList.add('is-generation-error');
+                    card.dataset.imageJobState = 'failed';
+                    if (label) label.textContent = '图片下载或解码失败';
+                };
+            } else image.src = imageUrl;
             // 卡片宽高比跟着「真正出的这张图」走，而不是建卡时那份 URL 快照：
             // 正则里的 w/h 是拼 URL 当时的设置，用户改了生图比例 / 官方分辨率 / 自定义宽高后
             // 它可能还是旧值（切设置并不一定重建正则），于是横图会落在竖框里——
@@ -6213,7 +6230,7 @@ let removedProviderConfigCleared = false;
             // 图片生成完成：同源转发一份到服务端归档（去重 + 按日期分目录），
             // 成功后缓存里只留一个短地址，任何设备都能直接取到原图。
             // 静默处理，失败重试一次后忽略，不打断聊天；从缓存回显的图无需重复归档。
-            if (!isCached) {
+            if (!isCached && !shared) {
                 archiveGeneratedImage({
                     imageUrl,
                     task,
@@ -6230,10 +6247,11 @@ let removedProviderConfigCleared = false;
         const archivingImageUrls = new Set();
 
         // 归档成功后，把缓存条目里的「整张图」换成服务端地址。
-        const promoteCachedImageToServer = (tagKey, archive) => {
+        const promoteCachedImageToServer = (tagKey, archive, originalUrl) => {
             if (!tagKey || !archive) return;
             const entry = completedImageJobsByTag.get(tagKey);
-            if (!entry) return;
+            // 下载期间可能已点重绘，旧图的归档不能覆盖新任务。
+            if (!entry || (originalUrl && (entry.resolvedUrl || entry.imageUrl) !== originalUrl)) return;
             const promoted = imageUtils.promoteImageJobToServer(entry, archive);
             if (promoted === entry) return;
             setLocalImageCacheEntry(tagKey, promoted);
@@ -6271,7 +6289,7 @@ let removedProviderConfigCleared = false;
             if (!imageUrl || archivingImageUrls.has(imageUrl)) return null;
             archivingImageUrls.add(imageUrl);
             try {
-                const character = currentCharacter.value?.name || '';
+                const character = task?.nai?.character ?? currentCharacter.value?.name ?? '';
                 const prompt = String(card?.dataset?.imagePrompt || '').slice(0, 2000);
                 // 尺寸记真实像素，便于日后按分辨率筛选归档。
                 const size = Number(job?.width) && Number(job?.height)
@@ -6291,14 +6309,14 @@ let removedProviderConfigCleared = false;
                     data,
                     character,
                     prompt,
-                    model: archiveModel,
+                    model: task?.nai?.model ?? archiveModel,
                     size,
                     // data URL 直接当来源会把 base64 前缀写进索引，这里只留标记。
-                    source: String(imageUrl).startsWith('data:') ? 'local-cache' : String(imageUrl).slice(0, 300),
-                    jobId: String(card?.dataset?.imageJobId || '')
+                    source: task?.nai ? 'nai2api' : String(imageUrl).startsWith('data:') ? 'local-cache' : String(imageUrl).slice(0, 300),
+                    jobId: String(job?.id || card?.dataset?.imageJobId || '')
                 });
                 if (result?.ok && (result.url || result.apiUrl)) {
-                    promoteCachedImageToServer(tagKey || imageTagKeyOfTask(task), result);
+                    promoteCachedImageToServer(tagKey || imageTagKeyOfTask(task), result, task?.nai && imageUrl);
                 }
                 return result;
             } catch (error) {
@@ -7877,6 +7895,12 @@ let removedProviderConfigCleared = false;
                     cacheCompletedImageJob(job, task, request);
                     return job;
                 }
+                const naiStarted = performance.now();
+                const nai = { userId: serverAuth.user?.id, character: currentCharacter.value?.name || '', model: settings.imageModel };
+                const publishNai = job => {
+                    if (job.status === 'done') task.nai = { ...nai, generationMs: performance.now() - naiStarted };
+                    publish(job);
+                };
                 let job = await fetchImageJobJson(`${task.baseUrl}/api/jobs`, {
                     method: 'POST',
                     headers: { 'content-type': 'application/json' },
@@ -7888,7 +7912,7 @@ let removedProviderConfigCleared = false;
                         tag: imageUtils.normalizePromptText(backendTag)
                     })
                 });
-                publish(job);
+                publishNai(job);
                 let pollFailures = 0;
                 while (!['done', 'failed'].includes(job.status)) {
                     await new Promise(resolve => setTimeout(resolve, 150));
@@ -7899,7 +7923,7 @@ let removedProviderConfigCleared = false;
                         if (++pollFailures < 5) continue;
                         throw error;
                     }
-                    publish(job);
+                    publishNai(job);
                 }
                 if (job.status === 'done') {
                     // 落盘的 resolvedUrl 用的是本任务自己的 baseUrl，切换生图地址后依旧可用。
@@ -8049,6 +8073,11 @@ let removedProviderConfigCleared = false;
             // 这张卡马上要（重新）出图：先摘掉上一轮的「按旧参数出的」提示。
             markGeneratedImageOutdated(card, false);
             generatedImageTasks.forEach(task => task.cards.delete(card));
+            const previousImage = card.querySelector('img');
+            if (previousImage) {
+                previousImage.onerror = null;
+                delete previousImage.dataset.src;
+            }
             card.querySelector('img')?.setAttribute('alt', '');
             const animationTime = performance.now();
             card.querySelector('.generated-image-spinner')?.style.setProperty('animation-delay', `-${animationTime % 2000}ms`);
@@ -16606,7 +16635,7 @@ let removedProviderConfigCleared = false;
 
         const openUsageConsoleTab = (tab = 'overview') => {
             showChatUsagePanel.value = false;
-            const targetTab = ['overview', 'details', 'control', 'prompts', 'logs'].includes(tab) ? tab : 'overview';
+            const targetTab = ['overview', 'details', 'images', 'control', 'prompts', 'logs'].includes(tab) ? tab : 'overview';
             acpConsoleTab.value = targetTab;
             if (targetTab === 'control' || targetTab === 'prompts' || targetTab === 'logs') {
                 acpConsoleExpanded.value = true;
@@ -18028,7 +18057,7 @@ let removedProviderConfigCleared = false;
             tokenUsageTimeFilter,
             showTokenUsageTimeFilter, tokenUsageTimeFilterOptions, tokenUsageTimeFilterLabel,
             filteredTokenUsageHistory, tokenUsageStats, displayedTokenUsageHistory,
-            tokenUsageTrend, tokenUsageChatBreakdown, acpConsoleTab, acpConsoleExpanded, openUsageConsoleTab,
+            tokenUsageTrend, tokenUsageChatBreakdown, naiTimings, acpConsoleTab, acpConsoleExpanded, openUsageConsoleTab,
             acpCacheFreshnessDisplay, refreshAcpUsageDashboard, refreshAcpDiagnosticLogs,
             clearAcpDiagnosticLogs, toggleAcpDiagnosticDebug, copyAcpDiagnosticReport,
             setAcpSessionPolicy, refreshAcpSessions, resetAcpSessionByKey, reconnectAcpRuntime, toggleFreshAcpChat,
