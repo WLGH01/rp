@@ -1,70 +1,45 @@
-**English** | [简体中文](./README_CN.md)
+<h1 align="center">RP-Hub</h1>
 
-# RP-Hub (Multi-Tenant Server Edition)
+<p align="center">
+  <strong>Self-hosted AI roleplay and storytelling</strong><br>
+  Import a character card, explore alternate openings and pick up the story on any device.
+</p>
 
-> A self-hosted, offline-first, SillyTavern-inspired AI roleplay chat platform — refactored into a **multi-tenant Client/Server architecture** with zero-dependency **SQLite (WAL)** persistence, **per-user data isolation**, **AES-256-GCM encrypted API credentials**, **real-time multi-device SSE sync**, and native **Google Antigravity ACP** integration.
->
-> Based on upstream [STA1N156/RP-Hub](https://github.com/STA1N156/RP-Hub) (synced through `2.0.3`), heavily extended for self-hosted Docker / Unraid deployments.
+<p align="center">
+  <strong>English</strong> &nbsp; / &nbsp; <a href="./README_CN.md">简体中文</a>
+  <br>
+  <a href="#quick-start">Quick start</a> &nbsp; · &nbsp; <a href="#characters-and-chats">Characters and chats</a> &nbsp; · &nbsp; <a href="#reference">Reference</a>
+</p>
 
----
+| Feature | What you can do |
+| :--- | :--- |
+| **Story branches** | Import SillyTavern PNG or JSON cards, add lore in worldbooks and track character state with MVU on each branch. |
+| **Images and voice** | Generate images with NovelAI Gateway, NovelAI API, Forge / A1111 or ComfyUI. Read replies aloud with MiniMax, NovelAI, GPT-SoVITS-V2 or MiMo. |
+| **Models and usage** | Stream through the server proxy or connect [Google Antigravity ACP](./docs/ANTIGRAVITY-ACP.md) in Docker or through a desktop bridge. Review usage by chat, model and date. |
+| **Shared hosting** | Each account has its own chats, media and ACP login. Admins can issue invitations, reset passwords and manage sessions. |
 
-## Key Features
+The Node.js server stores data in SQLite (WAL) and syncs devices through SSE. The frontend bundles its assets locally. Remote models still require a connection to the provider.
 
-| Area | Highlights |
-| --- | --- |
-| **C/S Server Architecture** | Replaces fragile whole-snapshot browser sync with a dedicated zero-dependency Node.js 22 backend ([server/](./server/README.md)) backed by **SQLite WAL** (`/data/rphub.db`) and **SSE real-time multi-device sync** (`/api/v1/events`). |
-| **Multi-Tenant Accounts & Security** | First registered account automatically becomes **Super Admin**; public registration closes automatically afterwards (`ALLOW_REGISTRATION=false`). Supports admin user creation, single-use invite codes, account enable/disable, password resets, active session management, and strict `user_id` isolation across every database query and file route (anti-IDOR). |
-| **Encrypted Credentials & Streaming Proxy** | Third-party API keys are encrypted at rest with **AES-256-GCM** (`APP_SECRET_KEY`). API responses only expose masked status (e.g., `sk-••••1234`), while `/api/v1/proxy/*` handles zero-buffer SSE streaming pass-through on the server side. |
-| **Native Google Antigravity ACP** | Independent provider connecting directly to the official unmodified `agy acp --stdio` runtime — **no OpenAI wrapper, no OAuth token scraping**. Strictly isolated per `user_id` (`/data/users/<uid>/acp-home`) to prevent subscription sharing; supports both container built-in mode (with in-UI headless authorization code flow) and desktop LAN bridge (`tools/acp-bridge.mjs`). See [docs/ANTIGRAVITY-ACP.md](./docs/ANTIGRAVITY-ACP.md). |
-| **Zero-CDN Offline Frontend** | All frontend assets are vendored locally in `assets/vendor/` (`node tools/verify-offline.mjs`). |
-| **Four Image Engines & TTS** | Supports NovelAI Gateway, NovelAI Official API, Stable Diffusion (Forge/A1111), ComfyUI, plus MiniMax / NovelAI / GPT-SoVITS-V2 / MiMo TTS. |
-| **Lossless Legacy Migration** | One-click migration for legacy `state.json` (admin) or browser IndexedDB snapshots, automatically extracting base64 avatars to files and encrypting existing API keys. |
+## Quick start
 
----
-
-## Character cards, variables and usage
-
-**Switch openings** by tapping the character name in the chat header and choosing an opening under 切换开局. Before the first reply, the arrows below the greeting also work. Each opening retains its own variable edits. Once the conversation has continued, confirming a new opening creates a separate branch. Use the branch list to return to the original chat.
-
-Import a SillyTavern PNG or JSON card and start a chat. Open **工具 → 酒馆助手 → 变量管理 → 最新楼层 · MVU** to inspect `stat_data`. Saving replaces the latest message's variables. Later messages build on that snapshot. The card's initial values stay intact.
-
-| Location | Supported syntax |
-| --- | --- |
-| Character worldbook | A JSON or YAML object in an entry named with `[InitVar]`. Disabled entries also initialize state. Initialization entries stay out of the prompt. |
-| Assistant replies | `_.set`, `_.add` and `_.delete` statements inside `<UpdateVariable>`, or a nested `<JSONPatch>` array with operations such as `add`, `replace`, `remove` and `delta`. Updates follow the active branch in message order. |
-| Worldbooks, presets and replies | `<%= getvar('stat_data.player.hp') %>`, `<%= variables.stat_data.player.hp %>`, `{{get_message_variable::stat_data.player.hp}}` and simple `if / else` conditions. |
-| RP-Hub UI templates | Use `{{stat_data.player.hp}}` for the corresponding message. Variables defined in the template take precedence. |
-| HTML panels | Use `Mvu.getMvuData({type:'message', message_id:getCurrentMessageId()}).stat_data`. An unmatched `<StatusPlaceHolderImpl/>` displays a collapsible state panel. |
-
-Use `{{format_message_variable::stat_data}}` in a worldbook to insert formatted JSON. Opening selectors can switch greetings with `getChatMessages(0)` and `setChatMessage`. Panels can subscribe to `Mvu.events.VARIABLE_UPDATE_ENDED`. The character script list identifies built-in MVU handling and skipped external Zod validation.
-
-**If a panel is blank**, refresh the latest message's variables. If `stat_data` is missing, check the initial entry and reply updates. Otherwise check the variable path, character regex rules and TavernHelper iframe injection. Support covers a subset of the [MVU API](https://github.com/N0VI028/JS-Slash-Runner/blob/main/%40types/iframe/exported.mvu.d.ts) and [EJS templates](https://github.com/zonde306/ST-Prompt-Template). Cards that require arbitrary JavaScript, full Lodash, external modules or Zod validation may need changes. Only run scripts from trusted cards.
-
-- **Tools** run on demand. The previous force setting is ignored. Individual switches remain available.
-- **Usage** supports chat, model and time filters. The overview shows totals, requests and cache hits. Expand ACP for cache and quota details, or open the request log for individual calls.
-- **Startup and mobile navigation** now overlap server detection with page compilation. Docker's Nginx revalidates unchanged HTML, JS and CSS. The mobile menu uses an opaque panel and skips staggered item animations.
-
-## Quick Start (Docker Compose)
-
-> Back up the data volume before upgrading. Compose now passes `APP_SECRET_KEY` from `.env`. If the instance used the generated `/data/.secret.key`, keep the file and leave the variable empty. Changing the key prevents decryption of stored credentials. Reload all open tabs after upgrading both the server and client.
-
-1. Copy `.env.example` and review settings (recommended to set a 64-char hex `APP_SECRET_KEY`):
+For a new installation, run these commands on a host with Docker Compose.
 
 ```bash
+git clone https://github.com/WLGH01/rp.git
+cd rp
 cp .env.example .env
-```
-
-2. Start with Docker Compose:
-
-```bash
 docker compose up -d
 ```
 
-3. Open `http://<host-ip>:18080` in your browser and create the **first Super Admin account**.
-   - Public registration is automatically closed once the admin account exists.
-   - To add more users, open **Settings → Advanced Settings → Super Admin Panel** to create accounts directly, generate 72h invite codes, or toggle public registration.
+1. **Create the admin account.** Open [localhost:18080](http://localhost:18080). On another device, replace `localhost` with the host IP. The first account becomes the super admin. Public registration then closes by default.
+2. **Start a chat.** Configure a model provider in settings, import a character card and choose an opening.
+3. **Invite others.** Under **Settings → Advanced Settings → Super Admin Panel**, create accounts or issue single-use invitations valid for 72 hours.
 
-### Single-Command Docker Run
+> [!IMPORTANT]
+> **Before upgrading**, back up the entire `./data` directory and `.env`. If you use the generated key, keep `/data/.secret.key` and leave `APP_SECRET_KEY` empty. Changing the key makes saved credentials unreadable. Reload open tabs after upgrading.
+
+<details>
+<summary><strong>Other options · Docker Run, Unraid and local development</strong></summary>
 
 ```bash
 docker run -d \
@@ -78,9 +53,9 @@ docker run -d \
   ghcr.io/wlgh01/rp:latest
 ```
 
-### Local Development (No Docker)
+For Unraid, use the [container template](./docker/unraid/my-RP-Hub.xml).
 
-Requires **Node.js 22+**:
+#### Local development · Node.js 22+
 
 ```bash
 # Terminal 1: Start the multi-tenant backend server
@@ -92,11 +67,41 @@ SYNC_PORT=8791 node tools/serve.mjs 8788
 
 Open `http://127.0.0.1:8788/`.
 
----
+</details>
 
-## Persistent Volume Layout (`/data`)
+## Characters and chats
 
-All mutable data is centralized inside `DATA_DIR` (default `/data`):
+**Switch openings** by tapping the character name in the chat header and choosing an opening under 切换开局. Before the first reply, the arrows below the greeting also work. Each opening retains its own variable edits. Once the conversation has continued, confirming a new opening creates a separate branch. Use the branch list to return to the original chat.
+
+**Edit variables.** Import a SillyTavern PNG or JSON card and start a chat. Open **工具 → 酒馆助手 → 变量管理 → 最新楼层 · MVU** to inspect `stat_data`. Saving replaces the latest message's variables. Later messages build on that snapshot. The card's initial values stay intact.
+
+**Review usage.** Choose all requests, chat, memory or variable analysis at the top. Narrow the results by chat, model or time. Below the filters, open the overview for totals and cache hits, or expand an individual call in the request log.
+
+**Tools** run on demand. Each tool has its own switch. The legacy force setting is ignored.
+
+<details>
+<summary><strong>MVU syntax and panel troubleshooting</strong></summary>
+
+| Location | Supported syntax |
+| --- | --- |
+| Character worldbook | A JSON or YAML object in an entry named with `[InitVar]`. Disabled entries also initialize state. Initialization entries stay out of the prompt. |
+| Assistant replies | `_.set`, `_.add` and `_.delete` statements inside `<UpdateVariable>`, or a nested `<JSONPatch>` array with operations such as `add`, `replace`, `remove` and `delta`. Updates follow the active branch in message order. |
+| Worldbooks, presets and replies | `<%= getvar('stat_data.player.hp') %>`, `<%= variables.stat_data.player.hp %>`, `{{get_message_variable::stat_data.player.hp}}` and simple `if / else` conditions. |
+| RP-Hub UI templates | Use `{{stat_data.player.hp}}` for the corresponding message. Variables defined in the template take precedence. |
+| HTML panels | Use `Mvu.getMvuData({type:'message', message_id:getCurrentMessageId()}).stat_data`. An unmatched `<StatusPlaceHolderImpl/>` displays a collapsible state panel. |
+
+Use `{{format_message_variable::stat_data}}` in a worldbook to insert formatted JSON. Opening selectors can switch greetings with `getChatMessages(0)` and `setChatMessage`. Panels can subscribe to `Mvu.events.VARIABLE_UPDATE_ENDED`. The character script list identifies built-in MVU handling and skipped external Zod validation.
+
+**If a panel is blank**, refresh the latest message's variables. If `stat_data` is missing, check the initial entry and reply updates. Otherwise check the variable path, character regex rules and TavernHelper iframe injection. Support covers a subset of the [MVU API](https://github.com/N0VI028/JS-Slash-Runner/blob/main/%40types/iframe/exported.mvu.d.ts) and [EJS templates](https://github.com/zonde306/ST-Prompt-Template). Cards that require arbitrary JavaScript, full Lodash, external modules or Zod validation may need changes. Only run scripts from trusted cards.
+
+</details>
+
+## Reference
+
+[Server and API](./server/README.md) · [ACP setup](./docs/ANTIGRAVITY-ACP.md) · [Legacy sync](./sync-server/README.md) · [Environment template](./.env.example)
+
+<details>
+<summary><strong>Data and keys</strong></summary>
 
 | Path | Purpose |
 | --- | --- |
@@ -106,9 +111,10 @@ All mutable data is centralized inside `DATA_DIR` (default `/data`):
 | `/data/users/<user_id>/acp-home/` | Per-user isolated official `agy` configuration & login state (never shared across accounts) |
 | `/data/.secret.key` | Auto-generated master secret (`0600`) when `APP_SECRET_KEY` is not set in environment |
 
----
+</details>
 
-## Environment Variables
+<details>
+<summary><strong>Environment variables</strong></summary>
 
 See [.env.example](./.env.example) for the full list:
 
@@ -124,17 +130,10 @@ See [.env.example](./.env.example) for the full list:
 | `TRUST_PROXY` | `true` | Trust `X-Forwarded-For` and `X-Forwarded-Proto` headers |
 | `ACP_BINARY` | `/usr/local/bin/agy` | Path to official Google Antigravity CLI |
 
----
+</details>
 
-## Documentation Index
-
-- **Backend & API Reference**: [server/README.md](./server/README.md) | [server/README_CN.md](./server/README_CN.md)
-- **Google Antigravity ACP Guide**: [docs/ANTIGRAVITY-ACP.md](./docs/ANTIGRAVITY-ACP.md) | [docs/ANTIGRAVITY-ACP_CN.md](./docs/ANTIGRAVITY-ACP_CN.md)
-- **Legacy Sync / Shared ACP Modules**: [sync-server/README.md](./sync-server/README.md) | [sync-server/README_CN.md](./sync-server/README_CN.md)
-
----
-
-## Self-Check & Regression Tests
+<details>
+<summary><strong>Self-check and regression tests</strong></summary>
 
 ```bash
 node tools/verify-offline.mjs          # Verify zero remote CDN references
@@ -148,6 +147,8 @@ node tools/test-usage-quota.mjs        # Usage and quotas
 node tools/test-reasoning-effort.mjs   # Reasoning effort pass-through
 node tools/test-tts-voice.mjs          # TTS markup & synthesis contracts
 ```
+
+</details>
 
 ## License
 

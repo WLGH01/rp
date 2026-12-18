@@ -1,5 +1,10 @@
 # 构建上下文里不需要的东西（镜像只 COPY 站点文件、nginx 配置与服务端）
 .git
+**/.env
+**/.env.*
+**/.secret.key
+**/rphub.db
+**/rphub.db-*
 .github
 .sync-tmp
 _backup
