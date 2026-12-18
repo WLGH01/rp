@@ -169,6 +169,38 @@ check('正常续聊命中前缀指纹，增量发送；编辑历史自动判定�
     assert.equal(planReset.mode, 'fresh');
 });
 
+check('日月预设清理正文标签后 sticky 连续复用，编辑、重抽和严格模式仍重建', () => {
+    const user = content => ({ role: 'user', content });
+    const assistant = content => ({ role: 'assistant', name: '旅人', content });
+    const history = [user('出发')];
+    const respond = (messages, text, sessionPolicy = 'sticky', previousSession = null) => {
+        const plan = planAcpTurn({ messages, sessionPolicy, previousSession });
+        if (previousSession) assert.equal(plan.mode, 'reuse');
+        return {
+            sessionId: 'preset', systemHash: plan.systemHash,
+            ...computeNextConfirmedPrefix({
+                dialogueEntries: plan.dialogueEntries, assistantText: text, assistantName: '旅人', sessionPolicy
+            })
+        };
+    };
+    const raw = '<thinking>思考</thinking>序章\n<content>上路。</content>';
+    const first = respond(history, raw);
+    const next = [...history, assistant('序章\n上路。'), user('然后呢')];
+    const second = respond(next, '<content>到达。</content>', 'sticky', first);
+    const third = [...next, assistant('到达。'), user('继续')];
+    const plan = planAcpTurn({ messages: third, previousSession: second });
+    assert.equal(plan.mode, 'reuse');
+    assert.equal(plan.promptBlocks[0].text, '继续');
+    const edited = third.with(1, assistant('序章\n改道。'));
+    assert.equal(planAcpTurn({ messages: edited, previousSession: second }).mode, 'fresh');
+    assert.equal(planAcpTurn({ messages: next, previousSession: second }).mode, 'fresh');
+    const strict = respond(history, raw, 'auto_clean');
+    assert.equal(planAcpTurn({ messages: next, previousSession: strict, sessionPolicy: 'auto_clean' }).mode, 'fresh');
+    const quoted = respond(history, '`<content>`上路。');
+    assert.equal(planAcpTurn({ messages: [...history, assistant('上路。'), user('继续')], previousSession: quoted }).mode, 'fresh');
+    assert.ok(planAcpTurn({ messages: [...history, assistant(raw), user('继续')] }).promptBlocks[0].text.includes(raw));
+});
+
 check('额度区分未知与耗尽，异常数据不冒充百分比', () => {
     for (const v of [null, undefined, '', ' ', false, -1, 1.1, 'bad']) assert.equal(normalizeQuotaFraction(v), null);
     assert.equal(normalizeQuotaFraction(0), 0);

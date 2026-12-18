@@ -196,10 +196,15 @@ export const splitRphubMessages = (messages = []) => {
  *      <ui_template_update_prompt> 等一次性引导块，下一轮变成历史消息后会自动移除。
  * 若直接按原文做指纹，开着 CoT 或 UI 模板时每轮都会误判为「历史被编辑」而重建 ACP 会话导致缓存归零。
  */
-const normalizeEntryTextForFingerprint = (entry) => {
+const normalizeEntryTextForFingerprint = (entry, sessionPolicy) => {
     let text = String(entry?.trimmedText || '');
     if (!text) return '';
     if (entry?.role === 'assistant') {
+        // 日月等预设在回传历史时去掉正文标签。仅在常规续聊指纹里忽略
+        // 这对标记，保留正文、反引号引用和实际发给模型的内容。
+        if (sessionPolicy === 'sticky') {
+            text = text.replace(/(?<!`)<\/?content>(?!`)/gi, '');
+        }
         text = text
             .replace(/<(?:cot|thinking|think)>[\s\S]*?<\/(?:cot|thinking|think)>/gi, '')
             .replace(/<ui_template_update>[\s\S]*?<\/ui_template_update>/gi, '')
@@ -215,10 +220,10 @@ const normalizeEntryTextForFingerprint = (entry) => {
     return text.replace(/\s+/g, ' ').trim();
 };
 
-const hashEntry = (entry) => sha256(JSON.stringify({
+const hashEntry = (entry, sessionPolicy) => sha256(JSON.stringify({
     role: entry.role,
     name: entry.name,
-    text: normalizeEntryTextForFingerprint(entry),
+    text: normalizeEntryTextForFingerprint(entry, sessionPolicy),
     images: entry.imageDigests
 }));
 
@@ -230,7 +235,7 @@ const buildPrefixDigest = (entries, count, sessionPolicy) => {
     const limit = Math.max(0, Math.min(entries.length, Number(count) || 0));
     hash.update(`len:${limit}\n`);
     for (let i = 0; i < limit; i += 1) {
-        hash.update(hashEntry(entries[i]));
+        hash.update(hashEntry(entries[i], sessionPolicy));
         hash.update('\n');
     }
     // 单独按顺序签入历史注记。常规模式允许深度注入随轮次平移，严格模式还绑定楼层。
