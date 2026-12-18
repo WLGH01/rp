@@ -1846,7 +1846,7 @@
             </div>
 
             <!-- Settings View -->
-            <div v-if="currentView === 'settings'" class="management-view">
+            <div v-if="currentView === 'settings'" class="management-view app-settings">
                 <settings-page-header title="设置" @menu="toggleNavigation">
                     <template #icon>
                         <svg class="w-6 h-6 md:w-7 md:h-7 mr-2 text-primary-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><use href="#icon-settings"></use></svg>
@@ -2600,18 +2600,24 @@
                                                     class="px-2.5 py-1 text-xs font-bold text-teal-700 bg-white hover:bg-teal-50 border border-teal-200 rounded-lg active:scale-95 transition-all flex items-center gap-1 shadow-sm"
                                                     title="将当前接口、方式、鉴权与出图参数保存为快捷预设">
                                                 <svg class="w-3.5 h-3.5 text-teal-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4"></path></svg>
-                                                保存当前配置
+                                                <span>保存<span class="desktop-word">当前配置</span></span>
                                             </button>
                                             <button v-if="activeImageEndpointId" type="button" @click="deleteActiveImageEndpoint"
                                                     class="px-2.5 py-1 text-xs font-bold text-rose-600 bg-white hover:bg-rose-50 border border-rose-200 rounded-lg active:scale-95 transition-all flex items-center gap-1 shadow-sm"
                                                     title="删除当前选中的预设配置">
                                                 <svg class="w-3.5 h-3.5 text-rose-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
-                                                删除此预设
+                                                <span>删除<span class="desktop-word">此预设</span></span>
                                             </button>
                                         </div>
                                     </div>
                                     <div class="studio-body">
-                                        <div class="studio-source">
+                                        <div class="studio-source" :class="{ 'phone-folded': !phoneFields.image }">
+                                            <button type="button" class="phone-service" :aria-expanded="phoneFields.image"
+                                                @click="phoneFields.image = !phoneFields.image">
+                                                <span>生图服务</span>
+                                                <strong>{{ imageProviderOptions.find(item => item.value === settings.imageProvider)?.label }}</strong>
+                                                <span>{{ phoneFields.image ? '收起' : '配置' }}</span>
+                                            </button>
                                             <h4 class="studio-title"><i>01</i>生图服务</h4>
                                             <!-- Image Provider -->
                                             <div class="generation-setting-card">
@@ -3588,7 +3594,13 @@
                                         </div>
                                     </div>
                                     <div class="studio-body">
-                                        <div class="studio-source">
+                                        <div class="studio-source" :class="{ 'phone-folded': !phoneFields.tts }">
+                                            <button type="button" class="phone-service" :aria-expanded="phoneFields.tts"
+                                                @click="phoneFields.tts = !phoneFields.tts">
+                                                <span>语音服务</span>
+                                                <strong>{{ ttsProviderOptions.find(item => item.value === settings.ttsProvider)?.label }}</strong>
+                                                <span>{{ phoneFields.tts ? '收起' : '配置' }}</span>
+                                            </button>
                                             <h4 class="studio-title"><i>01</i>语音服务</h4>
                                             <!-- TTS 方式 -->
                                             <div class="generation-setting-card">
@@ -3691,7 +3703,10 @@
                                                     </custom-select>
                                                 </div>
                                             </div>
-                                            <div v-if="settings.ttsProvider === 'minimax'" class="generation-setting-card md:col-span-2">
+                                            <div v-if="settings.ttsProvider === 'minimax'" class="generation-setting-card md:col-span-2 minimax-voices" :class="{ 'phone-folded': !phoneFields.voices }">
+                                                <button type="button" class="phone-service" :aria-expanded="phoneFields.voices" @click="phoneFields.voices = !phoneFields.voices">
+                                                    <strong>默认音色</strong><span>{{ phoneFields.voices ? '收起' : '管理音色' }}</span>
+                                                </button>
                                                 <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">音色（voice_id）</label>
                                                 <div class="flex flex-wrap items-center gap-2">
                                                     <div class="flex-1 min-w-[12rem]">

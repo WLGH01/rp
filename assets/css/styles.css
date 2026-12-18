@@ -178,7 +178,8 @@ html:-webkit-full-screen #app .app-main {
     overflow: visible;
     opacity: 0;
     transform-origin: left center;
-    animation: entry-page-turn 1.2s cubic-bezier(0.45, 0, 0.35, 1) infinite;
+    /* 仅启动页的翻页和进度条在系统减少动态效果时继续循环。 */
+    animation: entry-page-turn 1s cubic-bezier(.4, 0, .35, 1) infinite !important;
 }
 
 .entry-transition-logo { display: inline-flex; align-items: baseline; gap: 0.55rem; line-height: 1; }
@@ -203,13 +204,13 @@ html:-webkit-full-screen #app .app-main {
     height: 100%;
     border-radius: inherit;
     background: linear-gradient(90deg, rgb(var(--primary-500)), #49b7a2);
-    transform-origin: left;
-    transform: scaleX(.12);
-    transition: transform 450ms ease-out;
+    width: 42%;
+    animation: entry-progress-slide 1.1s ease-in-out infinite !important;
 }
-.entry-transition.is-loading .entry-progress span { transform: scaleX(.68); }
-.entry-transition.is-rendering .entry-progress span { transform: scaleX(.88); }
-.entry-transition.is-complete .entry-progress span { transform: scaleX(1); transition-duration: 220ms; }
+@keyframes entry-progress-slide {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(240%); }
+}
 
 .entry-logo-hub {
     font-size: clamp(1.35rem, 4.5vw, 1.75rem);
@@ -229,9 +230,8 @@ html:-webkit-full-screen #app .app-main {
     100% { opacity: 0; transform: rotateY(-180deg); }
 }
 @media (prefers-reduced-motion: reduce) {
-    .entry-transition, .entry-transition * {
+    .entry-transition-brand {
         animation: none !important;
-        transition: none !important;
     }
 }
 
@@ -3680,6 +3680,117 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
     .studio-preset > div:last-child { flex-wrap:wrap; }
     .studio-levels { grid-template-columns:minmax(0,1fr); }
 }
+.phone-service { display:none; }
+@media (max-width: 767px) {
+    .management-view.app-settings {
+        --management-padding:10px;
+        scrollbar-gutter:auto;
+        padding-bottom:calc(24px + env(safe-area-inset-bottom));
+    }
+    .app-settings .settings-page-header { margin-bottom:10px; }
+    .app-settings .settings-page-header + div > div:has(> .studio-banner) {
+        margin-block:0 12px;
+        overflow:clip;
+    }
+    .app-settings .studio-banner { position:sticky; top:-10px; z-index:5; }
+    .app-settings .studio-toggle { padding:13px 14px; font-size:16px; }
+    .app-settings .studio-banner > svg { height:auto; max-height:100%; top:50%; transform:translateY(-50%); }
+    .app-settings .studio-image > svg { top:auto; bottom:0; transform:none; }
+    /* 先完成高度布局再定位标题，避免展开动画期间滚动位置被截断。 */
+    .app-settings .studio-banner + .settings-collapse { transition-property:opacity; }
+    .app-settings .settings-collapse__content.p-6 { padding:14px; }
+    .app-settings .profile-dropdown-container { min-width:0; }
+    .app-settings .profile-dropdown-container > button { max-width:100%; min-height:44px; }
+    .app-settings .profile-dropdown-container > .absolute {
+        left:auto;
+        right:0;
+        min-width:min(240px, 72vw);
+        max-width:72vw;
+    }
+    .app-settings #settings-section-user button[title="更换头像"] { right:0; }
+    body:has(.app-settings) > [role="listbox"] [role="option"] { min-height:44px; }
+    .app-settings .settings-collapse__content > .generation-setting-card { padding:12px; }
+    .app-settings .desktop-word, .app-settings .studio-title i,
+    .app-settings .studio-source > .studio-title,
+    .app-settings .studio-source.phone-folded > :not(.phone-service),
+    .app-settings .minimax-voices > label,
+    .app-settings .minimax-voices.phone-folded > p,
+    .app-settings .minimax-voices.phone-folded > .flex > :not(:first-child) { display:none; }
+    .app-settings .media-settings { --pad:13px; }
+    .app-settings .studio-source, .app-settings .studio-main,
+    .app-settings .media-panel, .app-settings .media-grid { gap:12px; }
+    .app-settings .studio-source { padding:4px var(--pad) 14px; }
+    .app-settings .studio-source.phone-folded { padding-bottom:4px; }
+    .app-settings .phone-service {
+        display:flex;
+        align-items:center;
+        gap:9px;
+        width:100%;
+        color:var(--c-text-2);
+        font-size:13px;
+        text-align:left;
+    }
+    .phone-service strong {
+        flex:1;
+        min-width:0;
+        overflow:hidden;
+        text-overflow:ellipsis;
+        white-space:nowrap;
+        color:var(--c-text);
+    }
+    .phone-service span:last-child { color:var(--ink); font-weight:600; }
+    .phone-service::after {
+        content:"";
+        width:7px;
+        height:7px;
+        border-bottom:2px solid var(--ink);
+        border-right:2px solid var(--ink);
+        transform:rotate(45deg);
+        margin:0 4px 3px 0;
+    }
+    .phone-service[aria-expanded=true]::after { transform:rotate(225deg); margin-bottom:-3px; }
+    .app-settings .studio-preset {
+        grid-template-columns:minmax(0,1fr) auto;
+        gap:6px;
+        padding:6px var(--pad) 12px;
+    }
+    .app-settings .studio-preset > div:first-of-type { grid-column:1/-1; grid-row:2; }
+    .app-settings .studio-preset > div:last-child { flex-wrap:nowrap; }
+    .app-settings .studio-preset button:not([aria-haspopup]) { padding-inline:8px; white-space:nowrap; }
+    .app-settings .studio-toggles { gap:10px; padding:12px var(--pad); }
+    .studio-toggles > div + div { border-top:1px solid var(--edge); padding-top:10px; }
+    .app-settings .studio-toggles label { min-height:44px; }
+    .app-settings :is(button[aria-haspopup="listbox"],.media-settings button,.media-settings summary,.media-settings label:has(input[type=file])) {
+        min-height:44px;
+        touch-action:manipulation;
+    }
+    .app-settings .media-settings :is(input:not([type=radio],[type=checkbox],[type=file]),textarea) {
+        font-size:16px;
+        min-height:44px;
+        min-width:0;
+        max-width:100%;
+    }
+    .app-settings .media-settings input[type=range] { display:block; margin:0; }
+    .app-settings .studio-ratios span { flex-direction:row; min-height:48px; }
+    .app-settings .studio-count span { min-height:44px; }
+    .app-settings .studio-count { gap:4px; }
+    .app-settings .studio-voices { margin-bottom:12px; }
+    .app-settings .studio-voices button { padding:8px 0; }
+    .app-settings .studio-preview { padding:12px; }
+    .app-settings .studio-preview textarea { display:block; resize:vertical; }
+    .app-settings .studio-transport button { min-width:100px; }
+    .app-settings .studio-transport span { flex:1 1 105px; }
+    .app-settings .studio-levels { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+    .studio-levels .level { min-width:0; }
+    .app-settings .studio-levels label { margin:0; font-size:12px; }
+    .app-settings .studio-fold > summary { padding-block:13px; }
+    .app-settings .media-fold > .generation-setting-card { padding:12px; }
+    .app-settings .minimax-voices > .flex > :is(input,div) { width:100%; flex:1 1 100%; min-width:0; }
+    .app-settings .media-settings .flex-wrap > input[type=text] { flex-basis:100%; }
+    .app-settings .media-settings .flex-wrap > div.flex-1 { min-width:0; flex-basis:100%; }
+    .app-settings .settings-collapse :is(input,textarea,button,summary) { scroll-margin-top:64px; }
+}
+
 /* --- 记忆：压缩前后对照与摘要分块 --- */
 .memory-summary + .memory-summary {
     padding-top: 16px;

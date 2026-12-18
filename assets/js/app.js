@@ -4004,19 +4004,40 @@ let removedProviderConfigCleared = false;
 
         // ===== 设置页分区折叠状态 =====
         // 5 个分组：用户 / API 连接与服务 / 生图 / TTS 语音 / 高级。
-        // 默认只展开前两个——设置项太多，全展开时找一项要滚很久；
-        // 用户重新加载页面后不应被折叠状态「藏」住配置，所以不持久化。
-        const settingsSectionOpen = reactive({
-            user: true,
-            api: true,
-            image: false,
-            tts: false,
-            advanced: false
-        });
-        const toggleSettingsSection = (key) => {
-            if (!(key in settingsSectionOpen)) return;
-            settingsSectionOpen[key] = !settingsSectionOpen[key];
+        // 手机从分组目录进入，横竖屏切换时分别保留两套展开状态。
+        const settingsViewport = window.matchMedia('(max-width: 767px)');
+        const phoneSettings = ref(settingsViewport.matches);
+        const syncSettingsViewport = event => { phoneSettings.value = event.matches; };
+        settingsViewport.addEventListener('change', syncSettingsViewport);
+        onBeforeUnmount(() => settingsViewport.removeEventListener('change', syncSettingsViewport));
+        const desktopSections = reactive({ user: true, api: true, image: false, tts: false, advanced: false });
+        const phoneSections = reactive({ user: false, api: false, image: false, tts: false, advanced: false });
+        const settingsSectionOpen = computed(() => phoneSettings.value ? phoneSections : desktopSections);
+        const phoneFields = reactive({ image: false, tts: false, voices: false });
+        const hasServiceSettings = (key) => {
+            if (key === 'image') {
+                if (isNaiOfficialProvider.value) return !!(settings.naiOfficialToken || settings.imageGenKey);
+                return !!settings.imageGenBaseUrl && (!isNaiProvider.value || !!settings.imageGenKey);
+            }
+            return !!({
+                minimax: settings.ttsMinimaxKey, novel: settings.ttsNovelToken,
+                mimo: settings.ttsMimoKey, 'gpt-sovits': settings.ttsGsvEndpoint
+            })[settings.ttsProvider];
         };
+        const toggleSettingsSection = (key) => {
+            const sections = settingsSectionOpen.value;
+            if (!(key in sections)) return;
+            sections[key] = !sections[key];
+            if (!phoneSettings.value || !sections[key]) return;
+            // 只在进入分组时判断，避免输入第一个字符就收起表单。
+            if (key === 'image' || key === 'tts') phoneFields[key] = !hasServiceSettings(key);
+            nextTick(() => {
+                document.querySelector(`[aria-controls="settings-section-${key}"]`)?.scrollIntoView({ block: 'start' });
+            });
+        };
+        watch(() => settings.activeImageEndpointId, () => {
+            if (phoneSections.image && !hasServiceSettings('image')) phoneFields.image = true;
+        });
 
         const worldInfoSettings = reactive({
             scanDepth: 2,
@@ -17122,7 +17143,6 @@ let removedProviderConfigCleared = false;
                 _bootstrappedAppData = false;
                 return;
             }
-            document.querySelector('.entry-transition')?.classList.add('is-rendering');
             if (serverAuth.enabled) syncSecretStatusFromServer();
             // Install the iframe bridge before restored greetings can mount.
             initTavernHelperRuntime({ mountOnly: true });
@@ -17584,9 +17604,7 @@ let removedProviderConfigCleared = false;
 
         onMounted(async () => {
             const splash = document.querySelector('.entry-transition');
-            const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
             const started = performance.now();
-            splash?.classList.add('is-loading');
             try {
                 await initializeWorkspace();
             } catch (error) {
@@ -17595,11 +17613,10 @@ let removedProviderConfigCleared = false;
             } finally {
                 await nextTick();
                 if (splash) {
-                    // 数据初始化不等待动画。减少动态效果时用静态阶段条，保留短暂的完成状态。
-                    const remaining = Math.max(0, (reducedMotion ? 320 : 480) - (performance.now() - started));
-                    setTimeout(() => splash.classList.add('is-complete'), remaining);
-                    if (!reducedMotion) setTimeout(() => splash.classList.add('is-ready'), remaining + 250);
-                    setTimeout(() => splash.remove(), remaining + (reducedMotion ? 140 : 450));
+                    // 动画独立循环，工作区就绪后再结束开场。
+                    const remaining = Math.max(0, 850 - (performance.now() - started));
+                    setTimeout(() => splash.classList.add('is-ready'), remaining);
+                    setTimeout(() => splash.remove(), remaining + 200);
                 }
             }
         });
@@ -17922,7 +17939,7 @@ let removedProviderConfigCleared = false;
             apiStatus, apiLatency, imageGenStatus, imageGenLatency, checkAllStatuses, // Status Exports
             toggleAutoImageGen, setWorldInfoEnabled, handleGeneratedImageReroll,
             // TTS 语音：设置页分区折叠 + 四种服务的参数与朗读控制
-            settingsSectionOpen, toggleSettingsSection, mimoChineseVoices, ttsMimoModel,
+            settingsSectionOpen, toggleSettingsSection, phoneFields, mimoChineseVoices, ttsMimoModel,
             ttsState, ttsProviderOptions, ttsVoiceOptions, ttsGsvSpeakerOptions,
             ttsMinimaxModelOptions, ttsMinimaxHostOptions, ttsMinimaxLangOptions,
             ttsMinimaxFormatOptions, ttsGsvLangOptions, ttsGsvSplitOptions, ttsGsvMediaTypeOptions,
