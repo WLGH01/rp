@@ -2958,19 +2958,6 @@
                     </button>
                 </settings-page-header>
 
-                <!-- 顶栏 Tab 切换 -->
-                <div class="usage-console-tabs" role="tablist" :aria-label="mode === 'acp-console' ? 'ACP 控制台视图' : '用量统计视图'">
-                    <button v-for="tab in visibleTabs" :key="tab.id" type="button" role="tab"
-                        :aria-selected="activeConsoleTab === tab.id"
-                        class="usage-console-tab"
-                        :class="{ 'is-active': activeConsoleTab === tab.id }"
-                        @click="$emit('update:console-tab', tab.id)">
-                        <span>{{ tab.label }}</span>
-                        <span v-if="tab.id === 'details' && filteredCount > 0" class="usage-console-tab__badge">{{ filteredCount }}</span>
-                        <span v-if="tab.id === 'logs' && acpState.diagnosticErrorCount > 0" class="usage-console-tab__badge is-error">{{ acpState.diagnosticErrorCount }}</span>
-                    </button>
-                </div>
-
                 <!-- 通用筛选工具栏（概览与明细共用） -->
                 <div v-if="activeConsoleTab === 'overview' || activeConsoleTab === 'details'" class="usage-toolbar">
                     <div class="segmented-switch segmented-switch--compact segmented-switch--four min-w-0 flex-1">
@@ -3043,6 +3030,19 @@
                             </transition>
                         </div>
                     </div>
+                </div>
+
+                <!-- 视图切换 -->
+                <div class="usage-console-tabs" role="tablist" :aria-label="mode === 'acp-console' ? 'ACP 控制台视图' : '用量统计视图'">
+                    <button v-for="tab in visibleTabs" :key="tab.id" type="button" role="tab"
+                        :aria-selected="activeConsoleTab === tab.id"
+                        class="usage-console-tab"
+                        :class="{ 'is-active': activeConsoleTab === tab.id }"
+                        @click="$emit('update:console-tab', tab.id)">
+                        <span>{{ tab.label }}</span>
+                        <span v-if="tab.id === 'details' && filteredCount > 0" class="usage-console-tab__badge">{{ filteredCount }}</span>
+                        <span v-if="tab.id === 'logs' && acpState.diagnosticErrorCount > 0" class="usage-console-tab__badge is-error">{{ acpState.diagnosticErrorCount }}</span>
+                    </button>
                 </div>
 
                 <!-- ==================== Tab 1: 用量概览 ==================== -->
