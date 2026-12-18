@@ -15,10 +15,12 @@ export function handleTtsHub(req, res, origin, port = Number(process.env.TTSHUB_
         return res.writeHead(204, { 'Access-Control-Allow-Methods': method,
             'Access-Control-Allow-Headers': 'Content-Type' }).end();
     }
-    if (req.method !== method || (!health && req.headers['content-type'] !== 'application/json')) {
+    const contentType = req.headers['content-type'] || '';
+    if (req.method !== method || (!health && contentType !== 'application/json'
+        && !/^multipart\/form-data;\s*boundary=.+$/i.test(contentType))) {
         return res.writeHead(400).end();
     }
-    const headers = { 'Content-Type': 'application/json' };
+    const headers = { 'Content-Type': health ? 'application/json' : contentType };
     if (process.env.TTSHUB_KEY) headers.Authorization = 'Bearer ' + process.env.TTSHUB_KEY;
     const proxy = http.request({ host: '127.0.0.1', port, method, headers,
         path: req.url.slice('/tts-hub'.length) }, upstream => {

@@ -7,12 +7,13 @@ globalThis.window = {};
 await import('../assets/js/tts-services.js');
 const tts = window.RPHubTts;
 const requests = [];
+const auth = [];
 const hub = http.createServer(async (req, res) => {
+    auth.push(req.headers.authorization);
     if (req.url === '/health') return res.end(JSON.stringify({ active: 'index', status: '运行中' }));
-    let data = '';
-    req.setEncoding('utf8');
-    for await (const part of req) data += part;
-    requests.push([req.url, JSON.parse(data)]);
+    const payload = new Response(req, { headers: { 'content-type': req.headers['content-type'] } });
+    requests.push([req.url, req.headers['content-type'].startsWith('multipart/')
+        ? Object.fromEntries(await payload.formData()) : await payload.json()]);
     res.writeHead(200, { 'Content-Type': 'audio/wav' }).end('RIFF');
 });
 const app = createDevServer();
@@ -26,6 +27,15 @@ try {
     const settings = { ...tts.DEFAULTS, ttsHubEndpoint: origin + '/tts-hub/',
         ttsHubRefAudio: 'D:/中文.wav', ttsHubRefText: '你好', ttsHubDepth: 16,
         ttsSplitByParagraph: false, ttsHubVoiceBindings: [{ name: '小雨', voice: 'D:/2.wav' }] };
+    assert.deepEqual(tts.PROVIDERS.slice(-4).map(v => v.value), ['mimo', 'indextts', 'qwentts', 'mosstts']);
+    const direct = { ...settings, ttsHubEndpoint: 'http://127.0.0.1:' + hub.address().port,
+        ttsProvider: 'indextts', ttsHubKey: ' test-only ' };
+    await tts.testConnection(direct);
+    await tts.synthesize('测试', direct);
+    assert.deepEqual(auth, ['Bearer test-only', 'Bearer test-only']);
+    direct.ttsHubKey = '';
+    await tts.testConnection(direct);
+    assert.equal(auth.at(-1), undefined);
     for (const [provider, route] of [['indextts', 'indextts'], ['qwentts', 'qwen'], ['mosstts', 'moss']]) {
         settings.ttsProvider = provider;
         const status = await tts.testConnection(settings);
@@ -50,6 +60,24 @@ try {
         const chunks = tts.speechChunks(text, settings);
         assert.equal(chunks.join(''), text);
         if (route !== 'indextts') assert.ok(chunks.every(s => s.length <= 300 && s.isWellFormed()));
+        const saved = JSON.parse(JSON.stringify({ ...settings, ttsHubLang: 'JA',
+            ttsHubRefAudio: 'sample:1', ttsHubVoices: [
+                { id: 'sample:1', name: '旁白', data: 'UklGRg==', ext: 'wav' },
+                { id: 'sample:2', name: '角色', data: 'SUQz/wA=', ext: 'mp3', text: '原文' }
+            ], ttsHubVoiceBindings: [{ name: '小雨', voice: 'sample:2' }] }));
+        saved.ttsHubVoices[1].name = '新名称';
+        assert.deepEqual(tts.listVoices(saved).map(v => v.label), ['旁白', '新名称']);
+        await tts.synthesize('试听', saved);
+        assert.equal(await requests.at(-1)[1].spk_audio_prompt.text(), 'RIFF');
+        await tts.synthesize('测试', saved, { voice: tts.resolveVoiceForName(saved, '小雨'), emotion: 'happy' });
+        const [path, form] = requests.at(-1);
+        assert.equal(path, '/' + route + '/tts');
+        assert.equal(form.spk_audio_prompt.name, 'reference.mp3');
+        assert.equal(Buffer.from(await form.spk_audio_prompt.arrayBuffer()).toString('base64'), 'SUQz/wA=');
+        assert.equal(form.lang, 'JA');
+        assert.equal(form.ref_text, route === 'qwen' ? '原文' : undefined);
+        assert.equal(form.n_vq_for_inference, route === 'moss' ? '16' : undefined);
+        assert.equal(form.emo_vector, route === 'indextts' ? '[0.65,0,0,0,0,0,0,0]' : undefined);
     }
     assert.equal((await fetch(settings.ttsHubEndpoint + 'qwen/tts', {
         method: 'POST', headers: { origin: 'https://example.org' }

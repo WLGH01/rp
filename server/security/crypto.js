@@ -133,6 +133,7 @@ export const CLIENT_DIRECT_SECRET_KEYS = [
     'ttsNovelKey',
     'ttsNovelToken',
     'ttsMimoKey',
+    'ttsHubKey',
     'acpRemoteToken'
 ];
 

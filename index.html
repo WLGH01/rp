@@ -3645,17 +3645,27 @@
                                             </div>
                                             <!-- GPT-SoVITS-V2 -->
                                             <div v-if="isTtsHub" class="generation-setting-card md:col-span-2 space-y-2 text-sm">
-                                                <label class="block font-bold">TTSHub 参考音频（本机绝对路径）</label>
-                                                <input v-model.trim="settings.ttsHubRefAudio" class="w-full border rounded-lg p-2" placeholder="D:\TTS\samples\voice.wav">
-                                                <label class="block">语言代码
-                                                    <input v-model.trim="settings.ttsHubLang" class="border rounded-lg p-2 w-24" placeholder="ZH">
+                                                <label class="block font-bold">API 地址
+                                                    <input v-model.trim="settings.ttsHubEndpoint" class="mt-2 w-full border rounded-lg p-2 font-normal" :placeholder="hubApiDefault">
                                                 </label>
-                                                <textarea v-if="settings.ttsProvider === 'qwentts'" v-model="settings.ttsHubRefText" class="w-full border rounded-lg p-2" placeholder="默认参考音频原文（选填，留空只提取音色）"></textarea>
+                                                <label class="block font-bold" for="tts-hub-key">API Key（选填）</label>
+                                                <input id="tts-hub-key" type="password" autocomplete="off" v-model.trim="settings.ttsHubKey" class="w-full border rounded-lg p-2" placeholder="开启鉴权后，粘贴 TTSHub 的 API Key">
+                                                <p class="text-xs text-gray-500">地址留空直连 {{ hubApiDefault }}。三个模型共用此密钥，未开启鉴权时留空即可。</p>
+                                                <details class="text-xs text-gray-500 leading-relaxed">
+                                                    <summary class="cursor-pointer">Docker 部署如何连接本机引擎？</summary>
+                                                    <p>在浏览器所在电脑启动新版 TTSHub，选择引擎或开启自动切换。把下方地址添加到 TTSHub「设置 → 浏览器跨域访问」并保存。浏览器询问时允许访问本地网络。</p>
+                                                    <code class="block break-all select-all">{{ hubPageOrigin }}</code>
+                                                </details>
+                                                <label class="block">朗读语言
+                                                    <select v-model="settings.ttsHubLang" class="border rounded-lg p-2">
+                                                        <option value="ZH">中文</option><option value="EN">英文</option><option value="JA">日语</option>
+                                                        <option value="KO">韩语</option><option value="FR">法语</option><option value="DE">德语</option>
+                                                        <option value="ES">西班牙语</option><option value="IT">意大利语</option><option value="RU">俄语</option><option value="PT">葡萄牙语</option>
+                                                    </select>
+                                                </label>
                                                 <label v-if="settings.ttsProvider === 'mosstts'" class="block">MOSS 推理层数
                                                     <select v-model.number="settings.ttsHubDepth"><option v-for="n in [4,8,16,32]" :key="n" :value="n">{{ n }}</option></select>
                                                 </label>
-                                                <input v-model.trim="settings.ttsHubEndpoint" class="w-full border rounded-lg p-2" placeholder="转发地址（留空自动选择）">
-                                                <p class="text-xs text-gray-500">先在 TTSHub 启动所选引擎或开启自动切换。开发端口 8788 自带转发。其他部署请在本机项目目录运行 node tools/ttshub.mjs 网页地址，默认连接 127.0.0.1:9881/tts-hub。</p>
                                             </div>
                                             <div v-if="settings.ttsProvider === 'gpt-sovits'" class="generation-setting-card">
                                                 <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">服务地址</label>
@@ -3688,7 +3698,8 @@
                                                 <span v-if="ttsState.status" class="text-xs font-medium"
                                                         :class="ttsState.statusOk ? 'text-green-600' : 'text-red-500'">{{ ttsState.status }}</span>
                                             </div>
-                                            <p class="mt-2 text-xs text-gray-400 leading-relaxed">Key / token 随设置一起保存在本机，并会进入跨设备同步快照。</p>
+                                            <p v-if="isTtsHub" class="mt-2 text-xs text-gray-400 leading-relaxed">参考音频随设置保存和同步，合成时会发送到所填的 API。请使用可信服务。</p>
+                                            <p v-else class="mt-2 text-xs text-gray-400 leading-relaxed">Key / token 随设置一起保存在本机，并会进入跨设备同步快照。</p>
                                             <div class="studio-guide" v-if="settings.ttsProvider === 'mimo'">
                                                 <b>第一次用 MiMo</b>
                                                 <ol>
@@ -3701,6 +3712,29 @@
                                         </div>
                                         <div class="studio-main">
                                             <h4 class="studio-title"><i>02</i>选择音色与试听</h4>
+                                            <div v-if="isTtsHub" class="generation-setting-card space-y-3 text-sm">
+                                                <label class="block text-xs font-bold text-gray-500">默认音色</label>
+                                                <custom-select v-if="ttsVoiceOptions.length" v-model="settings.ttsHubRefAudio" :options="ttsVoiceOptions"
+                                                    placeholder="请选择音色" button-class="rounded-lg px-3 py-2 text-sm" menu-class="text-sm"></custom-select>
+                                                <p v-else class="text-gray-500">暂无音色，上传并保存参考音频后即可试听。三个模型共用已保存的音色。</p>
+                                                <div class="flex flex-wrap items-center gap-2">
+                                                    <label class="cursor-pointer rounded-lg bg-rose-50 px-3 py-2 font-bold text-rose-600">
+                                                        上传参考音频
+                                                        <input type="file" class="sr-only" accept=".wav,.mp3" :disabled="hubDraft.busy" @change="pickHubFile">
+                                                    </label>
+                                                    <span class="text-xs text-gray-500 truncate">{{ hubDraft.file?.name || 'WAV / MP3，最大 5 MB' }}</span>
+                                                </div>
+                                                <div v-if="hubDraft.file || hubVoice" class="flex flex-wrap items-center gap-2">
+                                                    <input v-model="hubDraft.name" maxlength="60" :disabled="hubDraft.busy" aria-label="音色名称" placeholder="音色名称" class="min-w-0 flex-1 border rounded-lg p-2">
+                                                    <button type="button" class="rounded-lg px-3 py-2 bg-rose-600 text-white disabled:opacity-50" :disabled="hubDraft.busy || (!hubDraft.file && hubDraft.name === hubVoice?.name)" @click="saveHubVoice">{{ hubDraft.busy ? '保存中…' : hubDraft.file ? '保存音色' : '保存新名称' }}</button>
+                                                    <button v-if="hubDraft.file" type="button" @click="resetHubDraft">取消</button>
+                                                    <button v-else type="button" class="text-red-600" @click="removeHubVoice">删除</button>
+                                                </div>
+                                                <template v-if="settings.ttsProvider === 'qwentts' && settings.ttsHubRefAudio && !hubDraft.file">
+                                                    <textarea v-if="hubVoice" v-model="hubVoice.text" class="w-full border rounded-lg p-2" placeholder="该音色的参考音频原文（选填）"></textarea>
+                                                    <textarea v-else v-model="settings.ttsHubRefText" class="w-full border rounded-lg p-2" placeholder="参考音频原文（选填）"></textarea>
+                                                </template>
+                                            </div>
                                             <div class="media-grid">
                                                 <div v-if="settings.ttsProvider === 'minimax'" class="generation-setting-card">
                                                     <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">模型</label>
@@ -3816,8 +3850,9 @@
                                                 <div class="studio-transport">
                                                     <span v-if="!settings.ttsEnabled">请先启用 TTS 语音</span>
                                                     <span v-else-if="settings.ttsProvider === 'mimo' && !(settings.ttsMimoKey || '').trim()">请先填写 API Key</span>
+                                                    <span v-else-if="isTtsHub && (hubDraft.file || !settings.ttsHubRefAudio)">请先保存并选择音色</span>
                                                     <span v-else>{{ ttsState.playing ? '正在播放' : '可修改上面的试听文本' }}</span>
-                                                    <button type="button" @click="previewTts" :disabled="ttsState.busy || !settings.ttsEnabled || (settings.ttsProvider === 'mimo' && !(settings.ttsMimoKey || '').trim())"
+                                                    <button type="button" @click="previewTts" :disabled="ttsState.busy || !settings.ttsEnabled || (isTtsHub && (!!hubDraft.file || !settings.ttsHubRefAudio)) || (settings.ttsProvider === 'mimo' && !(settings.ttsMimoKey || '').trim())"
                                                             class="px-4 py-2 text-sm font-bold text-white bg-rose-600 rounded-xl shadow-sm hover:bg-rose-700 active:scale-95 transition-all disabled:opacity-40 whitespace-nowrap">
                                                         {{ ttsState.playing ? '播放中' : ttsState.busy ? '合成中…' : '▶ 试听' }}
                                                     </button>
@@ -3853,8 +3888,7 @@
                                                     <input v-model="ttsState.newVoiceBindingName" type="text" list="tts-mimo-characters" placeholder="角色名（需与卡内写法一致）"
                                                         class="w-52 bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-gray-700 text-sm focus:border-rose-400 focus:outline-none shadow-sm">
                                                     <div class="min-w-[12rem] flex-1">
-                                                        <input v-if="isTtsHub" v-model.trim="ttsState.newVoiceBindingVoice" class="w-full border rounded-lg p-2" placeholder="此角色的参考音频绝对路径">
-                                                        <custom-select v-else v-model="ttsState.newVoiceBindingVoice" :options="ttsVoiceBindingOptions"
+                                                        <custom-select v-model="ttsState.newVoiceBindingVoice" :options="ttsVoiceBindingOptions"
                                                                 button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-rose-400 focus:ring-rose-100"
                                                                 menu-class="text-sm">
                                                         </custom-select>
@@ -3867,7 +3901,7 @@
                                                     <div v-for="(binding, bindingIndex) in activeVoiceBindings" :key="'tts-binding-' + bindingIndex"
                                                             class="flex items-center justify-between gap-2 rounded-xl border border-gray-100 bg-gray-50/70 px-3 py-2">
                                                         <span class="min-w-0 truncate text-sm font-medium text-gray-700">{{ binding.name }}</span>
-                                                        <span class="min-w-0 flex-1 truncate text-xs text-gray-500" :title="binding.voice">→ {{ binding.voice }}</span>
+                                                        <span class="min-w-0 flex-1 truncate text-xs text-gray-500">→ {{ isTtsHub ? (ttsVoiceOptions.find(v => v.value === binding.voice)?.label || '音色已失效') : binding.voice }}</span>
                                                         <button type="button" @click="removeTtsVoiceBinding(binding.name)"
                                                                 class="flex-none text-xs font-bold text-red-600 hover:text-red-700">解除</button>
                                                     </div>

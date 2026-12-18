@@ -4019,7 +4019,8 @@ let removedProviderConfigCleared = false;
                 if (isNaiOfficialProvider.value) return !!(settings.naiOfficialToken || settings.imageGenKey);
                 return !!settings.imageGenBaseUrl && (!isNaiProvider.value || !!settings.imageGenKey);
             }
-            if (tts.isHub(settings.ttsProvider)) return !!settings.ttsHubRefAudio;
+            // 已有音色不代表已配置 API，手机端进入时仍显示连接设置。
+            if (tts.isHub(settings.ttsProvider)) return false;
             return !!({
                 minimax: settings.ttsMinimaxKey, novel: settings.ttsNovelToken,
                 mimo: settings.ttsMimoKey, 'gpt-sovits': settings.ttsGsvEndpoint
@@ -5314,7 +5315,7 @@ let removedProviderConfigCleared = false;
                 return false;
             }
             if (tts.isHub(provider) && !tts.defaultVoiceFor(settings)) {
-                showToast('请先在 TTS 设置里填写 TTSHub 参考音频绝对路径', 'warning');
+                showToast('请先在 TTS 设置里上传参考音频并选择音色', 'warning');
                 return false;
             }
             if (provider === 'gpt-sovits' && !String(settings.ttsGsvRefAudio || '').trim()) {
@@ -5720,6 +5721,63 @@ let removedProviderConfigCleared = false;
             reader.onerror = () => reject(new Error('读取音频文件失败'));
             reader.readAsDataURL(file);
         });
+
+        const hubDraft = reactive({ file: null, name: '', busy: false });
+        const hubVoice = computed(() => settings.ttsHubVoices?.find(v => v.id === settings.ttsHubRefAudio));
+        const resetHubDraft = () => {
+            hubDraft.file = null;
+            hubDraft.name = hubVoice.value?.name || '';
+        };
+        watch(hubVoice, resetHubDraft, { immediate: true });
+        const pickHubFile = event => {
+            const file = event.target.files?.[0];
+            event.target.value = '';
+            if (!file) return;
+            if (!/\.(mp3|wav)$/i.test(file.name) || !file.size || file.size > 5 * 1024 * 1024) {
+                return showToast('请选择不超过 5 MB 的非空 WAV 或 MP3 文件', 'warning');
+            }
+            hubDraft.file = file;
+            hubDraft.name = file.name.replace(/\.[^.]+$/, '').slice(0, 60);
+        };
+        const saveHubVoice = async () => {
+            const { file, busy } = hubDraft;
+            const name = hubDraft.name.trim();
+            const current = hubVoice.value;
+            if (busy || (!file && !current)) return;
+            if (!name) return showToast('请输入音色名称', 'warning');
+            const list = settings.ttsHubVoices || [];
+            if (list.some(v => v.name === name && (file || v.id !== current.id))) {
+                return showToast('已有同名音色，请换一个名称', 'warning');
+            }
+            if (!file) {
+                current.name = name;
+                resetHubDraft();
+                return showToast('音色已重命名', 'success');
+            }
+            hubDraft.busy = true;
+            try {
+                const data = await readFileAsBase64(file);
+                if (file !== hubDraft.file) return;
+                const id = 'sample:' + generateUUID();
+                const ext = file.name.split('.').pop().toLowerCase();
+                settings.ttsHubVoices = [...list, { id, name, ext, data, text: '' }];
+                settings.ttsHubRefAudio = id;
+                resetHubDraft();
+                showToast('音色已保存并设为默认', 'success');
+            } catch (error) {
+                showToast('保存失败：' + error.message, 'error');
+            } finally {
+                hubDraft.busy = false;
+            }
+        };
+        const removeHubVoice = () => {
+            const voice = hubVoice.value;
+            if (!voice || !window.confirm('删除音色「' + voice.name + '」并解除相关角色绑定？')) return;
+            settings.ttsHubVoices = settings.ttsHubVoices.filter(v => v.id !== voice.id);
+            settings.ttsHubVoiceBindings = (settings.ttsHubVoiceBindings || []).filter(v => v.voice !== voice.id);
+            if (ttsState.newVoiceBindingVoice === voice.id) ttsState.newVoiceBindingVoice = '';
+            settings.ttsHubRefAudio = tts.listVoices(settings)[0]?.value || '';
+        };
 
         const pickMimoCloneFile = async (event) => {
             const input = event?.target;
@@ -6601,7 +6659,7 @@ let removedProviderConfigCleared = false;
             settings.ttsMimoBaseUrl,
             settings.ttsMimoVoice,
             settings.ttsNovelVoice,
-            settings.ttsHubEndpoint, settings.ttsHubRefAudio, settings.ttsHubRefText,
+            settings.ttsHubEndpoint, settings.ttsHubKey, settings.ttsHubRefAudio, settings.ttsHubRefText,
             settings.ttsHubLang, settings.ttsHubDepth, settings.ttsGsvEndpoint
         ], () => {
             if (!_initComplete) return;
@@ -17946,6 +18004,8 @@ let removedProviderConfigCleared = false;
             // TTS 语音：设置页分区折叠 + 四种服务的参数与朗读控制
             settingsSectionOpen, toggleSettingsSection, phoneFields, mimoChineseVoices, ttsMimoModel,
             ttsState, isTtsHub, ttsProviderOptions, ttsVoiceOptions, ttsGsvSpeakerOptions,
+            hubDraft, hubVoice, pickHubFile, saveHubVoice, resetHubDraft, removeHubVoice, hubApiDefault: tts.hubApiDefault,
+            hubPageOrigin: window.location.origin,
             ttsMinimaxModelOptions, ttsMinimaxHostOptions, ttsMinimaxLangOptions,
             ttsMinimaxFormatOptions, ttsGsvLangOptions, ttsGsvSplitOptions, ttsGsvMediaTypeOptions,
             // MiMo：格式下拉、角色名候选、音色设计 / 音色克隆 / 导演演绎

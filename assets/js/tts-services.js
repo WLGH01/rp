@@ -26,13 +26,13 @@
     const hubEngines = new Map([['indextts', 'indextts'], ['qwentts', 'qwen'], ['mosstts', 'moss']]);
     const isHub = provider => hubEngines.has(provider);
     const PROVIDERS = Object.freeze([
-        { value: 'indextts', label: 'TTSHub · IndexTTS' },
-        { value: 'qwentts', label: 'TTSHub · Qwen3-TTS' },
-        { value: 'mosstts', label: 'TTSHub · MOSS-TTS' },
         { value: 'minimax', label: 'MiniMax' },
         { value: 'novel', label: 'NovelAI 官方 TTS' },
         { value: 'gpt-sovits', label: 'GPT-SoVITS-V2' },
-        { value: 'mimo', label: '小米 MiMo-V2.5-TTS' }
+        { value: 'mimo', label: '小米 MiMo-V2.5-TTS' },
+        { value: 'indextts', label: 'IndexTTS' },
+        { value: 'qwentts', label: 'Qwen3-TTS' },
+        { value: 'mosstts', label: 'MOSS-TTS' }
     ]);
 
     const MINIMAX_MODELS = Object.freeze([
@@ -253,7 +253,9 @@
         ttsEnabled: false,
         ttsProvider: 'minimax',
         ttsHubEndpoint: '',
+        ttsHubKey: '',
         ttsHubRefAudio: '',
+        ttsHubVoices: [],
         ttsHubRefText: '',
         ttsHubLang: 'ZH',
         ttsHubDepth: 8,
@@ -1049,16 +1051,20 @@
         return splitText(text, capped ? Math.min(300, limit) : limit);
     };
 
+    const hubApiDefault = 'http://127.0.0.1:9880';
     const hubRequest = async (settings, path, body) => {
-        const base = String(settings.ttsHubEndpoint || '').trim().replace(/\/+$/, '')
-            || (globalThis.location?.port === '8788' ? '/tts-hub' : 'http://127.0.0.1:9881/tts-hub');
+        const base = String(settings.ttsHubEndpoint || '').trim().replace(/\/+$/, '') || hubApiDefault;
+        const key = String(settings.ttsHubKey || '').trim();
+        const headers = key ? { Authorization: 'Bearer ' + key } : {};
+        if (body && !(body instanceof FormData)) {
+            headers['Content-Type'] = 'application/json';
+            body = JSON.stringify(body);
+        }
         let response;
         try {
-            response = await fetch(base + path, body ? {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-            } : {});
+            response = await fetch(base + path, { method: body ? 'POST' : 'GET', headers, body });
         } catch {
-            throw new Error('无法连接 TTSHub，请检查本地转发服务和允许的网页地址');
+            throw new Error('请检查 API 地址和浏览器本地网络权限，并在 TTSHub 设置中允许网页地址 ' + globalThis.location?.origin);
         }
         if (!response.ok) throw new Error('TTSHub HTTP ' + response.status + ' ' + await safeText(response));
         return response;
@@ -1072,17 +1078,32 @@
         const engine = hubEngines.get(settings.ttsProvider);
         const fallback = defaultVoiceFor(settings);
         const ref = String(options.voice || fallback).trim();
-        if (!ref) throw new Error('请填写 TTSHub 参考音频路径');
+        if (!ref) throw new Error('请先上传参考音频并选择音色');
+        const sample = toArray(settings.ttsHubVoices).find(item => item?.id === ref);
+        if (ref.startsWith('sample:') && !sample?.data) throw new Error('找不到参考音频，请重新上传');
         const body = { text, spk_audio_prompt: ref, lang: settings.ttsHubLang || 'ZH' };
         if (engine === 'indextts') {
             const emotion = indexEmotion(options.emotion);
             if (emotion) body.emo_vector = indexEmotions.map(key => key === emotion ? 0.65 : 0);
         }
-        if (engine === 'qwen' && ref === fallback) body.ref_text = String(settings.ttsHubRefText || '').trim();
+        if (engine === 'qwen' && (sample || ref === fallback)) {
+            body.ref_text = String((sample ? sample.text : settings.ttsHubRefText) || '').trim();
+        }
         if (engine === 'moss') body.n_vq_for_inference = Number(settings.ttsHubDepth) || 8;
-        const response = await hubRequest(settings, '/' + engine + '/tts', body);
+        // 新音色随请求上传，旧配置仍可通过 JSON 使用网关所在机器的路径。
+        let payload = body;
+        if (sample) {
+            payload = new FormData();
+            const ext = sample.ext === 'mp3' ? 'mp3' : 'wav';
+            const file = new Blob([base64ToBytes(sample.data, '参考音频')], { type: ext === 'mp3' ? 'audio/mpeg' : 'audio/wav' });
+            for (const [key, value] of Object.entries(body)) {
+                if (key === 'spk_audio_prompt') payload.append(key, file, 'reference.' + ext);
+                else payload.append(key, Array.isArray(value) ? JSON.stringify(value) : String(value));
+            }
+        }
+        const response = await hubRequest(settings, '/' + engine + '/tts', payload);
         const audio = await response.blob();
-        if (!audio.size || !audio.type.startsWith('audio/')) throw new Error('TTSHub 未返回音频，请检查转发地址');
+        if (!audio.size || !audio.type.startsWith('audio/')) throw new Error('未返回音频，请检查 API 地址');
         return audio;
     };
 
@@ -1134,14 +1155,14 @@
 
     // ===== 小米 MiMo-V2.5-TTS =====
     // 音频是 base64（响应里 choices[0].message.audio.data），不是 hex——与 MiniMax 正好相反。
-    const base64ToBytes = (value) => {
+    const base64ToBytes = (value, label = 'MiMo 返回的音频') => {
         const clean = String(value || '').replace(/\s/g, '');
-        if (!clean) throw new Error('MiMo 返回的音频数据为空');
+        if (!clean) throw new Error(label + '数据为空');
         let binary = '';
         try {
             binary = atob(clean);
         } catch {
-            throw new Error('MiMo 返回的音频不是合法 base64 数据');
+            throw new Error(label + '不是合法 base64 数据');
         }
         const bytes = new Uint8Array(binary.length);
         for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
@@ -1284,7 +1305,15 @@
             return toArray(settings?.ttsGsvSpeakers).map(name => ({ value: String(name), label: String(name) }));
         }
         if (isHub(provider)) {
-            return [defaultVoiceFor(settings)].filter(Boolean).map(value => ({ value, label: value }));
+            const choices = toArray(settings.ttsHubVoices).filter(v => v?.id && v.data)
+                .map(v => ({ value: v.id, label: v.name }));
+            const legacy = [defaultVoiceFor(settings), ...toArray(settings.ttsHubVoiceBindings).map(v => v?.voice)];
+            for (const value of new Set(legacy)) {
+                if (value && !String(value).startsWith('sample:')) {
+                    choices.push({ value, label: String(value).split(/[\\/]/).pop() + '（旧路径）' });
+                }
+            }
+            return choices;
         }
         if (provider === 'mimo') {
             // 三类音色同列：预置（官方 8 个）+ 音色设计 + 音色克隆。
@@ -1438,7 +1467,7 @@
         buildMimoRequest,
         DEFAULTS,
         sanitizeText,
-        splitText, speechChunks, isHub,
+        splitText, speechChunks, isHub, hubApiDefault,
         synthesize,
         testConnection,
         fetchGptSovitsSpeakers,
