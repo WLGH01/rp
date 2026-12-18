@@ -69,6 +69,20 @@ SYNC_PORT=8791 node tools/serve.mjs 8788
 
 </details>
 
+## 本地 TTSHub
+
+在运行浏览器的电脑上启动 TTSHub，选择 IndexTTS、Qwen3-TTS 或 MOSS-TTS，也可以启用自动切换。网关默认端口为 9880。
+
+- 使用 `node tools/serve.mjs 8788` 时，重启该服务即可使用内置转发。若自定义开发端口，将语音设置中的转发地址填为 `/tts-hub`。
+- 使用 Docker 或其他前端部署时，在浏览器所在电脑的 RP-HUB 目录运行 `node tools/ttshub.mjs http://localhost:18080` 并保持运行。把最后的地址换成实际访问的可信 RP-HUB 网页地址。转发服务只监听本机 9881 端口。
+- 若网关改过端口或开启鉴权，启动上述 Node 服务前设置环境变量 `TTSHUB_PORT` 或 `TTSHUB_KEY`。密钥由本机转发服务附加。
+
+在 **设置 → TTS 语音设置** 启用语音并选择对应引擎。填写 TTSHub 可读取的参考音频绝对路径，点击试听。三个引擎共享一套独立的角色音频路径。Qwen 可选填写默认参考音频原文，MOSS 可选推理层数。连接测试只检查网关状态，试听才会触发合成。
+
+自动语音世界书中，三个引擎均可使用 `[[tone:诶]]` 和 `[[ono:咚咚]]` 朗读字音。IndexTTS 支持单句情绪，例如 `[[voice:小雨|happy]]『[[tone:诶]]，有人敲门啦！』[[/voice]]`。可选 happy、angry、sad、fearful、disgusted、downcast、surprised、neutral，省略时沿用参考音频。当前 TTSHub 的 Qwen 和 MOSS 接口没有单独的情绪参数，使用标点和措辞表达语气。
+
+可运行 `node tools/test-ttshub.mjs` 测试模拟网关。开启 TTSHub 自动切换后，运行 `node tools/test-ttshub-live.mjs D:/ref.wav ./samples indextts qwentts mosstts` 可通过 RP-HUB 实际合成，结果保存到指定目录的同名 WAV 文件，已有同名文件会被覆盖。
+
 ## 角色与对话
 
 **切换开局**　点击聊天顶部的角色名，在「切换开局」中选择开场白。首次发送前也可以用消息下方的左右箭头切换。手动修改的楼层变量随开场白分别保存。已有后续消息时，确认后会从所选开场白创建新分支，原对话仍可通过分支列表返回。

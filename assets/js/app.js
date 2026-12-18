@@ -4019,6 +4019,7 @@ let removedProviderConfigCleared = false;
                 if (isNaiOfficialProvider.value) return !!(settings.naiOfficialToken || settings.imageGenKey);
                 return !!settings.imageGenBaseUrl && (!isNaiProvider.value || !!settings.imageGenKey);
             }
+            if (tts.isHub(settings.ttsProvider)) return !!settings.ttsHubRefAudio;
             return !!({
                 minimax: settings.ttsMinimaxKey, novel: settings.ttsNovelToken,
                 mimo: settings.ttsMimoKey, 'gpt-sovits': settings.ttsGsvEndpoint
@@ -4862,13 +4863,11 @@ let removedProviderConfigCleared = false;
                 settings.naiGatewayNoiseSchedule = String(settings.naiGatewayNoiseSchedule || gatewayDefaults.noiseSchedule || 'karras');
                 // 留空 = 用内置默认负面词（不往 URL 里塞空值）。
                 settings.naiGatewayNegativePrompt = String(settings.naiGatewayNegativePrompt ?? '');
-                // 一次性迁移：上一版的默认值是网关服务端的「干净版」，这一版两条链路统一用内置默认。
-                // 只把「恰好等于上一版默认值」的当作用户没自定义过 → 清空（即落到新默认）；
-                // 用户自己写过的文本一律不动。
-                const legacyCleanNegative = window.RPHubConfig?.uiOptions?.naiLegacyCleanNegative || '';
-                if (legacyCleanNegative) {
-                    if (settings.naiGatewayNegativePrompt === legacyCleanNegative) settings.naiGatewayNegativePrompt = '';
-                    if (settings.naiOfficialNegativePrompt === legacyCleanNegative) settings.naiOfficialNegativePrompt = '';
+                // 旧版自动填入过两种默认值，仅精确命中时清空，保留自定义负面词。
+                const ui = window.RPHubConfig.uiOptions;
+                for (const field of ['naiGatewayNegativePrompt', 'naiOfficialNegativePrompt']) {
+                    const text = String(settings[field] || '').trim();
+                    if (text === ui.naiLegacyGatewayNegative || text === ui.naiLegacyCleanNegative) settings[field] = '';
                 }
                 settings.naiOfficialCustomSizeEnabled = settings.naiOfficialCustomSizeEnabled === true;
                 settings.naiOfficialSeed = String(settings.naiOfficialSeed ?? '');
@@ -5214,6 +5213,12 @@ let removedProviderConfigCleared = false;
             mimoGenerating: ''
         });
 
+        const isTtsHub = computed(() => tts.isHub(settings.ttsProvider));
+        const activeVoiceBindings = computed({
+            get: () => (isTtsHub.value ? settings.ttsHubVoiceBindings : settings.ttsVoiceBindings) || [],
+            set: list => { settings[isTtsHub.value ? 'ttsHubVoiceBindings' : 'ttsVoiceBindings'] = list; }
+        });
+        watch(isTtsHub, () => { ttsState.newVoiceBindingVoice = ''; });
         const ttsProviderOptions = computed(() => tts.PROVIDERS.map(item => ({ value: item.value, label: item.label })));
         const ttsMinimaxModelOptions = computed(() => tts.MINIMAX_MODELS.map(item => ({ value: item.value, label: item.label })));
         const ttsMinimaxHostOptions = computed(() => tts.MINIMAX_HOSTS.map(item => ({ value: item.value, label: item.label })));
@@ -5308,6 +5313,10 @@ let removedProviderConfigCleared = false;
                 showToast('请先在 TTS 设置里填写 NovelAI Access Token', 'warning');
                 return false;
             }
+            if (tts.isHub(provider) && !tts.defaultVoiceFor(settings)) {
+                showToast('请先在 TTS 设置里填写 TTSHub 参考音频绝对路径', 'warning');
+                return false;
+            }
             if (provider === 'gpt-sovits' && !String(settings.ttsGsvRefAudio || '').trim()) {
                 showToast('请先在 TTS 设置里选择 GPT-SoVITS 参考音频（音色）', 'warning');
                 return false;
@@ -5344,9 +5353,7 @@ let removedProviderConfigCleared = false;
             ttsState.busy = true;
             ttsState.activeKey = key;
             try {
-                const chunks = settings.ttsSplitByParagraph
-                    ? tts.splitText(clean, settings.ttsMaxChars)
-                    : [clean];
+                const chunks = tts.speechChunks(clean, settings);
                 const blobs = [];
                 for (const chunk of chunks) {
                     blobs.push(await tts.synthesize(chunk, settings, options));
@@ -5379,9 +5386,7 @@ let removedProviderConfigCleared = false;
                 const blobs = [];
                 for (const part of list) {
                     // 同一个片段仍按字符上限切段（长台词），音色与情绪保持一致。
-                    const chunks = settings.ttsSplitByParagraph
-                        ? tts.splitText(part.text, settings.ttsMaxChars)
-                        : [part.text];
+                    const chunks = tts.speechChunks(part.text, settings);
                     for (const chunk of chunks) {
                         blobs.push(await tts.synthesize(chunk, settings, {
                             voice: part.voice,
@@ -5868,17 +5873,15 @@ let removedProviderConfigCleared = false;
                 showToast('请先选择音色', 'warning');
                 return;
             }
-            const list = Array.isArray(settings.ttsVoiceBindings) ? settings.ttsVoiceBindings : [];
-            const others = list.filter(item => String(item?.name || '').trim() !== name);
-            settings.ttsVoiceBindings = [...others, { name, voice }];
+            const others = activeVoiceBindings.value.filter(item => String(item?.name || '').trim() !== name);
+            activeVoiceBindings.value = [...others, { name, voice }];
             ttsState.newVoiceBindingName = '';
             showToast(`已把「${name}」绑定到该音色`, 'success');
         };
 
         const removeTtsVoiceBinding = (name) => {
             const target = String(name || '').trim();
-            const list = Array.isArray(settings.ttsVoiceBindings) ? settings.ttsVoiceBindings : [];
-            settings.ttsVoiceBindings = list.filter(item => String(item?.name || '').trim() !== target);
+            activeVoiceBindings.value = activeVoiceBindings.value.filter(item => String(item?.name || '').trim() !== target);
             showToast('已解除绑定', 'success');
         };
 
@@ -6598,7 +6601,8 @@ let removedProviderConfigCleared = false;
             settings.ttsMimoBaseUrl,
             settings.ttsMimoVoice,
             settings.ttsNovelVoice,
-            settings.ttsGsvEndpoint
+            settings.ttsHubEndpoint, settings.ttsHubRefAudio, settings.ttsHubRefText,
+            settings.ttsHubLang, settings.ttsHubDepth, settings.ttsGsvEndpoint
         ], () => {
             if (!_initComplete) return;
             saveData({ saveMemories: false, saveCharacters: false });
@@ -7477,7 +7481,8 @@ let removedProviderConfigCleared = false;
 
         // 负面提示词：官方是 ucPresetId 档位 + 附加文本，这里给的是附加文本。
         // 留空 = 用内置默认（与网关同一份），这样两条链路默认发出去的就是同一段负面词。
-        const buildNaiOfficialNegative = () => imageUtils.resolveNaiNegativePrompt(settings.naiOfficialNegativePrompt);
+        const resolveImageNegative = imageUtils.resolveNaiNegativePrompt;
+        const buildNaiOfficialNegative = () => resolveImageNegative(settings.naiOfficialNegativePrompt);
 
         // 正向提示词：风格画师串 → 额外前缀 → 角色标签（与其余链路同一套拼装口径）。
         const buildNaiOfficialPrompt = (tags) => {
@@ -7527,7 +7532,7 @@ let removedProviderConfigCleared = false;
             return value;
         };
         // 留空 = 用内置默认负面词（与官方那条是同一份文本）。
-        const naiGatewayNegative = () => imageUtils.resolveNaiNegativePrompt(settings.naiGatewayNegativePrompt);
+        const naiGatewayNegative = () => resolveImageNegative(settings.naiGatewayNegativePrompt);
 
         // 调用官方 API 生成一张图。
         // onProgress 用「已接收字节 / 总字节」估算——官方一次性返回 ZIP，没有服务端进度可查。
@@ -10989,6 +10994,7 @@ let removedProviderConfigCleared = false;
                 imageProvider: settings.imageProvider,
                 imageModel: autoImageGenModel,
                 imageWorldbookVersion: settings.imageWorldbookVersion,
+                imagePrefixLength: imageArtistsWithPrefix().length,
                 memoryEnabled: memorySettings.enabled,
                 useThinkingTag,
                 writingStylePrompt,
@@ -14173,6 +14179,7 @@ let removedProviderConfigCleared = false;
                     provider: settings.imageProvider,
                     model: autoImageGenModel,
                     version: settings.imageWorldbookVersion,
+                    imagePrefixLength: imageArtistsWithPrefix().length,
                     // 只有「主模型自己调用」的那种模式才需要在世界书里教它调工具；
                     // 两种模式均使用已启用的工具名。
                     tagLookupTool: getEnabledActiveTools().find(isTagActiveTool)?.callName || ''
@@ -14332,7 +14339,7 @@ let removedProviderConfigCleared = false;
                 keys: [],
                 content: BUILTIN_PROMPTS.buildAutoVoicePrompt({
                     provider: settings.ttsProvider,
-                    voiceBindings: settings.ttsVoiceBindings,
+                    voiceBindings: activeVoiceBindings.value,
                     // MiniMax 的语气词标签只有 speech-2.8 能收：白名单的单一真相在 tts-services，
                     // 这里只把判定结果传进提示词，避免两处各维护一份模型名单。
                     minimaxModel,
@@ -14391,7 +14398,7 @@ let removedProviderConfigCleared = false;
             settings.ttsProvider,
             settings.ttsMinimaxModel,
             settings.ttsSfxVisible,
-            JSON.stringify(settings.ttsVoiceBindings || []),
+            JSON.stringify(activeVoiceBindings.value),
             JSON.stringify(settings.ttsMimoDirections || [])
         ].join('\u0000'), () => {
             enforceVoiceRules();
@@ -17902,7 +17909,8 @@ let removedProviderConfigCleared = false;
             toggleSdTextEncoder, isSdTextEncoderSelected, applySdPresetFromServer,
             sdSizePresetOptions, sdSizePresetModel, sdSizeLimits: sdSizeLimitConfig, markSdSizeCustom, sdEffectiveSizeLabel, sdSizeOverBudget,
             // 生图方式与 ComfyUI 专用
-            isComfyProvider, isNaiProvider, isNaiOfficialProvider,
+            isComfyProvider, isNaiProvider, isNaiOfficialProvider, activeVoiceBindings,
+            imageArtistsWithPrefix, naiGatewayNegative, buildNaiOfficialNegative,
             naiOfficialSize, naiOfficialSizeLabel, naiOfficialIsFree, naiOfficialFreeHint,
             naiOfficialAccount, naiOfficialAccountLabel, fetchNaiOfficialAccount,
             naiOfficialUsage, naiOfficialUsageBarPercent, naiOfficialUsagePercentLabel,
@@ -17937,7 +17945,7 @@ let removedProviderConfigCleared = false;
             toggleAutoImageGen, setWorldInfoEnabled, handleGeneratedImageReroll,
             // TTS 语音：设置页分区折叠 + 四种服务的参数与朗读控制
             settingsSectionOpen, toggleSettingsSection, phoneFields, mimoChineseVoices, ttsMimoModel,
-            ttsState, ttsProviderOptions, ttsVoiceOptions, ttsGsvSpeakerOptions,
+            ttsState, isTtsHub, ttsProviderOptions, ttsVoiceOptions, ttsGsvSpeakerOptions,
             ttsMinimaxModelOptions, ttsMinimaxHostOptions, ttsMinimaxLangOptions,
             ttsMinimaxFormatOptions, ttsGsvLangOptions, ttsGsvSplitOptions, ttsGsvMediaTypeOptions,
             // MiMo：格式下拉、角色名候选、音色设计 / 音色克隆 / 导演演绎

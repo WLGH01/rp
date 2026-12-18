@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { once } from 'node:events';
+import { createDevServer } from './serve.mjs';
+
+globalThis.window = {};
+await import('../assets/js/tts-services.js');
+const tts = window.RPHubTts;
+const requests = [];
+const hub = http.createServer(async (req, res) => {
+    if (req.url === '/health') return res.end(JSON.stringify({ active: 'index', status: '运行中' }));
+    let data = '';
+    req.setEncoding('utf8');
+    for await (const part of req) data += part;
+    requests.push([req.url, JSON.parse(data)]);
+    res.writeHead(200, { 'Content-Type': 'audio/wav' }).end('RIFF');
+});
+const app = createDevServer();
+try {
+    for (const server of [hub, app]) await once(server.listen(0, '127.0.0.1'), 'listening');
+    process.env.TTSHUB_PORT = hub.address().port;
+    delete process.env.TTSHUB_KEY;
+    const origin = 'http://127.0.0.1:' + app.address().port;
+    const nativeFetch = fetch;
+    globalThis.fetch = (url, init) => nativeFetch(url, { ...init, headers: { origin, ...init?.headers } });
+    const settings = { ...tts.DEFAULTS, ttsHubEndpoint: origin + '/tts-hub/',
+        ttsHubRefAudio: 'D:/中文.wav', ttsHubRefText: '你好', ttsHubDepth: 16,
+        ttsSplitByParagraph: false, ttsHubVoiceBindings: [{ name: '小雨', voice: 'D:/2.wav' }] };
+    for (const [provider, route] of [['indextts', 'indextts'], ['qwentts', 'qwen'], ['mosstts', 'moss']]) {
+        settings.ttsProvider = provider;
+        const status = await tts.testConnection(settings);
+        assert.match(status, /运行中/);
+        if (provider === 'indextts') assert.doesNotMatch(status, /请启动/);
+        const audio = await tts.synthesize('你好', settings);
+        assert.equal(await audio.text(), 'RIFF');
+        const [url, body] = requests.at(-1);
+        assert.equal(url, '/' + route + '/tts');
+        assert.equal(body.text, '你好');
+        assert.equal(body.spk_audio_prompt, settings.ttsHubRefAudio);
+        assert.equal(body.ref_text, route === 'qwen' ? '你好' : undefined);
+        assert.equal(body.n_vq_for_inference, route === 'moss' ? 16 : undefined);
+        await tts.synthesize('测试', settings, { voice: tts.resolveVoiceForName(settings, '小雨') });
+        assert.equal(requests.at(-1)[1].spk_audio_prompt, 'D:/2.wav');
+        assert.equal(requests.at(-1)[1].ref_text, undefined);
+        const [part] = tts.buildSpeechParts('[[voice:小雨|低落]]『[[tone:唉]]，[[ono:咚咚]]。』[[/voice]]', settings);
+        assert.equal(part.text, '『唉，咚咚。』');
+        await tts.synthesize(part.text, settings, part);
+        assert.deepEqual(requests.at(-1)[1].emo_vector, route === 'indextts' ? [0,0,0,0,0,0.65,0,0] : undefined);
+        const text = '字'.repeat(299) + '𠮷' + '词'.repeat(305);
+        const chunks = tts.speechChunks(text, settings);
+        assert.equal(chunks.join(''), text);
+        if (route !== 'indextts') assert.ok(chunks.every(s => s.length <= 300 && s.isWellFormed()));
+    }
+    assert.equal((await fetch(settings.ttsHubEndpoint + 'qwen/tts', {
+        method: 'POST', headers: { origin: 'https://example.org' }
+    })).status, 403);
+    console.log('TTSHub 三个引擎、角色绑定、长文本分段和来源检查通过');
+} finally {
+    app.close();
+    hub.close();
+}

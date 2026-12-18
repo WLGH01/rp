@@ -1124,14 +1124,13 @@ assertEqual('网关默认 scale 6', gatewayDefaults.scale, 6);
 assertEqual('网关默认 cfg 0', gatewayDefaults.cfg, 0);
 assertEqual('网关默认采样器 k_dpmpp_2m_sde', gatewayDefaults.sampler, 'k_dpmpp_2m_sde');
 assertEqual('网关默认噪声计划 karras', gatewayDefaults.noiseSchedule, 'karras');
-// 默认负面词：两条链路（网关 / 官方）共用同一份，就是原来硬编码在网关 URL 里的旧值。
-const defaultNegative = sandbox.window.RPHubConfig.uiOptions.naiDefaultNegative;
-assertTrue('内置默认负面词仍是旧值（含 owres/uta 等残字与手型词）',
-    /^\{\{\{\{bad anatomy\}\}\}\}/.test(defaultNegative)
-    && defaultNegative.includes('owres')
-    && defaultNegative.includes('uta')
-    && /\{shaka sign\}$/.test(defaultNegative));
-assertEqual('默认负面词词数 53', defaultNegative.split(',').length, 53);
+const { naiDefaultNegative: defaultNegative, naiLegacyGatewayNegative, naiLegacyCleanNegative } = sandbox.window.RPHubConfig.uiOptions;
+assertEqual('三个版本共用 15 项默认词', defaultNegative.split(',').length, 15);
+assertEqual('识别历史 53 项默认值', naiLegacyGatewayNegative.split(',').length, 53);
+for (const legacy of [naiLegacyGatewayNegative, naiLegacyCleanNegative]) {
+    assertEqual('旧默认值迁移到精简版', imageUtils.resolveNaiNegativePrompt(legacy), defaultNegative);
+    assertEqual('基于旧默认值手写修改的内容保留', imageUtils.resolveNaiNegativePrompt(legacy + ', custom'), legacy + ', custom');
+}
 assertTrue('上一版干净版仍作为一次性迁移比对常量保留',
     sandbox.window.RPHubConfig.uiOptions.naiLegacyCleanNegative !== defaultNegative
     && sandbox.window.RPHubConfig.uiOptions.naiLegacyCleanNegative.includes('worst quality'));
@@ -2028,6 +2027,12 @@ for (const [provider, model, syntax, marker] of [
     assertTrue('Plus 世界书与每轮提醒使用同一语法 ' + model, [rule, tail].every(t =>
         t.includes(syntax) && t.includes(marker) && t.includes('image###英文Tag###') && !t.includes('不少于 60')));
     assertTrue('Plus 保留场景校对与张数 ' + model, rule.includes('连续性') && tail.includes('3 张图'));
+    const shorter = builtinPrompts.buildAutoImageGenPrompt({ provider, model, version: 'plus', imagePrefixLength: 120 });
+    const reminder = builtinPrompts.buildNextResponsePrompt({ autoImageGenEnabled: true, imageProvider: provider,
+        imageModel: model, imageWorldbookVersion: 'plus', imagePrefixLength: 120 });
+    const budget = s => Number(s.match(/建议不超过 (\d+) 个短标签/)?.[1]);
+    assertTrue('Plus 前缀预算与提醒一致 ' + model, budget(shorter) < budget(rule)
+        && budget(shorter) === budget(reminder) && shorter.includes('手的占用') && reminder.includes('禁止复述'));
 }
 assertTrue('世界书里带上模型约束段', worldbookV45.includes('<模型约束 · NovelAI V4.5>'));
 assertTrue('旧签名（只传数量）仍然可用，且不带模型段', worldbookGeneric.includes('image###英文Tag###') && !worldbookGeneric.includes('<模型约束'));
@@ -2090,8 +2095,7 @@ assertTrue('SD 词典里不能出现 NovelAI 专属的 rating:* 写法',
     !lexiconSd.includes('rating:explicit') && !lexiconSd.includes('rating:general'));
 assertTrue('SD 词典里不能出现 NAI 专属的权重 / 互动锚点语法',
     !lexiconSd.includes('1.3::tag::') && !lexiconSd.includes('source#动作'));
-assertTrue('Anima 词典写明画师要加 @ 前缀（官方模型卡要求）',
-    lexiconSdAnima.includes('@') && lexiconSdAnima.includes('画师标签必须加'));
+assertTrue('Anima 词典禁止追加画师', lexiconSdAnima.includes('不写 @画师名'));
 assertTrue('Anima 词典写明权重要比 SDXL 更高', lexiconSdAnima.includes('更高的权重'));
 assertTrue('SDXL 词典不提 @ 画师前缀（那是 Anima 的要求）',
     !lexiconSdXl.includes('画师标签必须加'));
@@ -2124,7 +2128,18 @@ assertTrue('世界书写明 tag 数量下限（默认不到 100 token 的那档�
 assertTrue('世界书强制两人以上写 Character Prompt', worldbookWithTool.includes('Character Prompt') && worldbookWithTool.includes('人数与场景 | 角色1'));
 assertTrue('世界书禁止自造英文短语/整句英文', worldbookWithTool.includes('严禁自造英文短语'));
 assertTrue('世界书禁止在 tag 里写换行与字面 \\n', worldbookWithTool.includes('不得换行'));
-assertTrue('世界书给出权重与排除语法', worldbookWithTool.includes('1.3::tag::') && worldbookWithTool.includes('-1::tag::'));
+assertTrue('世界书保留正向权重，排除项交给负面词', worldbookWithTool.includes('1.3::tag::') && !worldbookWithTool.includes('-1::tag::'));
+for (const version of ['original', 'modified', 'plus']) {
+    for (const provider of ['novelai', 'novelai-official', 'stable-diffusion', 'comfyui']) {
+        const model = provider === 'stable-diffusion' ? 'anima' : 'nai-diffusion-4-5-full';
+        const rule = builtinPrompts.buildAutoImageGenPrompt({ provider, model, count: 3, version });
+        const tail = builtinPrompts.buildNextResponsePrompt({ autoImageGenEnabled: true, imageProvider: provider,
+            imageModel: model, imageWorldbookVersion: version });
+        assertTrue(version + ' ' + provider + ' 世界书与每轮提醒均禁止复述画师串和负面词',
+            [rule, tail].every(t => t.includes('画师串、质量前缀和负面词') && t.includes('禁止复述')
+                && !t.includes('画师标签必须加') && !t.includes('no+Tag') && !t.includes('-1::tag::')));
+    }
+}
 
 const toolDefaults = sandbox.window.RPHubBuiltinContent.activeTools.defaults;
 const tagToolDefault = toolDefaults.find(tool => tool.id === 'tool_tag');
@@ -2257,7 +2272,7 @@ assertTrue('Anima：写明混合模式（标签控结构 + 自然语言描述氛
     sdWorldbookAnima.includes('混合模式') && sdWorldbookAnima.includes('自然语言'));
 assertTrue('Anima：写明三层结构（硬锚点 / 视觉短语 / 自然语言叙事）',
     sdWorldbookAnima.includes('硬锚点') && sdWorldbookAnima.includes('视觉短语') && sdWorldbookAnima.includes('自然语言叙事'));
-assertTrue('Anima：写明画师标签要加 @ 前缀', sdWorldbookAnima.includes('@big chungus'));
+assertTrue('Anima 不再引导模型追加画师', sdWorldbookAnima.includes('不写 @画师名') && !sdWorldbookAnima.includes('@big chungus'));
 assertTrue('Anima：写明纯自然语言至少 2 句', sdWorldbookAnima.includes('至少'));
 assertTrue('SDXL：写明 CLIP 认标签、主结构用标签',
     sdWorldbookXl.includes('CLIP') && sdWorldbookXl.includes('标签'));

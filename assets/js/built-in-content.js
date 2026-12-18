@@ -91,6 +91,15 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     ].filter(Boolean).join('\n\n');
 
     // 世界书与每轮提醒共用语法，避免同一请求给出互相矛盾的分栏要求。
+    // 按前缀字符数收紧场景标签建议值，不把字符数当作模型的 token 计数。
+    const imageOutputRule = '只写画面正向内容。画师串、质量前缀和负面词由系统统一处理，禁止复述或改写，即使原文包含也要省略。不得输出画师名、artist:、@画师、负面标签或 Negative prompt 段。';
+    const plusImageBudget = (model, length = 0) => {
+        const target = /^nai-diffusion-5/i.test(model) ? 64 : /^nai-diffusion-4/i.test(model) ? 48
+            : /^anima$/i.test(model) ? 40 : 24;
+        const limit = Math.max(12, target - Math.ceil(length / 12));
+        return `每张所有段合计建议不超过 ${limit} 个短标签，可更少。空间不足先删背景修饰和光效，保留人数、身份和关键动作。`;
+    };
+
     const plusImageSyntax = (provider, model) => {
         const name = String(model || '').trim().toLowerCase();
         const nai = !provider || provider === 'novelai' || provider === 'novelai-official';
@@ -116,12 +125,12 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         return `${label}：${tags}只写一行，禁止使用 | 分栏、坐标和 :: 权重。多人按左右站位分别紧邻描述各自的外貌、服装和动作。${style}`;
     };
 
-    const buildNextResponseImageRule = ({ imageGenCount = 2, imageProvider = '', imageModel = '', imageWorldbookVersion = 'modified' } = {}) => {
+    const buildNextResponseImageRule = ({ imageGenCount = 2, imageProvider = '', imageModel = '', imagePrefixLength = 0, imageWorldbookVersion = 'modified' } = {}) => {
         const count = Math.min(8, Math.max(2, Number(imageGenCount) || 2));
         const provider = String(imageProvider || '').trim();
         const model = String(imageModel || '').trim().toLowerCase();
         if (imageWorldbookVersion === 'plus') {
-            return `正文中按顺序分散插入 ${count} 张图，紧跟对应段落，每张单独一行 image###英文Tag###，不计入正文字数。每张只画刚发生的一个瞬间，逐人核对身份、当前衣着、手中物品和动作方向，不为凑数量添加细节。${plusImageSyntax(provider, model)}`;
+            return `正文中按顺序分散插入 ${count} 张图，紧跟对应段落，每张单独一行 image###英文Tag###，不计入正文字数。每张只画刚发生的一个瞬间，逐人核对身份、当前衣着、手中物品和动作方向，不为凑数量添加细节。${plusImageSyntax(provider, model, imagePrefixLength)}${plusImageBudget(model, imagePrefixLength)}`;
         }
         if (imageWorldbookVersion === 'original') {
             let syntaxRule = '每个 tag 之间用英文逗号「, 」分隔（严禁用 | 分隔单个 tag）；单人画面不要使用 |，仅 2 人及以上才用 | 分栏「公共场景 | 角色1 | 角色2」';
@@ -152,7 +161,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     };
 
     const replyToolInstruction = '需通过 `output_reply` 工具提交回复，不要用普通正文代替工具调用。';
-    const buildNextResponsePrompt = ({ autoImageGenEnabled = false, autoVoiceEnabled = false, cotEnabled = false, imageGenCount = 2, imageProvider = '', imageModel = '', imageWorldbookVersion = 'modified', memoryEnabled = false, uiTemplateEnabled = false, storyPanelsEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
+    const buildNextResponsePrompt = ({ autoImageGenEnabled = false, autoVoiceEnabled = false, cotEnabled = false, imageGenCount = 2, imageProvider = '', imageModel = '', imagePrefixLength = 0, imageWorldbookVersion = 'modified', memoryEnabled = false, uiTemplateEnabled = false, storyPanelsEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
         const analysisTag = useThinkingTag ? 'thinking' : 'cot';
         const excludedLengthItems = [
             '原生思考',
@@ -176,7 +185,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             '按系统中当前启用的人称、时间戳、NSFW及输出格式执行。',
             `字数口径：若预设或用户输入指定了回复字数/篇幅要求，该字数仅指纯剧情正文，完全不包含${excludedLengthItems}及其他系统格式标签；不得用思考、分析或标签抵扣正文字数。`,
             autoImageGenEnabled
-                ? buildNextResponseImageRule({ imageGenCount, imageProvider, imageModel, imageWorldbookVersion })
+                ? imageOutputRule + buildNextResponseImageRule({ imageGenCount, imageProvider, imageModel, imagePrefixLength, imageWorldbookVersion })
                 : '',
             autoVoiceEnabled
                 ? '当前已开启自动语音：每一句人物台词都要写成 [[voice:角色名|情绪]]『台词』[[/voice]]（标记在外、引号在内）；只写引号而不写标记是不允许的，系统认不出说话人就无法用对应音色朗读。情绪、语气词与停顿的具体写法以系统给出的自动语音规则为准。'
@@ -356,9 +365,9 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         const api = window.RPHubTts;
         const minimaxModelName = api?.normalizeMinimaxModel(minimaxModel) || minimaxModel;
         const hasInterjection = isMinimax && (minimaxInterjection ?? api?.supportsMinimaxInterjection(minimaxModelName));
-        const hasEmotion = isMimo || (isMinimax && (minimaxEmotion ?? api?.supportsMinimaxEmotion(minimaxModelName)));
+        const hasEmotion = provider === 'indextts' || isMimo || (isMinimax && (minimaxEmotion ?? api?.supportsMinimaxEmotion(minimaxModelName)));
         const service = isMimo ? '小米 MiMo-V2.5-TTS' : isMinimax ? 'MiniMax ' + minimaxModelName
-            : provider === 'novel' ? 'NovelAI' : 'GPT-SoVITS';
+            : provider === 'novel' ? 'NovelAI' : api?.isHub?.(provider) ? 'TTSHub ' + provider : 'GPT-SoVITS';
         // 示例优先用用户真实绑定过的角色名，AI 可以直接照抄格式。
         const sampleA = bindings[0]?.name || '角色甲';
         const sampleB = bindings[1]?.name || '角色乙';
@@ -378,6 +387,8 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         // 情绪：MiMo 是自然语言，MiniMax 是 7 个枚举，另两家没有。
         if (isMimo) {
             rules.push('情绪用**自然语言中文**描述，可以复合、可以细腻：「压抑的愤怒」「带着哽咽的笑意」「温柔但疲惫」「心虚又嘴硬」。没把握就整体省略「|情绪」。');
+        } else if (provider === 'indextts') {
+            rules.push('IndexTTS 每个语音块可选一种情绪：happy 喜悦、angry 愤怒、sad 悲伤、fearful 恐惧、disgusted 厌恶、downcast 低落、surprised 惊讶、neutral 平静。用英文值，情绪变化时拆块。无明确情绪就省略，沿用参考音频。');
         } else if (hasEmotion) {
             rules.push('情绪可选，只能填 happy / sad / angry / fearful / disgusted / surprised / neutral 之一；没把握就整体省略「|情绪」这一段。**复合情绪不是合法取值**，写了也不会生效。');
             // MiniMax 的 emotion 是请求级参数：一个块只能一个情绪。这是使用者最常踩的粒度问题，
@@ -395,6 +406,9 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
 
         rules.push('语气词用 [[tone:嗯]]、[[tone:诶]]，角色模仿的拟声词用 [[ono:砰]]、[[ono:咚咚]]。只填要读出的字音，写在引号内，不要重复写原词。真实环境声留在旁白。'
             + '每个标签最多 24 字，不嵌套。按情境偶尔使用，普通对白无需加标签。');
+        if (provider === 'qwentts' || provider === 'mosstts') {
+            rules.push('当前 TTSHub 接口只接收朗读文本和参考音色。用自然的措辞、标点和短句传达语气，比如惊讶时说「[[tone:诶]]？真的？」。不要把情绪说明写进台词。');
+        }
         if (isMimo || hasInterjection) {
             rules.push('要听见字音用 [[tone:嗯]]，要表演声音用 [[sfx:轻笑]]。同一处只选一种。');
         }
@@ -804,7 +818,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         ];
         if (isV5) lines.push(render(IMAGE_TAG_LEXICON_V5_SECTIONS));
         if (!isV3) {
-            lines.push('- 权重与排除（NovelAI 语法）：`1.3::tag::` 加权（常用 1.15～1.4，最高 1.5）；`0.6::tag::` 减权；`-1::tag::` 排除单个元素；`no bra` / `no panties` / `no text` 这类 no+tag 用来明确不要的东西。');
+            lines.push('- 权重（NovelAI 语法）：`1.3::tag::` 加权（常用 1.15～1.4，最高 1.5）；`0.6::tag::` 减权。');
             lines.push('- 互动锚点：主动方写 `source#动作`、被动方写 `target#动作`、双方同做写 `mutual#动作`；动作本身照常写 tag（例：`hug, source#hug`）。');
         }
         if (isV3) lines.push('- V3 没有多角色分栏：整段平铺，越靠前的 tag 权重越高。');
@@ -836,7 +850,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
                 '4. 原文里已经真实存在的 tag 一律原样保留，不要改写、不要删减、不要替换同义词。',
                 '5. 可以补足词典里的通用 tag（缺的服装、表情、姿势、镜头），但**不得臆造原文没有的设定**：发色、瞳色、服装颜色一律以原文为准，原文没写就不要加。',
                 '6. 互斥的取景、机位、姿势、状态只保留与原文一致的那一个。',
-                '7. 不要凭空添加画师名或多余质量词，除非原文里本来就有。',
+                '7. ' + imageOutputRule,
                 '',
                 '如果下面还提供了「查询结果」，那是真实存在的 tag 及其准确写法，优先采用查询结果里的写法；查询结果为空就以词典为准。',
                 '',
@@ -858,7 +872,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             '4. 原文里已经真实存在的 tag 一律原样保留，不要改写、不要删减、不要替换同义词。',
             '5. 可以补足词典里的通用 tag（缺的服装、表情、姿势、镜头），但**不得臆造原文没有的设定**：发色、瞳色、服装颜色一律以原文为准，原文没写就不要加。',
             '6. 互斥的取景、机位、姿势、状态只保留与原文一致的那一个。',
-            '7. 不要输出画师名，不要输出质量词（best quality / very aesthetic 之类），除非原文里本来就有。',
+            '7. ' + imageOutputRule,
             `8. 总长度控制在预算内（${isV5 ? 'V5 Curated ≤703 token' : 'V4.5 合计 ≤512 个 T5 token'}），宁可精炼也不能被截断。`,
             '',
             '如果下面还提供了「查询结果」，那是真实存在的 tag 及其准确写法，优先采用查询结果里的写法；查询结果为空就以词典为准。',
@@ -925,7 +939,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             render(IMAGE_TAG_LEXICON_SECTIONS)
         ];
         if (key === 'anima') {
-            lines.push('- 画师标签必须加 `@` 前缀（如 `@big chungus`）——官方模型卡明说：不加 `@` 效果会非常弱。');
+            lines.push('- 不写 @画师名或画师权重组，只写剧情需要的画面标签。');
         }
         lines.push('- 权重用括号语法 `(tag:1.2)`；需要让后面的内容重新起一段时写 `BREAK`。'
             + (key === 'anima' ? 'Anima 要**比 SDXL 更高的权重**才明显（例：`(chibi:2)`）。' : ''));
@@ -943,8 +957,8 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
                 '- 文本编码器是 Qwen3-0.6B + T5（接近大语言模型），**天生更懂自然语言**：官方模型卡明确它在「标签、自然语言、以及两者的组合」上训练。最优解是**混合模式** —— 用标签控制结构与精度，用自然语言描述氛围与构图。',
                 '- 三层结构：① 硬锚点（真实 Danbooru 标签：人数、角色名、作品名、发色瞳色、服装、姿势）② 视觉短语（cherry blossom blizzard 这类短词组）③ 自然语言叙事（完整英文句子写空间关系、互动动作、光影与构图取景）。',
                 '- 预算：Forge 为 Anima 保留的**最小上下文是 512 token**（写超了不是截断，上下文会跟着变长）；数量下限见上方「信息量下限」一节，纯自然语言至少写满 2 句，太短会出意外结果，也不要为凑数堆词。',
-                '- 标签顺序：[质量/元信息/年代/安全级别] → [人数] → [角色] → [作品] → [画师] → [一般标签]；同一段内的顺序随意。',
-                '- 画师标签必须加 `@` 前缀（如 `@big chungus`）——官方明说不加 `@` 效果会非常弱。本站画师串由系统自动拼在最前面，你只写剧情需要的画面标签。',
+                '- 标签顺序：[质量/元信息/年代/安全级别] → [人数] → [角色] → [作品] → [一般标签]；同一段内的顺序随意。',
+                '- 不写 @画师名或画师权重组，只写剧情需要的画面标签。',
                 '- 权重用 `(tag:2)` 这类括号语法，**需要比 SDXL 更高的权重**才明显；不要用 NovelAI 的 `1.3::tag::`（在 SD 里只是普通字符）。',
                 '- 安全级别用 `safe` / `sensitive` / `nsfw` / `explicit`（不是 `rating:*`）；质量词用 `masterpiece, best quality` 或 `score_7` 这一族（score 系列是全小写加下划线的唯一例外；Aesthetic 版官方建议不要用 score 词）。',
                 '- 训练时做过随机 tag dropout：不必把每个相关标签都写满，宁可把关键信息写清楚。',
@@ -958,7 +972,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
                 '- 分块：CLIP 每 75 个 token 一段，超出部分会**另起一段**（不是截断），所以最关键的标签要写在最前面；数量下限见上方「信息量下限」一节。',
                 '- 长提示词想让后面的内容重新起一段时写 `BREAK`（本站归一化会保留它）。',
                 '- 权重用括号语法 `(tag:1.2)` 加权、`(tag:0.8)` 减权；**不要用 NovelAI 的 `1.3::tag::`**（SD 里只是普通字符）。不要全篇加权。',
-                '- 标签顺序：人数 → 角色名（同人角色）→ 作品 → 画师 → 一般标签；NoobAI 系的推荐前缀是 `masterpiece, best quality, newest, absurdres, highres, safe` 这一类，但质量词与画师串由本站参数控制，不要自己重复堆。',
+                '- 标签顺序：人数 → 角色名（同人角色）→ 作品 → 一般标签；NoobAI 系的推荐前缀是 `masterpiece, best quality, newest, absurdres, highres, safe` 这一类，但质量词与画师串由本站参数控制，不要自己重复堆。',
                 '- 角色名里的括号必须转义成 `\\(` `\\)`（如 `hatsune miku \\(vocaloid\\)`），否则会被当成权重语法。',
                 '- 多人画面**没有角色分栏**：不要写 `|`。用 `2girls` / `1boy` 这类人数标签，并把**同一个角色的外观标签连在一起**写（先写 A 的头发/瞳色/服装，再写 B 的），靠标签相邻防止串味。',
                 '- 安全级别用 `safe` / `sensitive` / `nsfw` / `explicit`（不是 `rating:*`）。成人向要显式写身体与状态标签（nude / nipples / spread legs 等），不要用含蓄说法。'
@@ -1000,6 +1014,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         return `${AUTO_IMAGE_GEN_MECHANICS(imageGenCount)}
 
 <生图提示词硬规则>
+${imageOutputRule}
 # 一、信息量下限（达不到就是糊图，必须重写到达标再输出）
 ${floorLine}
 - 画面里**看得见的**一项都不许省：① 有几个人、分别是谁 ② 每个人的固定外貌 ③ 每个人此刻穿什么、脱到哪一步 ④ 姿势与手部动作 ⑤ 表情与视线 ⑥ 人物之间/人物与物品的交互 ⑦ 镜头 ⑧ 地点与背景结构 ⑨ 时间、天气、光线 ⑩ 剧情特有状态（伤、汗、湿、凌乱、道具位置）。
@@ -1021,7 +1036,7 @@ ${floorLine}
 # 四、权重与排除（SD / Forge 语法）
 - 加权：\`(tag:1.2)\`；减权：\`(tag:0.8)\`。**不要用 NovelAI 的 \`1.3::tag::\`**。
 - 需要让后面的内容重新起一段时写 \`BREAK\`（长提示词尤其有用）。
-- 容易被顺带画出来的东西用反向标签明确排除：no text、no headwear；其余交给本站的负面提示词。
+- 只描述画面中实际可见的内容，排除项交给系统的负面提示词。
 
 # 五、输出前自检（逐条过，删掉互斥项）
 - 取景只留一个：close-up / upper body / lower body / full body / cowboy shot。
@@ -1092,14 +1107,14 @@ ${archRules}
                 '- 互动动作标明主被动：主动方 source#hug、被动方 target#hug、互相 mutual#hug（不总可靠，再用自然语言补一句）。',
                 '- 自然语言理解弱：姿势/互动**必须落到具体 tag**（谁的手放在哪、什么姿势、镜头到哪）；nsfw 也要显式写部位与状态 tag，别用含蓄说法。',
                 '- 同一个角色只写一套互不矛盾的姿势，别把 standing / sitting 这类冲突 tag 写在一起。',
-                '- 画面里要写字（可选能力）：加 text, english text 并在 base 段最末尾写 `Text: 内容`；**V4.5 只认英文、且 ≤118 个字符**（含空格换行），中日文一定写不出来，别浪费额度。不需要文字时在提示词里写 no text 更稳（质量标签本身也带 no text）。'
+                '- 画面里要写字（可选能力）：加 text, english text 并在 base 段最末尾写 `Text: 内容`；**V4.5 只认英文、且 ≤118 个字符**（含空格换行），中日文一定写不出来，别浪费额度。'
             ].join('\n');
         }
         if (name.startsWith('nai-diffusion-3') || name.startsWith('nai-diffusion-furry-3')) {
             return [
                 '<模型约束 · NovelAI V3>',
                 '- 没有角色分栏：整段平铺即可，**不要用 | 分段**；越靠前的 tag 权重越高，把主体、动作、镜头放前面。',
-                '- 不支持画面文字：需要干净画面时写 no text。'
+                '- 不支持画面文字。'
             ].join('\n');
         }
         return '';
@@ -1126,7 +1141,7 @@ ${archRules}
             modelRules = buildImageModelPromptRules({ model, provider });
         }
 
-        return `<auto_image_gen>\n用户已开启自动生图。每次回复都必须将${imageGenCount}张图片作为正文插图，按剧情先后分散插入各自对应段落之后，禁止连续输出多个图片或集中放在正文开头、结尾及同一位置。格式为：image###英文Tag###，不得只输出文字正文。
+        return `<auto_image_gen>\n${imageOutputRule}\n用户已开启自动生图。每次回复都必须将${imageGenCount}张图片作为正文插图，按剧情先后分散插入各自对应段落之后，禁止连续输出多个图片或集中放在正文开头、结尾及同一位置。格式为：image###英文Tag###，不得只输出文字正文。
 围绕当前剧情中的具体场景和人物生成${imageGenCount}张画面，每张图选择明确的剧情瞬间、视觉焦点和镜头。所有Tag必须使用英文并以英文逗号分隔，禁止中文Tag；提示词必须详尽、细致且可直接绘制，不得使用笼统省略的Tag或脱离场景拼凑通用画面。
 强制按“对应正文段落 → 该段图片 → 后续正文段落”的顺序穿插。第一张图片前、任意两张图片之间及最后一张图片后都必须有非空正文；严禁相邻输出图片、写完正文后再统一补图，或让图片成为整次回复的结尾。输出前必须检查并重排不符合此顺序的图片。
 所有 image###…### 生图标签均不计入预设或用户要求的回复正文字数，不得因此压缩正文篇幅。
@@ -1140,7 +1155,7 @@ ${tagLookupTool ? `\n不确定某个概念的准确 tag 时，先调用 \`${tagL
 # Tag规范
 - 只使用英文Tag，禁用中文。同人/已有作品角色必须把官方英文名或常用角色Tag放在提示词最前面。
 - 将复合概念拆成绘图模型能直接理解的独立Tag：【如：月下→moonlight,night】
-- 对“不提及也容易生成”的画面元素，使用“no+Tag”明确排除：【如：穿衣但不穿胸罩→no bra；穿短裙但不穿内裤→no panties】
+- 只描述可见内容，不在正向标签中追加排除项。
 
 # 可视内容边界
 只描述画面中客观可见的人、物、背景和正在发生的物理动作；严禁加入人物内心、回忆、幻想、预告、计划、比喻或其他无法直接画出的内容。根据镜头与遮挡移除不可见或互相冲突的Tag，不要同时描述画面看不到的部位。
@@ -1188,20 +1203,22 @@ image###英文Tag###
 特别提示：出现user或主角参与时，禁止出现主角的脸部和头部；必须使用第一视角(POV）相关提示词，并作为Character Prompt添加。禁止出现用户/主角名字（包括中文、英文、拼音和{{user}}）；同人角色本人的官方角色名仍按上方规则放在最前面。\n</auto_image_gen>`;
     };
 
-    const buildPlusAutoImageGenPrompt = ({ count, model, provider, tagLookupTool }) => {
+    const buildPlusAutoImageGenPrompt = ({ count, model, provider, tagLookupTool, imagePrefixLength }) => {
         const total = Math.min(8, Math.max(2, Number(count) || 2));
         return `${AUTO_IMAGE_GEN_MECHANICS(total)}
 
 <画面校对>
+${imageOutputRule}
 每张图都是独立生成的静帧。只输出最终标签，以下检查在内部完成。
 1. 选帧：紧贴上一段最后一个明确的可见动作。先确定地点、时间、入镜人数和主体。一张图只选一个时刻，不把动作的起点与终点、回忆与现实、预想与现状拼在一起。对话中提及的人不自动入镜。
 2. 认人：逐人核对角色卡里的固定特征，如发色、发型、眼睛、标志性配饰。衣着、伤痕、携带物和位置以截至本段最近一次明确变化为准。没变化就沿用，已脱下、交出、离场的内容不再带入。每张图重写可见的身份特征，不能用 same as before 代替。
 3. 动作：明确谁在做什么、面向谁、手与什么物体接触、物体现在归谁。比如递杯时只给一人持杯，另一人伸手接；交接完成后只给接收方持杯。不要多画一只杯子。示例道具不带入实际画面。
 4. 取景：手部细节选近景，互动选能同时看清双方的中景，全身运动选全景。每张只选一个景别和一个视角。背影省略瞳色，特写省略画外服装。第一人称只写确实可见的部分，不能凭空加一个旁观者。
 5. 用词：先写主体与关键动作，再写能区分人物的外貌、当前服饰、空间关系，最后补必要背景与光线。用可见表情和姿态表达情绪。未知细节留空，不堆无关画质词、作者名、同义词或否定词。词典仅供查词，不是画面内容。
-6. 连续性：相邻画面推进动作或改变观察重点，保持场景、左右站位和物件归属连续。输出前删掉重复、互斥、被遮挡或正文没有依据的标签。
+6. 肢体：每人只保留一个主姿势。检查支撑点、关节方向和手的占用，避免同一只手同时持物和做手势。复杂遮挡时简化次要动作，保留关键接触点，不补画被挡住的手脚。
+7. 连续性：相邻画面推进动作或改变观察重点，保持场景、左右站位和物件归属连续。输出前删掉重复、互斥、被遮挡或正文没有依据的标签。
 </画面校对>
-<输出语法>${plusImageSyntax(provider, model)}</输出语法>${tagLookupTool ? `\n仅在关键概念拼写不确定时使用工具 ${tagLookupTool} 查词，不引入无关标签。` : ''}`;
+<输出语法>${plusImageSyntax(provider, model, imagePrefixLength)}${plusImageBudget(model, imagePrefixLength)}</输出语法>${tagLookupTool ? `\n仅在关键概念拼写不确定时使用工具 ${tagLookupTool} 查词，不引入无关标签。` : ''}`;
     };
 
     const buildAutoImageGenPrompt = (options) => {
@@ -1210,7 +1227,7 @@ image###英文Tag###
             ? options
             : { count: options };
         if (version === 'plus') {
-            return buildPlusAutoImageGenPrompt({ count: imageGenCount, model, provider, tagLookupTool });
+            return buildPlusAutoImageGenPrompt({ count: imageGenCount, model, provider, tagLookupTool, imagePrefixLength: options.imagePrefixLength });
         }
         if (version === 'original') {
             return buildOriginalAutoImageGenPrompt({ count: imageGenCount, model, provider, tagLookupTool });
@@ -1225,6 +1242,7 @@ image###英文Tag###
         return `${AUTO_IMAGE_GEN_MECHANICS(imageGenCount)}
 
 <生图提示词硬规则>
+${imageOutputRule}
 # 一、信息量下限（达不到就是糊图，必须重写到达标再输出）
 - 每张图的提示词合计**不少于 60 个 tag**（V4.5 约 250～450 个 T5 token；V5 约 350～650 token）；上限是模型预算，不必刻意写满，但**绝不能**用 5～10 个 tag 交差。
 - 第一段（base）不少于 25 个 tag：人数 tag、地点与背景结构、关键道具、镜头（取景范围 + 观察方向 + 焦点）、整体光线与氛围。
@@ -1249,9 +1267,9 @@ image###英文Tag###
 
 # 四、权重与排除（NovelAI 官方语法）
 - 加权：1.3::tag::（常用 1.15～1.4；最难的关键元素最高 1.5，不要全篇加权）。
-- 减权：0.6::tag::；排除单个元素：-1::tag::（写在 base 最前面）。
-- 容易被顺带画出来的东西用 no+tag 明确排除：no text、no headwear、no glasses。
-- 权重与排除写在**对应的那一段**里：角色独有的特征不要写到 base。
+- 减权：0.6::tag::。
+- 只描述画面中实际可见的内容，排除项交给系统的负面提示词。
+- 权重写在**对应的那一段**里：角色独有的特征不要写到 base。
 
 # 五、输出前自检（逐条过，删掉互斥项）
 - 取景只留一个：close-up / upper body / lower body / full body / cowboy shot。
@@ -1273,7 +1291,7 @@ ${modelRules ? `\n${modelRules}\n` : ''}
 # Tag规范
 - 只使用英文Tag，禁用中文。同人/已有作品角色必须把官方英文名或常用角色Tag放在提示词最前面。
 - 将复合概念拆成绘图模型能直接理解的独立Tag：【如：月下→moonlight,night】
-- 对“不提及也容易生成”的画面元素，使用“no+Tag”明确排除：【如：不要文字→no text；不戴帽子→no headwear】
+- 只描述可见内容，不在正向标签中追加排除项。
 
 # 可视内容边界
 只描述画面中客观可见的人、物、背景和正在发生的物理动作；严禁加入人物内心、回忆、幻想、预告、计划、比喻或其他无法直接画出的内容。根据镜头与遮挡移除不可见或互相冲突的Tag，不要同时描述画面看不到的部位。

@@ -5,6 +5,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { handleTtsHub } from './ttshub.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const port = Number(process.argv[2]) || 8788;
@@ -31,6 +32,11 @@ const MIME = {
 export const createDevServer = (syncPort = SYNC_PORT) => http.createServer((request, response) => {
     const url = new URL(request.url || '/', 'http://localhost');
     const urlPath = decodeURIComponent(url.pathname);
+    if (urlPath.startsWith('/tts-hub/')) {
+        const host = request.headers.host;
+        if (!/^(localhost|127\.0\.0\.1):\d+$/.test(host)) return response.writeHead(403).end();
+        return handleTtsHub(request, response, 'http://' + host);
+    }
 
     // /api/* 反代到同步服务，模拟 unraid 上 nginx 的行为。
     if (urlPath === '/api' || urlPath.startsWith('/api/')) {

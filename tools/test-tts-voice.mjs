@@ -832,5 +832,11 @@ console.log('\n23) 世界书强约束：格式合同 / 无效写法清单 / 输�
 }
 
 // ---------------------------------------------------------------------------
+for (const provider of ['indextts', 'mosstts', 'qwentts']) {
+    const book = prompts.buildAutoVoicePrompt({ provider });
+    assertTrue(provider + ' 语气词与拟声词', book.includes('[[tone:') && book.includes('[[ono:') && book.includes('TTSHub'));
+    assertEqual(provider + ' 情绪规则', book.includes('|情绪]]'), provider === 'indextts');
+}
+
 console.log(`\n结果: ${failures === 0 ? '通过' : '失败'} — ${checks - failures}/${checks} 项断言`);
 if (failures > 0) process.exit(1);

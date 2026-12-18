@@ -23,7 +23,12 @@
 // 音色有几百个且常变，写死在代码里必然过期。内置只留一个示例，其余由用户自己加
 // （设置 → TTS 语音设置 → 自定义音色），这与酒馆 minimax.js 的做法一致。
 (function () {
+    const hubEngines = new Map([['indextts', 'indextts'], ['qwentts', 'qwen'], ['mosstts', 'moss']]);
+    const isHub = provider => hubEngines.has(provider);
     const PROVIDERS = Object.freeze([
+        { value: 'indextts', label: 'TTSHub · IndexTTS' },
+        { value: 'qwentts', label: 'TTSHub · Qwen3-TTS' },
+        { value: 'mosstts', label: 'TTSHub · MOSS-TTS' },
         { value: 'minimax', label: 'MiniMax' },
         { value: 'novel', label: 'NovelAI 官方 TTS' },
         { value: 'gpt-sovits', label: 'GPT-SoVITS-V2' },
@@ -247,6 +252,11 @@
         // --- 通用 ---
         ttsEnabled: false,
         ttsProvider: 'minimax',
+        ttsHubEndpoint: '',
+        ttsHubRefAudio: '',
+        ttsHubRefText: '',
+        ttsHubLang: 'ZH',
+        ttsHubDepth: 8,
         ttsAutoPlay: false,
         ttsNarrateUser: false,
         ttsVolume: 1,
@@ -261,6 +271,7 @@
         ttsSfxVisible: false,
         // 角色名 → 音色 的绑定表（[{ name, voice }]）。没绑定的角色走上面的默认音色。
         ttsVoiceBindings: [],
+        ttsHubVoiceBindings: [],
         // --- MiniMax ---
         ttsMinimaxHost: 'https://api.minimax.io',
         ttsMinimaxKey: '',
@@ -678,6 +689,7 @@
     // 当前 provider 的默认音色（没绑定的角色走它）。
     const defaultVoiceFor = (settings) => {
         const provider = String(settings?.ttsProvider || 'minimax');
+        if (isHub(provider)) return String(settings.ttsHubRefAudio || '').trim();
         if (provider === 'novel') return String(settings?.ttsNovelVoice || '').trim();
         if (provider === 'gpt-sovits') return String(settings?.ttsGsvRefAudio || '').trim();
         if (provider === 'mimo') return String(settings?.ttsMimoVoice || '').trim();
@@ -688,7 +700,7 @@
     const resolveVoiceForName = (settings, name) => {
         const target = String(name || '').trim();
         if (target) {
-            const bindings = toArray(settings?.ttsVoiceBindings);
+            const bindings = toArray(isHub(settings?.ttsProvider) ? settings.ttsHubVoiceBindings : settings?.ttsVoiceBindings);
             const hit = bindings.find(item => String(item?.name || '').trim() === target);
             const voice = String(hit?.voice || '').trim();
             if (voice) return voice;
@@ -896,6 +908,7 @@
                 }
             }
             if (cut <= 0) cut = limit;
+            if (/[\uD800-\uDBFF]/.test(rest[cut - 1])) cut--;
             const piece = rest.slice(0, cut).trim();
             if (piece) parts.push(piece);
             rest = rest.slice(cut);
@@ -1029,6 +1042,50 @@
         return `./参考音频/${raw.replace(/\.wav$/i, '')}.wav`;
     };
 
+    const speechChunks = (text, settings) => {
+        const capped = ['mosstts', 'qwentts'].includes(settings.ttsProvider);
+        if (!settings.ttsSplitByParagraph && !capped) return [text];
+        const limit = settings.ttsSplitByParagraph ? Number(settings.ttsMaxChars) || 1000 : 300;
+        return splitText(text, capped ? Math.min(300, limit) : limit);
+    };
+
+    const hubRequest = async (settings, path, body) => {
+        const base = String(settings.ttsHubEndpoint || '').trim().replace(/\/+$/, '')
+            || (globalThis.location?.port === '8788' ? '/tts-hub' : 'http://127.0.0.1:9881/tts-hub');
+        let response;
+        try {
+            response = await fetch(base + path, body ? {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+            } : {});
+        } catch {
+            throw new Error('无法连接 TTSHub，请检查本地转发服务和允许的网页地址');
+        }
+        if (!response.ok) throw new Error('TTSHub HTTP ' + response.status + ' ' + await safeText(response));
+        return response;
+    };
+
+    // 顺序与 TTSHub 的 8 维向量面板一致。
+    const indexEmotions = ['happy', 'angry', 'sad', 'fearful', 'disgusted', 'downcast', 'surprised', 'neutral'];
+    const indexEmotion = value => ['低落', 'downcast'].includes(String(value || '').trim().toLowerCase())
+        ? 'downcast' : normalizeEmotion(value);
+    const synthesizeHub = async (text, settings, options) => {
+        const engine = hubEngines.get(settings.ttsProvider);
+        const fallback = defaultVoiceFor(settings);
+        const ref = String(options.voice || fallback).trim();
+        if (!ref) throw new Error('请填写 TTSHub 参考音频路径');
+        const body = { text, spk_audio_prompt: ref, lang: settings.ttsHubLang || 'ZH' };
+        if (engine === 'indextts') {
+            const emotion = indexEmotion(options.emotion);
+            if (emotion) body.emo_vector = indexEmotions.map(key => key === emotion ? 0.65 : 0);
+        }
+        if (engine === 'qwen' && ref === fallback) body.ref_text = String(settings.ttsHubRefText || '').trim();
+        if (engine === 'moss') body.n_vq_for_inference = Number(settings.ttsHubDepth) || 8;
+        const response = await hubRequest(settings, '/' + engine + '/tts', body);
+        const audio = await response.blob();
+        if (!audio.size || !audio.type.startsWith('audio/')) throw new Error('TTSHub 未返回音频，请检查转发地址');
+        return audio;
+    };
+
     const synthesizeGptSovits = async (text, settings, options = {}) => {
         const endpoint = normalizeBaseUrl(settings?.ttsGsvEndpoint || 'http://localhost:9880');
         // 音色 = 参考音频；按角色绑定换不同的 ref 音频就是换音色。
@@ -1125,6 +1182,7 @@
         // 停顿与语气词都按 provider 翻译成它自己的语法
         // （MiMo 是括号音频标签；MiniMax 是 <#x#> 停顿，语气词标签只有 2.8 能收）。
         const spoken = translateVoiceMarkers(text, provider, { minimaxModel: normalizeMinimaxModel(settings?.ttsMinimaxModel) });
+        if (isHub(provider)) return synthesizeHub(spoken, settings, options);
         if (provider === 'novel') return synthesizeNovel(spoken, settings, options);
         if (provider === 'gpt-sovits') return synthesizeGptSovits(spoken, settings, options);
         if (provider === 'mimo') return synthesizeMimo(spoken, settings, options);
@@ -1133,6 +1191,7 @@
 
     // 情绪按 provider 归一：MiniMax 只认 7 个英文枚举，MiMo 认自然语言复合情绪。
     const resolveSegmentEmotion = (emotion, provider) => (
+        provider === 'indextts' ? indexEmotion(emotion) :
         provider === 'mimo' ? normalizeMimoStyle(emotion) : (provider === 'minimax' ? normalizeEmotion(emotion) : '')
     );
 
@@ -1182,6 +1241,13 @@
             await fetchNovelAiTtsStatus(settings);
             return 'NovelAI 鉴权通过';
         }
+        if (isHub(provider)) {
+            const status = await (await hubRequest(settings, '/health')).json();
+            // 网关路由为 /indextts/tts，但 /health 返回的引擎名是 index。
+            const engine = provider === 'indextts' ? 'index' : hubEngines.get(provider);
+            return 'TTSHub 已连接，当前 ' + (status.active || '无引擎') + ' · ' + status.status
+                + (status.active === engine && status.status === '运行中' ? '' : '，请启动 ' + engine + ' 或开启自动切换');
+        }
         if (provider === 'gpt-sovits') {
             const speakers = await fetchGptSovitsSpeakers(settings?.ttsGsvEndpoint);
             return `GPT-SoVITS 可用，音色 ${speakers.length} 个`;
@@ -1216,6 +1282,9 @@
         }
         if (provider === 'gpt-sovits') {
             return toArray(settings?.ttsGsvSpeakers).map(name => ({ value: String(name), label: String(name) }));
+        }
+        if (isHub(provider)) {
+            return [defaultVoiceFor(settings)].filter(Boolean).map(value => ({ value, label: value }));
         }
         if (provider === 'mimo') {
             // 三类音色同列：预置（官方 8 个）+ 音色设计 + 音色克隆。
@@ -1369,7 +1438,7 @@
         buildMimoRequest,
         DEFAULTS,
         sanitizeText,
-        splitText,
+        splitText, speechChunks, isHub,
         synthesize,
         testConnection,
         fetchGptSovitsSpeakers,

@@ -2320,9 +2320,10 @@ window.RPHubUtils = {
                 sampler: 'k_dpmpp_2m_sde',
                 noiseSchedule: 'karras'
             }),
-            // 默认负面词：网关历史值（就是原来硬编码在生图 URL 里的那条，含 ink eyes/owres/uta 等残字）。
-            // 网关与官方共用同一份，两边默认就发同一段文本，避免「配置看起来一样、出图不一样」。
-            naiDefaultNegative: '{{{{bad anatomy}}}},{bad feet},bad hands,{{{bad proportions}}},{blurry},cloned face,cropped,{{{deformed}}},{{{disfigured}}},error,{{{extra arms}}},{extra digit},{{{extra legs}}},extra limbs,{{extra limbs}},{fewer digits},{{{fused fingers}}},gross proportions,ink eyes,ink hair,jpeg artifacts,{{{{long neck}}}},low quality,{malformed limbs},{{missing arms}},{missing fingers}},{{missing legs}},{{{more than 2 nipples}}},mutated hands,{{{mutation}}},normal quality,owres,{{poorly drawn face}},{{poorly drawn hands}},reen eyes,signature,text,{{too many fingers}},{{{ugly}}},username,uta,watermark,worst quality,{{{more than 2 legs}}},awkward hand sign,weird hand gesture,contorted hand,unnatural finger pose,deformed hand gesture,{shaka},{hang loose},{{rock on}},{shaka sign}',
+            // 三版世界书、网关和官方 API 共用同一份精简默认值。
+            naiDefaultNegative: 'lowres, worst quality, blurry, jpeg artifacts, bad anatomy, bad proportions, malformed hands, extra fingers, missing fingers, fused fingers, extra limbs, missing limbs, duplicate, watermark, signature',
+            // 仅用于识别旧存档中自动填入的 53 项默认词。
+            naiLegacyGatewayNegative: '{{{{bad anatomy}}}},{bad feet},bad hands,{{{bad proportions}}},{blurry},cloned face,cropped,{{{deformed}}},{{{disfigured}}},error,{{{extra arms}}},{extra digit},{{{extra legs}}},extra limbs,{{extra limbs}},{fewer digits},{{{fused fingers}}},gross proportions,ink eyes,ink hair,jpeg artifacts,{{{{long neck}}}},low quality,{malformed limbs},{{missing arms}},{missing fingers}},{{missing legs}},{{{more than 2 nipples}}},mutated hands,{{{mutation}}},normal quality,owres,{{poorly drawn face}},{{poorly drawn hands}},reen eyes,signature,text,{{too many fingers}},{{{ugly}}},username,uta,watermark,worst quality,{{{more than 2 legs}}},awkward hand sign,weird hand gesture,contorted hand,unnatural finger pose,deformed hand gesture,{shaka},{hang loose},{{rock on}},{shaka sign}',
             // 网关采样器：value 必须用官方采样器 id（网关原样转给 NovelAI）。
             // 上一版（提交 5fe9b75）的默认值：网关服务端的「干净版」。仅在加载设置时做一次性比对，
             // 命中就清空该字段（= 用内置默认），用户自己写过的文本不受影响。
@@ -3237,9 +3238,11 @@ window.RPHubUtils = {
 
     // 两条 NAI 链路（RP Hub 网关 / 官方 API）共用的负面词取值：
     // 留空 = 用内置默认（网关历史值），这与 SD 面板「留空用内置默认」的语义一致。
-    const resolveNaiNegativePrompt = (value) => {
+    const resolveNaiNegativePrompt = value => {
         const text = String(value ?? '').trim();
-        return text || String(window.RPHubConfig?.uiOptions?.naiDefaultNegative || '');
+        const ui = window.RPHubConfig?.uiOptions;
+        return !text || text === ui?.naiLegacyGatewayNegative || text === ui?.naiLegacyCleanNegative
+            ? String(ui?.naiDefaultNegative || '') : text;
     };
 
     // ===== Nai2API (RP HUB 网关) 出图参数写回生图 URL =====
