@@ -1680,6 +1680,20 @@ let removedProviderConfigCleared = false;
         watch(acpConsoleTab, (tab) => {
             try { localStorage.setItem('rphub_usage_console_tab', tab); } catch (_) { }
         });
+        let acpAccountEpoch = 0;
+        const clearAcpAccountView = () => {
+            acpAccountEpoch++;
+            delete providerModelCache[acpProvider.ACP_PROVIDER_ID];
+            Object.assign(acpState, {
+                authenticated: false, status: 'unauthenticated', tierName: '', modelsCount: 0,
+                sessions: [], activeSessions: 0, persistedSessions: 0, lastSessionId: '', lastSessionReused: false,
+                lastContextUsage: null, lastTurnMeta: null, freshnessHint: null, cacheFreshness: null,
+                usageDashboard: null, diagnosticLogs: [], diagnosticErrorCount: 0,
+                quota: null, quotaUpdatedAt: 0, quotaCooldownUntil: 0, quotaCooldownNotice: '', quotaError: '',
+                pendingKeepAliveNow: false, pendingKeepAliveKeys: [], pendingTailTrigger: false
+            });
+            Object.assign(acpState.promptInspector, { open: false, data: null, error: '', targetLabel: '' });
+        };
         const clearPendingAcpLogin = () => {
             acpState.pendingAuthUrl = '';
             acpState.pendingLoginSessionId = '';
@@ -1755,6 +1769,7 @@ let removedProviderConfigCleared = false;
             acpState.loading = true;
             if (!silent) acpState.error = '';
             try {
+                const epoch = acpAccountEpoch;
                 const payload = await acpProvider.fetchStatus({
                     endpoint: conn.endpoint,
                     bridgeToken: conn.bridgeToken,
@@ -1762,6 +1777,7 @@ let removedProviderConfigCleared = false;
                     refresh: Boolean(refresh),
                     forceQuota: Boolean(forceQuota)
                 });
+                if (epoch !== acpAccountEpoch) return null;
                 applyAcpStatusPayload(payload);
                 return payload;
             } catch (error) {
@@ -1797,6 +1813,7 @@ let removedProviderConfigCleared = false;
             acpState.quotaError = '';
             acpState.quotaCooldownNotice = '';
             try {
+                const epoch = acpAccountEpoch;
                 const payload = await acpProvider.fetchStatus({
                     endpoint: conn.endpoint,
                     bridgeToken: conn.bridgeToken,
@@ -1804,6 +1821,7 @@ let removedProviderConfigCleared = false;
                     refresh: false,
                     forceQuota: true
                 });
+                if (epoch !== acpAccountEpoch) return null;
                 applyAcpStatusPayload(payload);
                 acpState.quotaCooldownUntil = Date.now() + 30_000;
                 if (Array.isArray(payload?.quota) && payload.quota.length) {
@@ -1885,7 +1903,7 @@ let removedProviderConfigCleared = false;
             acpState.authBusy = true;
             acpState.error = '';
             clearPendingAcpLogin();
-            Object.assign(acpState, { authenticated: false, tierName: '', activeSessions: 0, lastContextUsage: null, quota: null, quotaUpdatedAt: 0, quotaCooldownUntil: 0 });
+            clearAcpAccountView();
             showToast(forceCodeFlow
                 ? '正在获取 Google 官方授权码登录链接...'
                 : '正在调用官方 Google Antigravity 授权流程...', 'info');
@@ -1980,18 +1998,8 @@ let removedProviderConfigCleared = false;
                 try {
                     const conn = resolveAcpConnectionConfig();
                     await acpProvider.logout({ endpoint: conn.endpoint, bridgeToken: conn.bridgeToken });
-                    delete providerModelCache[acpProvider.ACP_PROVIDER_ID];
                     clearPendingAcpLogin();
-                    acpState.authenticated = false;
-                    acpState.status = 'unauthenticated';
-                    acpState.tierName = '';
-                    acpState.quota = null;
-                    acpState.quotaUpdatedAt = 0;
-                    acpState.quotaError = '';
-                    acpState.modelsCount = 0;
-                    acpState.activeSessions = 0;
-                    acpState.lastSessionId = '';
-                    acpState.lastSessionReused = false;
+                    clearAcpAccountView();
                     acpState.error = '已退出登录，请重新授权';
                     if (isAcpApiProvider.value) apiStatus.value = 'error';
                     showToast('已退出 Google Antigravity 登录', 'success');
@@ -2036,10 +2044,12 @@ let removedProviderConfigCleared = false;
             const conn = resolveAcpConnectionConfig();
             if (!conn.endpoint || !acpProvider.fetchSessions) return null;
             try {
+                const epoch = acpAccountEpoch;
                 const data = await acpProvider.fetchSessions({
                     endpoint: conn.endpoint,
                     bridgeToken: conn.bridgeToken
                 });
+                if (epoch !== acpAccountEpoch) return null;
                 if (data && data.ok !== false) {
                     acpState.sessions = Array.isArray(data.sessions) ? data.sessions : [];
                     acpState.activeSessions = acpState.sessions.length;
@@ -2120,6 +2130,7 @@ let removedProviderConfigCleared = false;
                 ? `${record.model}${record.shortSessionId ? ` · #${record.shortSessionId.slice(0, 8)}` : ''}`
                 : '当前 ACP 会话';
             try {
+                const epoch = acpAccountEpoch;
                 const data = await acpProvider.fetchPromptInspect({
                     endpoint: conn.endpoint,
                     bridgeToken: conn.bridgeToken,
@@ -2127,6 +2138,7 @@ let removedProviderConfigCleared = false;
                     conversationKey: sessionId ? '' : getCurrentAcpConversationKey(),
                     turnId
                 });
+                if (epoch !== acpAccountEpoch) return null;
                 acpState.promptInspector.data = data;
             } catch (error) {
                 acpState.promptInspector.error = error?.message || '读取本轮提示词失败';
@@ -2242,6 +2254,7 @@ let removedProviderConfigCleared = false;
             const conn = resolveAcpConnectionConfig();
             if (!conn.endpoint || !acpProvider.fetchUsageDashboard) return null;
             try {
+                const epoch = acpAccountEpoch;
                 const data = await acpProvider.fetchUsageDashboard({
                     endpoint: conn.endpoint,
                     bridgeToken: conn.bridgeToken,
@@ -2249,6 +2262,7 @@ let removedProviderConfigCleared = false;
                     model: String(settings.model || ''),
                     conversationKey
                 });
+                if (epoch !== acpAccountEpoch) return null;
                 if (data && data.ok !== false && conversationKey === getCurrentAcpConversationKey()) {
                     acpState.usageDashboard = data;
                     if (data.cacheFreshness) acpState.cacheFreshness = data.cacheFreshness;
@@ -2265,6 +2279,7 @@ let removedProviderConfigCleared = false;
             if (!conn.endpoint || !acpProvider.fetchDiagnosticLogs) return null;
             acpState.diagnosticLoading = true;
             try {
+                const epoch = acpAccountEpoch;
                 const data = await acpProvider.fetchDiagnosticLogs({
                     endpoint: conn.endpoint,
                     bridgeToken: conn.bridgeToken,
@@ -2272,6 +2287,7 @@ let removedProviderConfigCleared = false;
                     category: category ?? acpState.diagnosticCategoryFilter,
                     limit: 200
                 });
+                if (epoch !== acpAccountEpoch) return null;
                 if (data && data.ok !== false) {
                     acpState.diagnosticLogs = Array.isArray(data.entries) ? data.entries : [];
                     acpState.diagnosticErrorCount = Number(data.errorCount) || 0;
@@ -2920,11 +2936,13 @@ let removedProviderConfigCleared = false;
                     if (providerId && acpProvider.isAcpProviderId(providerId)) {
                         const conn = resolveAcpConnectionConfig();
                         if (conn.endpoint) {
+                            const epoch = acpAccountEpoch;
                             const data = await acpProvider.fetchModels({
                                 endpoint: conn.endpoint,
                                 bridgeToken: conn.bridgeToken,
                                 refresh: Boolean(event.data.force)
                             });
+                            if (epoch !== acpAccountEpoch) return null;
                             if (Array.isArray(data?.models) && data.models.length) {
                                 providerModelCache[acpProvider.ACP_PROVIDER_ID] = data.models.map(item => ({ id: item.id, name: item.name || item.id }));
                             }
@@ -9882,11 +9900,13 @@ let removedProviderConfigCleared = false;
                         return { provider, models: null, error: new Error('请先填写电脑端局域网桥接地址'), silentSkip: !acpInUse };
                     }
                     try {
+                        const epoch = acpAccountEpoch;
                         const data = await acpProvider.fetchModels({
                             endpoint: conn.endpoint,
                             bridgeToken: conn.bridgeToken,
                             refresh: isManual
                         });
+                        if (epoch !== acpAccountEpoch) return null;
                         acpState.authenticated = true;
                         acpState.installed = true;
                         acpState.status = 'ready';
@@ -10115,6 +10135,7 @@ let removedProviderConfigCleared = false;
                     return;
                 }
                 await checkConnectionStatus(apiStatus, apiLatency, 'Antigravity ACP', async signal => {
+                    const epoch = acpAccountEpoch;
                     const payload = await acpProvider.fetchStatus({
                         endpoint: conn.endpoint,
                         bridgeToken: conn.bridgeToken,
@@ -10122,6 +10143,7 @@ let removedProviderConfigCleared = false;
                         refresh: false,
                         signal
                     });
+                    if (epoch !== acpAccountEpoch) return null;
                     applyAcpStatusPayload(payload);
                     return payload;
                 }, payload => Boolean(payload?.ok && payload?.authenticated));
