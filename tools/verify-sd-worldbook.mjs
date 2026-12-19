@@ -55,8 +55,11 @@ check('SD 世界书里没有"可以用 | 分栏"的旧指令',
     !/用 \| 分栏/.test(wbAnima) && !/用 \| 分栏/.test(wbXl));
 check('SD 世界书里没有教 rating:* 的旧指令（只说"不是 rating:*"）',
     !/写 rating:explicit/.test(wbAnima));
-// NAI 那份必须仍然教 | 分栏（没被 SD 的改动误伤）
-check('NAI 世界书仍然教 | 分栏（没被误伤）', wbNai.includes('人数与场景 | 角色1'));
+check('Nai2API 单人和多人均平铺', wbNai.includes('禁止使用 | 分栏') && !wbNai.includes('Character Prompt'));
+for (const provider of ['langbai', 'novelai-official']) {
+    const book = P.buildAutoImageGenPrompt({ count: 3, provider, model: 'nai-diffusion-4-5-full' });
+    check(provider + ' 保留独立角色提示词', book.includes('人数与场景 | 角色1') && book.includes('单人也必须用独立 Character Prompt'));
+}
 
 console.log('\n3) 输出格式契约不能被改坏（渲染正则依赖 image###…###）');
 const regexSource = readFileSync(join(root, 'assets/js/core-utils.js'), 'utf8');
@@ -95,16 +98,16 @@ check('sdUiPreset 也是生图预设 profile 字段（切预设能带过去）',
 console.log('\n7) NAI 链路逐字节不变（对照钉死的黄金摘要）');
 // 这里**不能**拿 git HEAD 当基线：改动一旦提交，HEAD 就等于工作区，比较退化成「自己等于自己」，
 // 把 NAI 世界书改坏也照样通过（反向验证实测过这种退化）。
-// 基线包含单人独立角色栏、按型号区分的提示词预算和 V5 词典。单图与多图行为另由 test-image-pipeline.mjs 覆盖。
+// 网关采用平铺标签，原生接口保留独立角色栏。单图与多图行为另由 test-image-pipeline.mjs 覆盖。
 const GOLDEN_NAI = {
-    'NAI V4.5 世界书': { sha: '7c47dc4e55ba1aafe95d9706d9f113ddb38e46286336365954f8995c848c0017', len: 5971 },
+    'NAI V4.5 世界书': { sha: '38679d57b5b58f1d49ee9761059ba9b49ce33bdbc6e0610d21c2776cf2a68a6b', len: 4951 },
     'NAI V5 官方世界书': { sha: '808e03590edfba53bdd4e1629e3a3a69a9b4ad45065fff34d706f03141cad556', len: 6031 },
     'NAI 旧签名世界书': { sha: '7d6c68632aa5c305a6428b1ffb2f4494129d151bc62117cdf0424ca7b7887708', len: 4939 },
-    'NAI V5 词典': { sha: '04e6e3a78e6c9acbdaefe753462d784a5c24ff6669ba2bfd26075356f8ffd31c', len: 9260 },
-    'NAI V4.5 词典': { sha: 'df698657edd67f57139ce421859e2acfd9d20fe6c29f2c3f4b0f512297d38212', len: 8949 },
-    'NAI V4.5 模型约束': { sha: '0da35c11caadc6b929587010c22dd36d4a0822b08f4cbbf13fc26630c19871c3', len: 1041 },
-    'NAI V5 模型约束': { sha: 'e63a38f7be63ef50a6331ec0044d799b09063c6fd7c50e057af09b01807ac181', len: 1075 },
-    'NAI tag 规范器': { sha: 'ec9f2501cadfb4946c8244e5a4e3df44b5e3b814b55d27be6f77bfdf45c89a93', len: 9576 }
+    'NAI V5 词典': { sha: '36c668e9fe6bff19620e957074d33999cf94c42db6435b30da0c25c4f18cf235', len: 9167 },
+    'NAI V4.5 词典': { sha: 'af1366a2dc0def6f6b2a6e67fbdc57b1b894ba7fe98b77ee5c6a5d64fcd9affa', len: 8856 },
+    'NAI V4.5 模型约束': { sha: '2fc7c626bea269287ca55bfce78d1cdc3f679a91b36952acad4516a5632624ef', len: 588 },
+    'NAI V5 模型约束': { sha: 'aadf85adc55b1fa50cf1fff9046c5ff4f3c09e06dc12063ca641b901d37ad5a1', len: 609 },
+    'NAI tag 规范器': { sha: '24b6d30955408b02979dbc91a6cc39940163ba1f6e12d98db80245e2df865908', len: 9504 }
 };
 const sha = (t) => createHash('sha256').update(t, 'utf8').digest('hex');
 const naiOutputs = {

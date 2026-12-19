@@ -101,7 +101,9 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     ]);
     const isNaiMedium = model => model === 'nai-diffusion-5-full-medium';
     const isNativeNai = provider => provider === 'novelai-official' || provider === 'langbai';
-    const usesSingleCharacterPrompt = (provider, model) => (!provider || provider === 'novelai' || isNativeNai(provider))
+    // Nai2API 只发送整行基础提示词，不会把分栏转换成 char_captions。
+    const gatewayLayout = '单人和多人都平铺为一行，禁止使用 | 分栏，不要写 @ 坐标。人数只写一次，多人从左到右描述，每个人的外貌、服装和动作紧邻排列，明确互动对象与接触点。空镜只写场景。';
+    const usesSingleCharacterPrompt = (provider, model) => (!provider || isNativeNai(provider))
         && /^nai-diffusion-(?:4-5-full|5-full(?:-medium)?)$/.test(model);
     // 世界书与每轮提醒共用分栏约定。竖线只分隔同一张图里的角色，不代表新增图片。
     const naiCharacterRule = '单人也必须用独立 Character Prompt，写成「公共场景 | 角色1」，只用一个 |。多人写「公共场景 | 角色1 | 角色2」，每人一段。空镜只写公共场景，不加 |。'
@@ -140,6 +142,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             const interaction = v5
                 ? '复杂互动可用一句简短英文说明施动者、接收者和空间关系。'
                 : '用精简的具体动作与姿态标签，优先保留辨识特征，不用长句和 V5 专属标签。';
+            if (provider === 'novelai') return `NovelAI ${version}：${tags}${gatewayLayout}${interaction}`;
             const position = isNativeNai(provider)
                 ? `站位明确时可在角色段首加 @0.3,0.5 形式的坐标，${v5 ? '按实际位置取值' : '位置按网格对齐'}。`
                 : '网关不写 @ 坐标，依靠角色段顺序表达站位。';
@@ -170,7 +173,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         if (imageWorldbookVersion === 'plus') {
             return `正文中${count === 1 ? '只插入' : '按顺序分散插入'} ${count} 张图，紧跟对应段落，每张单独一行 image###英文Tag###，不计入正文字数。每张只画刚发生的一个瞬间，逐人核对身份、当前衣着、手中物品和动作方向。${plusImageSyntax(provider, model)}${detail}`;
         }
-        const layout = usesSingleCharacterPrompt(provider, model)
+        const layout = provider === 'novelai' ? gatewayLayout : usesSingleCharacterPrompt(provider, model)
             ? naiCharacterRule : '单人画面不要使用 |，仅 2 人及以上才用 | 分栏「公共场景 | 角色1 | 角色2」';
         if (imageWorldbookVersion === 'original') {
             let syntaxRule = '每个 tag 之间用英文逗号「, 」分隔（严禁用 | 分隔单个 tag）；' + layout;
@@ -837,7 +840,9 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         if (isV5) lines.push(render(IMAGE_TAG_LEXICON_V5_SECTIONS));
         if (!isV3) {
             lines.push('- 权重（NovelAI 语法）：`1.3::tag::` 加权（常用 1.15～1.4，最高 1.5）；`0.6::tag::` 减权。');
-            lines.push('- 互动锚点：主动方写 `source#动作`、被动方写 `target#动作`、双方同做写 `mutual#动作`；动作本身照常写 tag（例：`hug, source#hug`）。');
+            if (provider !== 'novelai') {
+                lines.push('- 互动锚点：主动方写 `source#动作`、被动方写 `target#动作`、双方同做写 `mutual#动作`；动作本身照常写 tag（例：`hug, source#hug`）。');
+            }
         }
         if (isV3) lines.push('- V3 没有多角色分栏：整段平铺，越靠前的 tag 权重越高。');
         lines.push('</image_tag_lexicon>');
@@ -887,7 +892,8 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             '',
             '硬规则：',
             '1. 只输出一行最终 tag：英文逗号加空格分隔；不要换行、不要标题、不要解释、不要 markdown、不要引号。',
-            '2. 保留原有的 | 分栏结构与分段顺序（base | 角色1 | 角色2…），不要合并段落；人数 tag 仍在 base 段。',
+            provider === 'novelai' ? '2. ' + gatewayLayout
+                : '2. 保留原有的 | 分栏结构与分段顺序（base | 角色1 | 角色2…），不要合并段落；人数 tag 仍在 base 段。',
             '3. 把自造英文短语、整句自然语言、中文，换成本站词典里真实存在的 tag，取意思最接近的那个。',
             '4. 原文里已经真实存在的 tag 一律原样保留，不要改写、不要删减、不要替换同义词。',
             '5. 可以补足词典里的通用 tag（缺的服装、表情、姿势、镜头），但**不得臆造原文没有的设定**：发色、瞳色、服装颜色一律以原文为准，原文没写就不要加。',
@@ -1090,18 +1096,14 @@ ${archRules}
         const name = String(model || '');
         // 网关与两条原生接口共用 NAI 模型规则。
         const isNai = provider === 'novelai' || isNativeNai(provider) || (!provider && name.startsWith('nai-diffusion'));
-        if (!isNai || !name) return '';
+        if (!isNai || !name) return provider === 'novelai' ? gatewayLayout : '';
         const label = nativeModelLabel(provider, name);
         const modelLine = label ? ['- 当前模型为 ' + label + '。'] : [];
         if (usesSingleCharacterPrompt(provider, name)) {
             modelLine.push('- ' + naiCharacterRule,
                 '- 单人格式示例（仅参考分栏，内容按剧情重写）：1girl, solo, cafe, sunlight | girl, silver hair, blue eyes, sitting, holding cup');
         }
-        // 两条原生接口会把位置标记解析成 char_captions.centers。
-        // 走网关时它就是一串普通字符，会原样进提示词，所以网关下明确不要写。
-        const positionLine = provider === 'novelai'
-            ? '- 定位：本站网关不解析位置标记，**不要写 @…**；只靠 | 分段的先后顺序（从左到右、从上到下）来表达站位。'
-            : null;
+        const gateway = provider === 'novelai';
         if (name.startsWith('nai-diffusion-5')) {
             const curated = name.startsWith('nai-diffusion-5-curated');
             const tokenBudget = curated ? 703 : 1471;
@@ -1109,33 +1111,37 @@ ${archRules}
             return [
                 '<模型约束 · NovelAI V5>',
                 ...modelLine,
-                isNaiMedium(name)
+                !gateway && isNaiMedium(name)
                     ? '- 沿用 V5 Full 的分栏和定位语法，优先保留关键外貌、动作和构图，避免冗长重复的标签。'
-                    : `- 预算：当前模型约 ${tokenBudget} token（base + 角色段合计），无需写满。`,
+                    : `- 预算：当前模型约 ${tokenBudget} token${gateway ? '' : '（base + 角色段合计）'}，无需写满。`,
                 '- 成人向：写 rating:explicit + 身体状态 tag 即可，不需要靠重复堆词。',
                 '- V5 专属可以直接用：复杂度（low/medium/high/ultra complexity）、depthness、透明背景（transparent background / has alpha / alpha transparency）、location、visual novel 系列、year XXXX。',
-                '- 多角色（最多 22 个）：用 | 分段 ——「人数与场景 | 角色1 | 角色2」。人数 tag（2girls/1boy）只写在第一段；每个角色段开头写 girl/boy/other（不带数字），只写这个角色本人。',
-                positionLine || '- 定位可选：段首写 @左上/上/右上/左/中/右/左下/下/右下，或 @0.3,0.7（0~1 归一化坐标）；V5 定位自由。',
-                '- 互动动作标明主被动：主动方 source#hug、被动方 target#hug、互相 mutual#hug（该语法不总可靠，再用一句自然语言补清楚谁对谁做了什么）。',
+                ...(gateway ? ['- ' + gatewayLayout] : [
+                    '- 多角色（最多 22 个）：用 | 分段 ——「人数与场景 | 角色1 | 角色2」。人数 tag（2girls/1boy）只写在第一段；每个角色段开头写 girl/boy/other（不带数字），只写这个角色本人。',
+                    '- 定位可选：段首写 @左上/上/右上/左/中/右/左下/下/右下，或 @0.3,0.7（0~1 归一化坐标）；V5 定位自由。',
+                    '- 互动动作标明主被动：主动方 source#hug、被动方 target#hug、互相 mutual#hug（该语法不总可靠，再用一句自然语言补清楚谁对谁做了什么）。',
+                ]),
                 '- 自然语言理解明显更强：姿势/互动可以用一句英文自然语言描述，比堆 tag 更准；部位与状态仍要用标准 tag 兜底。',
                 '- nsfw 比 V4.5 好使，写清楚即可，不要靠重复堆词。',
-                '- 画面里要写字：提示词里加 text, english text，并在 base 段的**最末尾**写 `Text: 内容`（多段之间空一行；Text: 之后不要再写别的 tag，否则会画进图里）。V5 能渲染英文/日文/中文，文字额度单独计算（最多 ' + textLimit + ' 字符，含空格与换行）；提示词里用自然语言说明文字颜色/位置会更准（如 speech bubble 已足够则不必）。'
+                '- 画面里要写字：提示词里加 text, english text，并在' + (gateway ? '提示词' : ' base 段') + '的**最末尾**写 `Text: 内容`（' + (gateway ? '' : '多段之间空一行；') + 'Text: 之后不要再写别的 tag，否则会画进图里）。V5 能渲染英文/日文/中文，文字额度单独计算（最多 ' + textLimit + ' 字符，含空格与换行）；提示词里用自然语言说明文字颜色/位置会更准（如 speech bubble 已足够则不必）。'
             ].join('\n');
         }
         if (name.startsWith('nai-diffusion-4')) {
             return [
                 '<模型约束 · NovelAI V4.5>',
                 ...modelLine,
-                '- 预算：base + 所有角色段**合计约 512 个 T5 token**，超了会被截断（画面直接跑偏），写完自查。',
+                '- 预算：' + (gateway ? '整行' : 'base + 所有角色段') + '**合计约 512 个 T5 token**，超了会被截断（画面直接跑偏），写完自查。',
                 '- 成人向：必须按实际可见状态显式写清画面与身体状态 tag，V4.5 不会自己补；含蓄说法一律无效。',
                 '- **不要写 V5 专属 tag**：complexity 系列、depthness、has alpha 这一类 V4.5 没有，写了只是白占额度。',
                 '- **不要写中文与 emoji**：V4.5 用 T5 词表，非拉丁字符基本不支持，会白占额度或直接丢字；全部用英文 tag。',
-                '- 多角色（最多 6 个）：用 | 分段 ——「人数与场景 | 角色1 | 角色2」。人数 tag（2girls/1boy）只写在第一段；每个角色段开头写 girl/boy/other（不带数字），只写这个角色本人（这一段是防串味的关键）。',
-                positionLine || '- 定位可选：段首写 @左上/上/右上/左/中/右/左下/下/右下（V4/V4.5 是 5×5 网格，只能落在格点上）或 @0.1,0.5。',
-                '- 互动动作标明主被动：主动方 source#hug、被动方 target#hug、互相 mutual#hug（不总可靠，再用自然语言补一句）。',
+                ...(gateway ? ['- ' + gatewayLayout] : [
+                    '- 多角色（最多 6 个）：用 | 分段 ——「人数与场景 | 角色1 | 角色2」。人数 tag（2girls/1boy）只写在第一段；每个角色段开头写 girl/boy/other（不带数字），只写这个角色本人（这一段是防串味的关键）。',
+                    '- 定位可选：段首写 @左上/上/右上/左/中/右/左下/下/右下（V4/V4.5 是 5×5 网格，只能落在格点上）或 @0.1,0.5。',
+                    '- 互动动作标明主被动：主动方 source#hug、被动方 target#hug、互相 mutual#hug（不总可靠，再用自然语言补一句）。',
+                ]),
                 '- 自然语言理解弱：姿势/互动**必须落到具体 tag**（谁的手放在哪、什么姿势、镜头到哪）；nsfw 也要显式写部位与状态 tag，别用含蓄说法。',
                 '- 同一个角色只写一套互不矛盾的姿势，别把 standing / sitting 这类冲突 tag 写在一起。',
-                '- 画面里要写字（可选能力）：加 text, english text 并在 base 段最末尾写 `Text: 内容`；**V4.5 只认英文、且 ≤118 个字符**（含空格换行），中日文一定写不出来，别浪费额度。'
+                '- 画面里要写字（可选能力）：加 text, english text 并在' + (gateway ? '提示词' : ' base 段') + '最末尾写 `Text: 内容`；**V4.5 只认英文、且 ≤118 个字符**（含空格换行），中日文一定写不出来，别浪费额度。'
             ].join('\n');
         }
         if (name.startsWith('nai-diffusion-3') || name.startsWith('nai-diffusion-furry-3')) {
@@ -1146,6 +1152,14 @@ ${archRules}
             ].join('\n');
         }
         return '';
+    };
+
+    const characterDescription = provider => provider === 'novelai'
+        ? '按以下项目逐人检查可见细节，把同一人的标签写在一起，不能只写名字或单一特征：'
+        : '以Character 1 Prompt为示例。每个清晰入镜的角色都要按下列项目形成独立且完整的描述，不能只写名字或单一特征：';
+    const povRule = (provider, singleCharacter) => {
+        if (provider === 'novelai') return '把第一视角（POV）写进同一行，视角人物未入镜时不额外增加人数。';
+        return singleCharacter ? 'POV 镜头写在公共段，视角人物未入镜时不额外添加角色栏。' : '必须使用第一视角(POV）相关提示词，并作为Character Prompt添加。';
     };
 
     // ===== 原版生图世界书（来自 STA1N156/RP-Hub 原版），同时支持按当前生图模型自动切换 =====
@@ -1191,7 +1205,7 @@ ${tagLookupTool ? `\n不确定某个概念的准确 tag 时，先调用 \`${tagL
 </Tag_注意事项>
 
 ### 角色提示词组织
-以Character 1 Prompt为示例。每个清晰入镜的角色都要按下列项目形成独立且完整的描述，不能只写名字或单一特征：
+${characterDescription(provider)}
 身份：
  - 主体标识：【如：girl、boy、other】
  - 同人角色：${singleCharacter ? '在角色段主体标识之后写' : '提示词第一项必须是'}英文全名\\\\(作品名\\\\)或常用角色Tag（下划线_替换成空格，/转义为\\\\），再接外貌、服装、动作等Tag
@@ -1225,7 +1239,7 @@ image###英文Tag###
 </生成格式>
 </Tag_智能调整>
 
-特别提示：出现user或主角参与时，禁止出现主角的脸部和头部；${singleCharacter ? 'POV 镜头写在公共段，视角人物未入镜时不额外添加角色栏。' : '必须使用第一视角(POV）相关提示词，并作为Character Prompt添加。'}禁止出现用户/主角名字（包括中文、英文、拼音和{{user}}）；${singleCharacter ? '同人角色名按上方规则填写。' : '同人角色本人的官方角色名仍按上方规则放在最前面。'}\n</auto_image_gen>`;
+特别提示：出现user或主角参与时，禁止出现主角的脸部和头部；${povRule(provider, singleCharacter)}禁止出现用户/主角名字（包括中文、英文、拼音和{{user}}）；${singleCharacter ? '同人角色名按上方规则填写。' : '同人角色本人的官方角色名仍按上方规则放在最前面。'}\n</auto_image_gen>`;
     };
 
     const buildPlusAutoImageGenPrompt = ({ count, model, provider, tagLookupTool, detail }) => {
@@ -1278,14 +1292,14 @@ ${detail}
 - 逐人按可见内容写：身份 → 发色发型 → 瞳色 → 身材特征 → 当前服装 → 表情 → 视线 → 姿势 → 手部动作与互动对象 → 个人细节（伤、汗、饰品、道具）。
 - 输出前逐项过一遍，画面里**看得见的**一项都不许省：① 有几个人、分别是谁 ② 每个人的固定外貌 ③ 每个人此刻穿什么、脱到哪一步 ④ 姿势与手部动作 ⑤ 表情与视线 ⑥ 人物之间/人物与物品的交互 ⑦ 镜头 ⑧ 地点与背景结构 ⑨ 时间、天气、光线 ⑩ 剧情特有状态（伤、汗、湿、凌乱、道具位置）。
 
-# 二、${singleCharacter ? '每个入镜角色都必须写独立 Character Prompt，单人也要分栏' : '两人以上必须写 Character Prompt（禁止把所有人塞进一段）'}
+${provider === 'novelai' ? '# 二、单行标签\n- 用英文逗号加空格分隔标签，每张图只写一行。' : `# 二、${singleCharacter ? '每个入镜角色都必须写独立 Character Prompt，单人也要分栏' : '两人以上必须写 Character Prompt（禁止把所有人塞进一段）'}
 - 画面里有 2 个及以上角色时，一律用 | 分栏：「人数与场景 | 角色1 | 角色2 …」，| 两边各留一个空格。
 - base 段**只写**公共信息：人数 tag、场景、镜头构图、公共道具、光线氛围、画面文字；**不写任何单个角色的外貌、服装、表情**。
 - 每个角色段以 girl / boy / other 开头（**不带数字**），随后只写这一个角色本人的信息；不许把 A 的头发写进 B 的段里。
 - 人数 tag（1girl / 2girls / 1boy / 2boys…）只写在 base；角色段里的 girl/boy 不带数字。
 - 角色段的先后顺序 = 画面里的位置顺序（先左到右、再上到下），要与剧情里的站位一致。
 - 角色之间有互动时：主动方写 source#动作、被动方写 target#动作、双方同做写 mutual#动作，同时把动作 tag 本身照常写出来（例：hug, source#hug）；互动写进**各自的角色段**，不要把互动全堆在 base 里。
-- ${singleCharacter ? '单人写「人数与场景 | 角色1」。只有空镜（风景/静物）才不分栏。' : '只有 1 个角色或空镜（风景/静物）时不必分栏，一段平铺即可。'}
+- ${singleCharacter ? '单人写「人数与场景 | 角色1」。只有空镜（风景/静物）才不分栏。' : '只有 1 个角色或空镜（风景/静物）时不必分栏，一段平铺即可。'}`}
 
 # 三、用词：只抄《生图Tag词典》里的真实 tag
 - 每张图的 tag 必须来自随本条一起注入的 <image_tag_lexicon>；词典里没有的，换一个**词典里有的、意思最接近**的 tag。
@@ -1298,18 +1312,18 @@ ${detail}
 - 加权：1.3::tag::（常用 1.15～1.4；最难的关键元素最高 1.5，不要全篇加权）。
 - 减权：0.6::tag::。
 - 只描述画面中实际可见的内容，不在正向标签中追加排除项。
-- 权重写在**对应的那一段**里：角色独有的特征不要写到 base。
+- ${provider === 'novelai' ? '权重只包住要强调的标签。' : '权重写在**对应的那一段**里：角色独有的特征不要写到 base。'}
 
 # 五、输出前自检（逐条过，删掉互斥项）
 - 取景只留一个：close-up / upper body / lower body / full body / cowboy shot。
 - 机位方向只留一个：from above / from below / from behind / from side / facing viewer（人物回头时可以再加 looking back）。
 - 同一角色不要同时 sitting 与 standing、不要同时 nude 与 dressed。
 - 单人画面里不要出现第二人的部位 tag（如 another's hand）。
-- 多人画面里每个动作都要能归到具体角色段；有互动的必须成对出现 source#/target#（或 mutual#）。
+- ${provider === 'novelai' ? '多人画面检查每个动作由谁发起、指向谁，避免混淆人物。' : '多人画面里每个动作都要能归到具体角色段；有互动的必须成对出现 source#/target#（或 mutual#）。'}
 - 只写画面里**看得见**的东西：不要写内心、回忆、幻想、声音、气味、比喻、台词原文和下一步计划。
 </生图提示词硬规则>
 
-注意：请按当前剧情实际可见状态准确写出人物服装、身体细节与画面元素（${singleCharacter ? '同人/已有作品角色的官方角色名放在角色段的主体标识之后' : '同人/已有作品角色的官方角色名仍放在该角色段最前面'}），不要用含糊抽象说法。
+注意：请按当前剧情实际可见状态准确写出人物服装、身体细节与画面元素（${provider === 'novelai' ? '同人/已有作品角色的官方角色名放在提示词最前面' : singleCharacter ? '同人/已有作品角色的官方角色名放在角色段的主体标识之后' : '同人/已有作品角色的官方角色名仍放在该角色段最前面'}），不要用含糊抽象说法。
 ${tagLookupTool ? `\n不确定某个概念的准确 tag 时，先调用 \`${tagLookupTool}\` 工具查它的真实拼写与别称，拿到结果再写提示词；查不到就用词典里最接近的 tag，**不要编**。\n` : ''}
 ${modelRules ? `\n${modelRules}\n` : ''}
 ### 提示词生成指导
@@ -1330,7 +1344,7 @@ ${modelRules ? `\n${modelRules}\n` : ''}
 </Tag_注意事项>
 
 ### 角色提示词组织
-以Character 1 Prompt为示例。每个清晰入镜的角色都要按下列项目形成独立且完整的描述，不能只写名字或单一特征：
+${characterDescription(provider)}
 身份：
  - 主体标识：【如：girl、boy、other】
  - 同人角色：${singleCharacter ? '在角色段主体标识之后写' : '提示词第一项必须是'}英文全名\\\\(作品名\\\\)或常用角色Tag（下划线_替换成空格，/转义为\\\\），再接外貌、服装、动作等Tag
@@ -1364,7 +1378,7 @@ image###英文Tag###
 </生成格式>
 </Tag_智能调整>
 
-特别提示：出现user或主角参与时，禁止出现主角的脸部和头部；${singleCharacter ? 'POV 镜头写在公共段，视角人物未入镜时不额外添加角色栏。' : '必须使用第一视角(POV）相关提示词，并作为Character Prompt添加。'}禁止出现用户/主角名字（包括中文、英文、拼音和{{user}}）；${singleCharacter ? '同人角色名按上方规则填写。' : '同人角色本人的官方角色名仍按上方规则放在最前面。'}\n</auto_image_gen>`;
+特别提示：出现user或主角参与时，禁止出现主角的脸部和头部；${povRule(provider, singleCharacter)}禁止出现用户/主角名字（包括中文、英文、拼音和{{user}}）；${singleCharacter ? '同人角色名按上方规则填写。' : '同人角色本人的官方角色名仍按上方规则放在最前面。'}\n</auto_image_gen>`;
     };
 
     const prompts = Object.freeze({

@@ -2098,7 +2098,7 @@ assertEqual('旧卡片重绘使用已选网关模型',
     imageUtils.buildNaiGatewayJobParams(new URLSearchParams({ model: oldMediumModel }), 'forest', gatewayModels[1]).model,
     gatewayModels[1]);
 
-section('单人角色分栏：三条 NovelAI 链路的可用 Full 系列、三版世界书及每轮提醒');
+section('三版世界书及每轮提醒：Nai2API 平铺、原生接口独立分栏');
 const soloBase = '1girl, solo, cafe, sunlight';
 const soloRole = 'girl, silver hair, blue eyes, sitting, holding cup';
 const soloLine = soloBase + ' | ' + soloRole;
@@ -2111,18 +2111,25 @@ for (const provider of ['novelai', 'langbai', 'novelai-official']) {
                 autoImageGenEnabled: true, imageProvider: provider, imageModel: model,
                 imageWorldbookVersion: version, imageGenCount: 1
             });
+            if (provider === 'novelai') {
+                assertTrue(title + ' / ' + version + ' 单人、多人都平铺，空镜只写场景', [book, tail].every(t =>
+                    t.includes('单人和多人都平铺为一行') && t.includes('禁止使用 | 分栏') && t.includes('空镜只写场景')
+                    && !/Character (?:1 )?Prompt|角色段|角色栏|\| 角色|source#|target#|mutual#|定位可选|多段之间空一行/.test(t)));
+                continue;
+            }
             assertTrue(title + ' / ' + version + ' 单人、多人、空镜规则一致', [book, tail].every(t =>
                 t.includes('单人也必须用独立 Character Prompt') && t.includes('公共场景 | 角色1」')
                 && t.includes('公共场景 | 角色1 | 角色2') && t.includes('空镜只写公共场景')
                 && !/单人平铺|单人画面(?:不要|严禁)|仅 2 人及以上才用|只有 1 个角色或空镜/.test(t)));
         }
+        const line = provider === 'novelai' ? '1girl, solo, silver hair, blue eyes, sitting, holding cup, cafe, sunlight' : soloLine;
         const url = new URL(imageUtils.encodeImageTagInReplacement(
-            'https://example.test/generate?tag=$1&model=' + model + '&steps=27&cfg=0.4&negative=blur&sampler=k_euler', soloLine));
+            'https://example.test/generate?tag=$1&model=' + model + '&steps=27&cfg=0.4&negative=blur&sampler=k_euler', line));
         const tag = url.searchParams.get('tag');
         if (provider === 'novelai') {
             assertTrue(title + ' 网关可选', config.uiOptions.imageModels.some(item => item.value === model));
             const body = imageUtils.buildNaiGatewayJobParams(url.searchParams, tag);
-            assertEqual(title + ' 网关保留整行角色分栏', [body.model, body.tag], [model, soloLine]);
+            assertEqual(title + ' 网关保留整行平铺标签', [body.model, body.tag], [model, line]);
             assertEqual(title + ' 网关保留自定义参数', [body.steps, body.cfg, body.sampler, body.negative],
                 ['27', '0.4', 'k_euler', 'blur']);
         } else {
@@ -2194,7 +2201,7 @@ assertTrue('V4.5：文字只支持英文且 ≤118 字符', v45Rules.includes('1
 const curatedRules = builtinPrompts.buildImageModelPromptRules({ provider: 'langbai', model: 'nai-diffusion-5-curated' });
 assertTrue('V5 只提示当前型号的预算', v5Rules.includes('1471') && !v5Rules.includes('703')
     && curatedRules.includes('703') && !curatedRules.includes('1471'));
-assertTrue('V5：多角色上限 22', v5Rules.includes('22'));
+assertTrue('V5 原生接口：多角色上限 22', curatedRules.includes('最多 22 个'));
 assertTrue('V5：文字额度独立且能写中日文', curatedRules.includes('374') && !v5Rules.includes('374') && v5Rules.includes('750') && v5Rules.includes('日文'));
 assertTrue('V5：Text: 必须放在最后', v5Rules.includes('Text:'));
 assertTrue('V3：明确不要用 | 分段', v3Rules.includes('不要用 | 分段'));
@@ -2204,17 +2211,17 @@ assertTrue('官方 API 才教 @位置',
     builtinPrompts.buildImageModelPromptRules({ provider: 'novelai-official', model: 'nai-diffusion-4-5-full' }).includes('定位可选'));
 assertEqual('SD/ComfyUI 不套 NAI 的模型规则', sdRules, '');
 const v5RulesOfficial = builtinPrompts.buildImageModelPromptRules({ provider: 'novelai-official', model: 'nai-diffusion-5-full' });
-assertTrue('网关与官方共用同一份预算 / 多角色规则',
-    v5Rules.includes('1471') && v5RulesOfficial.includes('1471') && v5Rules.includes('22') && v5RulesOfficial.includes('22'));
-assertTrue('两者唯一的差别是「只有官方教 @位置」',
+assertTrue('网关与官方的预算一致，分栏规则各自独立',
+    v5Rules.includes('1471') && v5RulesOfficial.includes('1471') && v5Rules.includes('禁止使用 | 分栏') && v5RulesOfficial.includes('最多 22 个'));
+assertTrue('网关不使用原生接口的坐标语法',
     !v5Rules.includes('定位可选') && v5RulesOfficial.includes('定位可选'));
 const worldbookV45 = builtinPrompts.buildAutoImageGenPrompt({ count: 3, provider: 'novelai', model: 'nai-diffusion-4-5-full' });
 const worldbookGeneric = builtinPrompts.buildAutoImageGenPrompt(3);
 for (const [provider, model, limit, syntax, marker] of [
-    ['novelai', 'nai-diffusion-4-full', 120, '公共场景 | 角色1', 'NovelAI V4'],
-    ['novelai', 'nai-diffusion-4-5-full', 120, '公共场景 | 角色1', 'NovelAI V4.5'],
+    ['novelai', 'nai-diffusion-4-full', 120, '禁止使用 | 分栏', 'NovelAI V4'],
+    ['novelai', 'nai-diffusion-4-5-full', 120, '禁止使用 | 分栏', 'NovelAI V4.5'],
     ['novelai-official', 'nai-diffusion-4-5-curated', 120, '公共场景 | 角色1', '位置按网格对齐'],
-    ['novelai', 'nai-diffusion-5-full', 250, '公共场景 | 角色1', '网关不写 @ 坐标'],
+    ['novelai', 'nai-diffusion-5-full', 250, '禁止使用 | 分栏', '不要写 @ 坐标'],
     ['novelai-official', 'nai-diffusion-5-full', 250, '公共场景 | 角色1', '按实际位置取值'],
     ['novelai-official', 'nai-diffusion-5-curated', 160, '公共场景 | 角色1', '按实际位置取值'],
     ['novelai', 'nai-diffusion-3', 80, '禁止使用 | 分栏', 'NovelAI V3'],
@@ -2323,8 +2330,14 @@ assertTrue('Anima 词典禁止追加画师', lexiconSdAnima.includes('不写 @�
 assertTrue('Anima 词典写明权重要比 SDXL 更高', lexiconSdAnima.includes('更高的权重'));
 assertTrue('SDXL 词典不提 @ 画师前缀（那是 Anima 的要求）',
     !lexiconSdXl.includes('画师标签必须加'));
-assertTrue('词典带互动锚点与权重语法说明（用 - 行，校验脚本只解析【】行）',
-    lexiconV45.includes('source#动作') && lexiconV45.includes('1.3::tag::'));
+assertTrue('网关词典保留权重，不教角色互动锚点', [lexiconV45, lexiconV5].every(t =>
+    !/source#|target#|mutual#/.test(t) && t.includes('1.3::tag::')));
+for (const provider of ['novelai-official', 'langbai']) {
+    const options = { provider, model: 'nai-diffusion-4-5-full' };
+    assertTrue(provider + ' 词典和规范器保留互动锚点与分栏',
+        builtinPrompts.buildImageTagLexicon(options).includes('source#动作')
+        && builtinPrompts.buildImageTagNormalizePrompt(options).includes('保留原有的 | 分栏'));
+}
 assertTrue('词典规模够大（≥400 个 tag）', (lexiconV45.match(/,/g) || []).length > 400);
 
 const normalizerV45 = builtinPrompts.buildImageTagNormalizePrompt({ model: 'nai-diffusion-4-5-full', provider: 'novelai' });
@@ -2333,8 +2346,8 @@ for (const [model, budget] of [['nai-diffusion-5-full', '1471'], ['nai-diffusion
         builtinPrompts.buildImageTagNormalizePrompt({ model, provider: 'novelai' }).includes(budget + ' token'));
 }
 assertTrue('另配模型用的规范器与词典同源', normalizerV45.includes('<tag_normalizer>') && normalizerV45.includes('【NSFW'));
-assertTrue('规范器要求：只输出一行、保留 | 分栏、不得臆造设定',
-    normalizerV45.includes('只输出一行') && normalizerV45.includes('分栏') && normalizerV45.includes('不得臆造'));
+assertTrue('网关规范器只输出一行、禁止分栏、不得臆造设定',
+    normalizerV45.includes('只输出一行') && normalizerV45.includes('禁止使用 | 分栏') && normalizerV45.includes('不得臆造'));
 for (const provider of ['stable-diffusion', 'comfyui']) {
     for (const model of ['mock-model', 'anima', 'xl']) {
         const prompt = builtinPrompts.buildImageTagNormalizePrompt({ model, provider });
@@ -2352,7 +2365,7 @@ const worldbookWithoutTool = builtinPrompts.buildAutoImageGenPrompt({
 assertTrue('启用工具时世界书教 AI 先查 tag', worldbookWithTool.includes('tool_tag'));
 assertTrue('没启用工具时不出现工具名', !worldbookWithoutTool.includes('tool_tag'));
 assertTrue('启用查词工具时保留整图上限', worldbookWithTool.includes('最多 120 个英文 tag，不设下限'));
-assertTrue('世界书强制两人以上写 Character Prompt', worldbookWithTool.includes('Character Prompt') && worldbookWithTool.includes('人数与场景 | 角色1'));
+assertTrue('启用工具时网关世界书仍要求平铺', worldbookWithTool.includes('禁止使用 | 分栏') && !worldbookWithTool.includes('Character Prompt'));
 assertTrue('世界书禁止自造英文短语/整句英文', worldbookWithTool.includes('严禁自造英文短语'));
 assertTrue('世界书禁止在 tag 里写换行与字面 \\n', worldbookWithTool.includes('不得换行'));
 assertTrue('世界书保留正向权重，排除项交给负面词', worldbookWithTool.includes('1.3::tag::') && !worldbookWithTool.includes('-1::tag::'));
