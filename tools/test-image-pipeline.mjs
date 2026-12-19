@@ -1789,8 +1789,69 @@ assertTrue('启动时收敛风格预设（老存档没有该键）',
     appJs.includes('cardUtils.normalizeImageStylePresets(settings.imageStylePresets)'));
 assertTrue('预设被删后 imageStyle 收敛回 custom',
     /const stylePresetId = cardUtils\.parseImageStylePresetValue\(settings\.imageStyle\)[\s\S]{0,220}settings\.imageStyle = 'custom'/.test(appJs));
-assertTrue('选中预设时把画师串载入文本框',
-    /watch\(\(\) => settings\.imageStyle, \(style\) => \{[\s\S]{0,600}settings\.customImageArtists = preset\.artists/.test(appJs));
+// 直接运行设置页的 Vue 响应式逻辑，覆盖保存、选中、切模型和默认值回退。
+{
+    const vue = vm.runInNewContext(readFileSync(join(root, 'assets/vendor/vue/vue.global.prod.js'), 'utf8') + '\nVue');
+    const settings = vue.reactive({
+        imageProvider: 'novelai', imageModel: 'nai-diffusion-4-5-full', imageStyle: 'custom',
+        imageStylePresets: [], customImageArtists: 'artist A', imageNegativeDefaults: {}
+    });
+    const part = (start, end) => appJs.slice(appJs.indexOf(start), appJs.indexOf(end, appJs.indexOf(start)));
+    const state = vm.runInNewContext(`(() => {
+        const { computed, watch, ref } = vue;
+        const _initComplete = true, DEFAULT_SD_NEGATIVE = 'SD default';
+        const isNaiProvider = computed(() => settings.imageProvider === 'novelai');
+        const isNaiOfficialProvider = computed(() => settings.imageProvider === 'novelai-official');
+        const saveData = () => {}, showToast = () => {};
+        ${part('const styleModel = computed', 'const isCustomImageStyle = computed')}
+        ${part('const selectImageStyle =', '// --- 多生图地址管理')}
+        ${part('const saveImageStylePreset =', 'const deleteImageStylePreset =')}
+        return { modelNegative, styleNegative, selectImageStyle, saveImageStylePreset, imageStylePresets, effectiveNegative };
+    })()`, { vue, settings, cardUtils, imageUtils, window: { prompt: () => '同名' } });
+    state.modelNegative.value = 'NAI default';
+    state.saveImageStylePreset();
+    const selected = settings.imageStyle;
+    await vue.nextTick();
+    state.modelNegative.value = 'new default';
+    state.selectImageStyle('vertical');
+    assertEqual('退出预设后使用新的默认值', state.effectiveNegative(), 'new default');
+    state.selectImageStyle(selected);
+    assertEqual('保存时冻结当时生效的默认负面词', state.styleNegative.value, 'NAI default');
+    settings.imageModel = 'nai-diffusion-5-full';
+    settings.imageProvider = 'novelai-official';
+    settings.naiOfficialModel = 'nai-diffusion-5-full';
+    await vue.nextTick();
+    assertEqual('V4.5 网关与 V5 官方共享正负词', [settings.customImageArtists, settings.naiOfficialNegativePrompt], ['artist A', 'NAI default']);
+    settings.imageProvider = 'stable-diffusion';
+    for (const arch of ['xl', 'anima', 'krea']) {
+        settings.sdUiPreset = arch;
+        await vue.nextTick();
+        assertEqual(arch + ' 不继承其他模型的预设和输入', [state.imageStylePresets.value.length, settings.customImageArtists, state.styleNegative.value], [0, '', '']);
+        settings.customImageArtists = arch;
+        state.styleNegative.value = 'negative ' + arch;
+        state.saveImageStylePreset();
+        await vue.nextTick();
+    }
+    assertEqual('四个模型同名互不覆盖', settings.imageStylePresets.length, 4);
+    settings.imageProvider = 'comfyui';
+    settings.comfyCheckpoint = 'models/Anima-preview.safetensors';
+    await vue.nextTick();
+    assertEqual('ComfyUI 与 Forge 共用 Anima 分组', state.imageStylePresets.value.map(p => p.model), ['anima']);
+    state.selectImageStyle('vertical');
+    settings.customImageArtists = '';
+    state.selectImageStyle(cardUtils.imageStylePresetValue(state.imageStylePresets.value[0].id));
+    assertEqual('选中时恢复正负提示词', [settings.customImageArtists, settings.comfyNegativePrompt], ['anima', 'negative anima']);
+    const fp = () => imageUtils.resolveImageCacheFingerprint({ settings });
+    const custom = fp();
+    state.modelNegative.value = 'default A';
+    assertEqual('自定义负面词生效时调整默认不影响缓存', fp(), custom);
+    state.styleNegative.value = ' ';
+    const before = fp();
+    state.modelNegative.value = 'default B';
+    assertTrue('默认负面词生效时改动会更新缓存', fp() !== before);
+    state.modelNegative.value = null;
+    assertEqual('ComfyUI 恢复默认后沿用工作流', state.effectiveNegative(), '');
+}
 assertTrue('风格预设变更会同步进生图正则',
     /settings\.imageStylePresets[\s\S]{0,200}updateImageGenRegexState/.test(appJs));
 assertTrue('风格预设随 SYNC_SETTINGS 同步进角色卡生成器',

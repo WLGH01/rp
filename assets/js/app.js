@@ -756,11 +756,10 @@ const app = createApp({
             activeImageEndpointId: 'preset-forge-proxy',
             imageStyle: 'vertical',
             customImageArtists: '',
-            // 自定义风格的命名预设：{ id, name, artists }。
-            // 刻意是**全局**字段（不进 IMAGE_PROFILE_FIELDS）：需求是「存下来的风格在
-            // 所有生图方式下都能选到」，跟着生图预设走的话换个服务就看不到了。
-            // 「当前选了哪一个」由 imageStyle（'custom:<id>'）承载，那个照旧随预设走。
+            // 风格库和默认负面词按模型共享，不随接口配置复制。
             imageStylePresets: [],
+            imageNegativeDefaults: {},
+            comfyStyleModel: '',
             imageModel: 'nai-diffusion-4-5-full',
             imageSize: '竖图',
             // --- Nai2API (RP HUB 网关) 专用：写进生图 URL 的出图参数 ---
@@ -773,10 +772,7 @@ const app = createApp({
             naiGatewayCfg: 0,
             naiGatewaySampler: 'k_dpmpp_2m_sde',
             naiGatewayNoiseSchedule: 'karras',
-            // 默认与网关当前使用的默认负面词逐字一致；要两边完全对齐，就把同一段文本
-            // 分别贴到「NAI 网关负面提示词」和官方面板的「附加负面提示词」。
-            // 默认与内置默认负面词一致（网关与官方共用同一份，保证两边发出去的文本相同）。
-            naiGatewayNegativePrompt: window.RPHubConfig?.uiOptions?.naiDefaultNegative || '',
+            naiGatewayNegativePrompt: '',
             imageGenCount: 1,
             // 生图世界书版本：modified / original / plus
             imageWorldbookVersion: 'modified',
@@ -913,10 +909,30 @@ const app = createApp({
             && window.RPHubBuiltinContent.isNaiMedium(nativeNaiModel.value));
 
         // ===== 生图风格预设（自定义画师串的命名保存）=====
-        // 这一份列表是**全局**的：四个生图方式（NAI 网关 / 官方 API / SD / ComfyUI）共用它，
-        // 由 cardUtils.getImageStyleArtists 统一取值，因此「全局所有生图方式都有效」
-        // 只需要保证这一处是全局的即可。
-        const imageStylePresets = computed(() => cardUtils.normalizeImageStylePresets(settings.imageStylePresets));
+        const styleModel = computed(() => cardUtils.imageStyleModel(settings));
+        const styleModelLabel = computed(() => ({
+            nai: 'NovelAI V4.5 / V5', nai3: 'NovelAI V3', workflow: 'ComfyUI 工作流', server: '服务端当前模型'
+        })[styleModel.value] || sdUiPresetFallbackOptions.find(item => item.value === styleModel.value)?.label
+            || styleModel.value.replace(/^model:/, ''));
+        const imageStylePresets = computed(() => cardUtils.normalizeImageStylePresets(settings.imageStylePresets)
+            .filter(item => !item.model || item.model === styleModel.value));
+        const negativeField = computed(() => cardUtils.imageNegativeField(settings));
+        const styleNegative = computed({
+            get: () => String(settings[negativeField.value] || ''),
+            set: value => { settings[negativeField.value] = value; }
+        });
+        const builtinNegative = computed(() => isNaiProvider.value || isNaiOfficialProvider.value
+            ? imageUtils.resolveNaiNegativePrompt('') : settings.imageProvider === 'comfyui' ? '' : DEFAULT_SD_NEGATIVE);
+        const modelNegative = computed({
+            get: () => settings.imageNegativeDefaults?.[styleModel.value] ?? builtinNegative.value,
+            set: value => {
+                const defaults = { ...settings.imageNegativeDefaults };
+                if (value === null) delete defaults[styleModel.value];
+                else defaults[styleModel.value] = value;
+                settings.imageNegativeDefaults = defaults;
+            }
+        });
+        const effectiveNegative = () => styleNegative.value.trim() || modelNegative.value.trim() || builtinNegative.value;
         // 当前选中的是不是自定义预设（而不是内置风格或裸「自定义」）。
         const activeImageStylePresetId = computed(() => (
             cardUtils.isImageStylePresetValue(settings.imageStyle)
@@ -936,7 +952,7 @@ const app = createApp({
             // 「自定义」内置项保留：它是「临时手填一段画师串」的入口，
             // 与「保存下来的命名预设」并存，用户想临时试一段不必先存一条。
             imageStylePresets.value.forEach(item => {
-                list.push({ value: cardUtils.imageStylePresetValue(item.id), label: cardUtils.imageStylePresetLabel(item.name) });
+                list.push({ value: cardUtils.imageStylePresetValue(item.id), label: cardUtils.imageStylePresetLabel(item.name) + (item.model ? '' : ' · 未分组') });
             });
             return list;
         });
@@ -4752,6 +4768,7 @@ let removedProviderConfigCleared = false;
                 }
 
                 if (savedSettings) {
+                    styleLoadVersion.value++;
                     Object.keys(savedSettings).forEach(key => {
                         if (Object.prototype.hasOwnProperty.call(settings, key)) {
                             settings[key] = savedSettings[key];
@@ -4959,13 +4976,18 @@ let removedProviderConfigCleared = false;
                 settings.naiGatewayCfg = Math.max(0, Math.min(1, Number(settings.naiGatewayCfg) || gatewayDefaults.cfg || 0));
                 settings.naiGatewaySampler = String(settings.naiGatewaySampler || gatewayDefaults.sampler || 'k_dpmpp_2m_sde');
                 settings.naiGatewayNoiseSchedule = String(settings.naiGatewayNoiseSchedule || gatewayDefaults.noiseSchedule || 'karras');
-                // 留空 = 用内置默认负面词（不往 URL 里塞空值）。
                 settings.naiGatewayNegativePrompt = String(settings.naiGatewayNegativePrompt ?? '');
-                // 旧版自动填入过两种默认值，仅精确命中时清空，保留自定义负面词。
-                const ui = window.RPHubConfig.uiOptions;
-                for (const field of ['naiGatewayNegativePrompt', 'naiOfficialNegativePrompt']) {
-                    const text = String(settings[field] || '').trim();
-                    if (text === ui.naiLegacyGatewayNegative || text === ui.naiLegacyCleanNegative) settings[field] = '';
+                // 只迁移旧版本自动填入的负面词，避免它们遮住可编辑的模型默认值。
+                if (!savedSettings?.imageNegativeDefaults) {
+                    const ui = window.RPHubConfig.uiOptions;
+                    const profiles = (settings.savedImageEndpoints || []).map(endpoint => endpoint?.profile).filter(Boolean);
+                    for (const profile of [settings, ...profiles]) {
+                        for (const field of ['naiGatewayNegativePrompt', 'naiOfficialNegativePrompt']) {
+                            const text = String(profile[field] || '').trim();
+                            if ((field === 'naiGatewayNegativePrompt' && text === ui.naiDefaultNegative)
+                                || text === ui.naiLegacyGatewayNegative || text === ui.naiLegacyCleanNegative) profile[field] = '';
+                        }
+                    }
                 }
                 settings.naiOfficialCustomSizeEnabled = settings.naiOfficialCustomSizeEnabled === true;
                 settings.naiOfficialSeed = String(settings.naiOfficialSeed ?? '');
@@ -6630,6 +6652,43 @@ let removedProviderConfigCleared = false;
             label: item.label
         })));
 
+        // 显式选择时载入整对提示词，恢复配置时保留上次的微调。
+        const selectImageStyle = style => {
+            const previous = activeImageStylePreset.value;
+            settings.imageStyle = style;
+            const preset = activeImageStylePreset.value;
+            if (preset) {
+                settings.customImageArtists = preset.artists;
+                styleNegative.value = preset.negative ?? '';
+            } else if (previous && style !== 'custom') {
+                styleNegative.value = '';
+            }
+        };
+
+        // 切模型时暂存编辑框。启动存档和接口配置自带提示词，优先恢复它们。
+        const styleDrafts = new Map();
+        const styleLoadVersion = ref(0);
+        watch([styleModel, negativeField, styleLoadVersion, () => settings.imageStyle,
+            () => settings.customImageArtists, styleNegative], ([model, field, version], [oldModel, oldField, oldVersion, style, artists, negative]) => {
+            if (model !== oldModel || field !== oldField) {
+                if (_initComplete) styleDrafts.set(oldModel, { style, artists, negative });
+                if (version === oldVersion && _initComplete) {
+                    const draft = styleDrafts.get(model);
+                    settings.imageStyle = draft?.style || 'custom';
+                    settings.customImageArtists = draft?.artists || '';
+                    styleNegative.value = draft?.negative ?? '';
+                }
+            }
+            if (activeImageStylePresetId.value && !activeImageStylePreset.value) {
+                const foreign = cardUtils.findImageStylePreset(settings.imageStylePresets, activeImageStylePresetId.value);
+                settings.imageStyle = 'custom';
+                if (foreign) {
+                    settings.customImageArtists = '';
+                    styleNegative.value = '';
+                }
+            }
+        });
+
         // --- 多生图地址管理 ---
         // 直接映射 settings.activeImageEndpointId，彻底避免 loadData() 后独立 ref 与 settings 漂移导致刷新重置。
         const activeImageEndpointId = computed({
@@ -6695,7 +6754,10 @@ let removedProviderConfigCleared = false;
                 if (found.key !== undefined) settings.imageGenKey = found.key || '';
             }
             // 没有 profile 的老预设：保留当前参数（与旧行为一致），并补一份基线。
-            if (!applyImageProfile(found.profile)) {
+            if (isComfyProvider.value && !found.profile?.comfyStyleModel) settings.comfyStyleModel = '';
+            if (applyImageProfile(found.profile)) {
+                styleLoadVersion.value++;
+            } else {
                 found.profile = captureImageProfile();
             }
             if (isLangbaiProvider.value) normalizeLangbaiSettings();
@@ -6795,7 +6857,7 @@ let removedProviderConfigCleared = false;
         });
 
         // ===== 生图风格预设：保存 / 删除 =====
-        // 存的是「当前自定义文本框里的画师串」。存完立刻选中它，省一次手动切换。
+        // 保存画师串和此时生效的负面词，后续改默认值不会重写已有预设。
         const saveImageStylePreset = () => {
             const artists = String(settings.customImageArtists || '').trim();
             if (!artists) {
@@ -6806,7 +6868,7 @@ let removedProviderConfigCleared = false;
             const defaultName = activeImageStylePreset.value?.name || '可爱风格';
             // 名字语义要说清：同名 = 覆盖更新（与「保存为预设」那套一致），改名 = 另存新的一条。
             // 不做「改名即重命名」是刻意的：那是静默改动，用户在别处引用过的名字会突然消失。
-            const promptHint = activeImageStylePreset.value
+            const promptHint = activeImageStylePreset.value?.model
                 ? '（沿用原名会更新当前预设，改成别的名字则另存为新的预设）'
                 : '（下拉里会显示为「名称(自定义)」）';
             const name = window.prompt(`请输入风格预设的名称${promptHint}：`, defaultName);
@@ -6817,6 +6879,8 @@ let removedProviderConfigCleared = false;
                 // 选中已有预设 + 名字没变 = 原地更新；改了名字则存成新的一条。
                 id: activeImageStylePreset.value?.name === cleanName ? activeImageStylePresetId.value : '',
                 name: cleanName,
+                model: styleModel.value,
+                negative: effectiveNegative(),
                 artists
             });
             if (result.error) {
@@ -6824,6 +6888,7 @@ let removedProviderConfigCleared = false;
                 return;
             }
             settings.imageStylePresets = result.presets;
+            styleNegative.value = effectiveNegative();
             // 存完就切过去，让用户立刻看到「名称(自定义)」出现在下拉里。
             settings.imageStyle = cardUtils.imageStylePresetValue(result.id);
             saveData();
@@ -6845,22 +6910,6 @@ let removedProviderConfigCleared = false;
             saveData();
             showToast(`已删除风格预设「${cardUtils.imageStylePresetLabel(preset.name)}」`, 'info');
         };
-
-        // 选中某个自定义预设时，把它的画师串载入文本框：
-        // 四个生图方式都从文本框取最终画师串（见 getImageStyleArtists），
-        // 载入后既能看到当前用的内容，也能直接在原文基础上微调。
-        watch(() => settings.imageStyle, (style) => {
-            const id = cardUtils.parseImageStylePresetValue(style);
-            if (!id) return;
-            const preset = cardUtils.findImageStylePreset(settings.imageStylePresets, id);
-            // 预设被删后又从某个生图预设的 profile 里被载回来（'custom:<已删 id>'）：
-            // 收敛成内置「自定义」，至少还能用文本框里的画师串出图，不会显示成空白选项。
-            if (!preset) {
-                settings.imageStyle = 'custom';
-                return;
-            }
-            if (settings.customImageArtists !== preset.artists) settings.customImageArtists = preset.artists;
-        });
 
         const sdModelOptions = computed(() => {
             const list = [
@@ -7128,9 +7177,7 @@ let removedProviderConfigCleared = false;
             // 正向提示词：风格画师串 + 额外前缀 + AI 输出的角色标签，与 SD 的拼装口径一致。
             const promptText = buildComfyPositivePrompt(tags);
             if (promptText) values.prompt = promptText;
-            // 负面提示词刻意**不**回落到 SD 的 sdNegativePrompt：
-            // 两套生图方式各有一份参数，串用会让「切到 ComfyUI 却带着 SD 的负面词」变得难以排查。
-            // 留空即不覆盖，工作流里原本写好的负面提示词照常生效。
+            // 自定义和模型默认都为空时，保留工作流中的负面词。
             const negative = buildComfyNegative();
             if (negative) values.negativePrompt = negative;
 
@@ -7668,8 +7715,7 @@ let removedProviderConfigCleared = false;
 
         // 负面提示词：官方是 ucPresetId 档位 + 附加文本，这里给的是附加文本。
         // 留空 = 用内置默认（与网关同一份），这样两条链路默认发出去的就是同一段负面词。
-        const resolveImageNegative = imageUtils.resolveNaiNegativePrompt;
-        const buildNaiOfficialNegative = () => isNaiMedium.value ? '' : resolveImageNegative(settings.naiOfficialNegativePrompt);
+        const buildNaiOfficialNegative = () => isNaiMedium.value ? '' : effectiveNegative();
 
         // 正向提示词：风格画师串 → 额外前缀 → 角色标签（与其余链路同一套拼装口径）。
         const buildNaiOfficialPrompt = (tags) => {
@@ -7718,11 +7764,10 @@ let removedProviderConfigCleared = false;
             if (value === '' || value === null || value === undefined) return naiGatewayDefaults[key] ?? '';
             return value;
         };
-        // 留空 = 用内置默认负面词（与官方那条是同一份文本）。
-        const naiGatewayNegative = () => resolveImageNegative(settings.naiGatewayNegativePrompt);
-
-        const buildSdNegative = () => String(settings.sdNegativePrompt || '').trim() || DEFAULT_SD_NEGATIVE;
-        const buildComfyNegative = () => String(settings.comfyNegativePrompt || '').trim();
+        // 各链路与保存风格共用同一套负面词回退规则。
+        const naiGatewayNegative = effectiveNegative;
+        const buildSdNegative = effectiveNegative;
+        const buildComfyNegative = effectiveNegative;
         const activeImagePromptModel = computed(() => {
             const autoImageGenModel = isSdProvider.value
                 ? String(settings.sdUiPreset || '')
@@ -8533,7 +8578,8 @@ let removedProviderConfigCleared = false;
             settings.naiGatewayCfg,
             settings.naiGatewaySampler,
             settings.naiGatewayNoiseSchedule,
-            settings.naiGatewayNegativePrompt
+            settings.naiGatewayNegativePrompt,
+            modelNegative.value
         ].join('\u0000'), () => {
             updateImageGenRegexState({ enableRegex: isAutoImageGenEnabled.value });
         });
@@ -18271,7 +18317,8 @@ let removedProviderConfigCleared = false;
             activeImageEndpointId, savedImageEndpointOptions, selectImageEndpoint, saveCurrentImageEndpoint, deleteActiveImageEndpoint,
             // 生图风格：自定义画师串的命名预设（保存 / 删除）
             imageStylePresets, activeImageStylePreset, activeImageStylePresetId, isCustomImageStyle,
-            saveImageStylePreset, deleteImageStylePreset,
+            saveImageStylePreset, deleteImageStylePreset, selectImageStyle,
+            styleModelLabel, styleNegative, modelNegative, builtinNegative, sdUiPresetFallbackOptions,
             activeTools, editingActiveTool, normalizeActiveTools, isWebActiveTool, isTagActiveTool, isAuxTagLookupTool, getActiveToolDisplayDescription, getActiveToolResultCountMin, getActiveToolResultCountMax,
             getToolCallModeText, hasThinkingOrTools, isMessageThinkingOrRunning, isThinkingSummaryOpen, toggleThinkingSummary, markThinkingSummaryDetailOpened, getTimelineSteps,
             isStyleFilterDetailsOpen, toggleStyleFilterDetails, getStyleFilterHitSegments,

@@ -2761,11 +2761,11 @@
                                                     class="generation-setting-card md:col-span-2">
                                                 <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
                                                     <label
-                                                            class="block text-xs font-bold text-gray-500 uppercase tracking-wider">生图风格</label>
+                                                            class="block text-xs font-bold text-gray-500 uppercase tracking-wider">生图风格 · {{ styleModelLabel }}</label>
                                                     <div class="flex items-center gap-2">
-                                                        <button type="button" @click="saveImageStylePreset"
+                                                        <button v-if="isCustomImageStyle" type="button" @click="saveImageStylePreset"
                                                                 class="px-2.5 py-1 text-xs font-bold text-teal-700 bg-white hover:bg-teal-50 border border-teal-200 rounded-lg active:scale-95 transition-all flex items-center gap-1 shadow-sm"
-                                                                title="把当前自定义画师串保存为风格预设，之后在所有生图方式的下拉里都能选到">
+                                                                title="为当前模型保存画师串和负面提示词">
                                                             <svg class="w-3.5 h-3.5 text-teal-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4"></path></svg>
                                                             保存预设
                                                         </button>
@@ -2777,7 +2777,13 @@
                                                         </button>
                                                     </div>
                                                 </div>
-                                                <custom-select v-model="settings.imageStyle" :options="availableImageStyleOptions"
+                                                <label v-if="isComfyProvider" class="flex items-center gap-2 text-xs text-gray-500 mb-2">风格所属模型
+                                                    <select v-model="settings.comfyStyleModel" class="rounded-lg border border-gray-200 px-2 py-1 bg-white">
+                                                        <option value="">自动识别底模</option>
+                                                        <option v-for="arch in sdUiPresetFallbackOptions" :key="arch.value" :value="arch.value">{{ arch.label }}</option>
+                                                    </select>
+                                                </label>
+                                                <custom-select :model-value="settings.imageStyle" @update:model-value="selectImageStyle" :options="availableImageStyleOptions"
                                                         button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
                                                         menu-class="text-sm">
                                                 </custom-select>
@@ -2785,9 +2791,25 @@
                                                         v-model="settings.customImageArtists" rows="3"
                                                         class="mt-3 w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm resize-y custom-scrollbar"
                                                         placeholder="输入自定义画师串"></textarea>
-                                                <p v-if="isCustomImageStyle || activeImageStylePreset" class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                    自定义风格跨服务通用，例如「可爱风格(自定义)」。只有自己保存的预设能删除。
+                                                <p v-if="isCustomImageStyle" class="mt-2 text-xs text-gray-500 leading-relaxed">
+                                                    保存时会把画师串和当前负面词一起存入 {{ styleModelLabel }}，例如「可爱风格(自定义)」。同组同名会覆盖，只有自己保存的预设能删除。
+                                                    <span v-if="activeImageStylePreset && !activeImageStylePreset.model">旧预设未分组，保存后会在当前模型下创建副本。</span>
                                                 </p>
+                                                <template v-if="!isNaiMedium">
+                                                    <label class="block mt-3 text-xs font-bold text-gray-500">负面提示词{{ isNaiOfficialProvider ? '（附加到 UC 预设）' : '' }}
+                                                        <textarea v-model="styleNegative" rows="3"
+                                                            class="mt-2 w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm font-normal focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none resize-y"
+                                                            placeholder="留空使用当前模型的默认负面提示词"></textarea>
+                                                    </label>
+                                                    <details class="mt-2 text-xs text-gray-500">
+                                                        <summary class="cursor-pointer text-teal-700">编辑 {{ styleModelLabel }} 的默认负面提示词</summary>
+                                                        <textarea v-model="modelNegative" rows="4" aria-label="默认负面提示词"
+                                                            class="mt-2 w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm resize-y"
+                                                            :placeholder="builtinNegative || '留空沿用工作流中的负面提示词'"></textarea>
+                                                        <button type="button" class="mr-2 text-teal-700 underline" @click="modelNegative = null">恢复默认</button>
+                                                        修改默认值不会改写已保存的风格。清空上方负面提示词即可使用新默认值。
+                                                    </details>
+                                                </template>
                                             </div>
                                             <!-- Image Size：官方方式用「分辨率」档位（带免费/扣费标记与 64 对齐），
                                             这里再摆一个语义比例会与之冲突，故官方方式下隐藏。 -->
@@ -3011,7 +3033,7 @@
                                         </div>
                                     </details>
                                     <details class="studio-fold">
-                                        <summary><strong>高级参数</strong><span>{{ isComfyProvider ? '工作流、节点绑定和参数覆盖' : (isSdProvider ? 'Forge、采样、LoRA 和负面提示词' : '采样步数、引导强度和负面提示词') }}</span></summary>
+                                        <summary><strong>高级参数</strong><span>{{ isComfyProvider ? '工作流、节点绑定和参数覆盖' : (isSdProvider ? 'Forge、采样和 LoRA' : '采样步数和引导强度') }}</span></summary>
                                         <div class="media-panel">
                                             <div v-if="isNaiProvider" class="media-grid">
                                                 <!-- Nai2API (RP HUB 网关) 出图参数：这些值是直接写进生图 URL 的，
@@ -3047,16 +3069,6 @@
                                                             button-class="rounded-lg px-3 py-1.5 text-sm text-gray-700 focus:border-teal-400 focus:ring-teal-100"
                                                             menu-class="text-sm">
                                                     </custom-select>
-                                                </div>
-                                                <div v-if="isNaiProvider" class="generation-setting-card md:col-span-2">
-                                                    <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">负面提示词（网关）</label>
-                                                    <textarea v-model="settings.naiGatewayNegativePrompt" rows="3"
-                                                            class="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm resize-y custom-scrollbar"
-                                                            placeholder="留空 = 用内置默认负面词（与官方那条同一份）"></textarea>
-                                                    <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                        这里是写进生图 URL 的 <code class="px-1 rounded bg-amber-50">negative</code> 参数，留空即用内置默认。
-                                                        它与官方面板的「附加负面提示词」共用同一份默认文本；<span class="font-bold">要让两边完全一致，两处都留空（或贴同一段文本）即可</span>。
-                                                    </p>
                                                 </div>
                                             </div>
                                             <!-- Stable Diffusion 专用参数 -->
@@ -3203,12 +3215,6 @@
                                                         </p>
                                                     </div>
 
-                                                    <div class="generation-setting-card md:col-span-2">
-                                                        <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">负面提示词（留空用内置默认）</label>
-                                                        <textarea v-model="settings.sdNegativePrompt" rows="3"
-                                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm resize-y custom-scrollbar"
-                                                                placeholder="bad anatomy, bad hands, low quality, ..."></textarea>
-                                                    </div>
 
                                                     <label class="flex items-center justify-between gap-3 p-3 text-left rounded-xl border-2 border-transparent hover:border-gray-100 hover:bg-gray-50 transition-all cursor-pointer group md:col-span-2">
                                                         <span class="text-sm font-medium text-gray-600 group-hover:text-gray-900 transition-colors">
@@ -3277,16 +3283,6 @@
                                                             class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
                                                     </div>
 
-                                                    <div v-if="!isNaiMedium" class="generation-setting-card md:col-span-2">
-                                                        <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">附加负面提示词（可选）</label>
-                                                        <textarea v-model="settings.naiOfficialNegativePrompt" rows="2"
-                                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm resize-y custom-scrollbar"
-                                                                placeholder="留空 = 用内置默认负面词（与网关那条同一份）"></textarea>
-                                                        <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                                            官方把负面词拆成「UC 预设档位 + 附加文本」两部分，这里填的是附加部分；
-                                                            留空即用内置默认，与网关的负面提示词是同一份文本。
-                                                        </p>
-                                                    </div>
 
                                                     <div class="generation-setting-card md:col-span-2">
                                                         <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">种子（留空 = 每次随机）</label>
@@ -3423,12 +3419,6 @@
                                                         <textarea v-model="settings.comfyPrompt" rows="2"
                                                                 class="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm resize-y custom-scrollbar"
                                                                 placeholder="追加在风格预设之后、AI 输出的画面标签之前"></textarea>
-                                                    </div>
-                                                    <div class="generation-setting-card md:col-span-2">
-                                                        <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">负面提示词（可选）</label>
-                                                        <textarea v-model="settings.comfyNegativePrompt" rows="2"
-                                                                class="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm resize-y custom-scrollbar"
-                                                                placeholder="留空 = 不改工作流里的负面提示词（与 SD 的负面词互相独立）"></textarea>
                                                     </div>
 
                                                     <div class="generation-setting-card">

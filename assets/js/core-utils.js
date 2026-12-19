@@ -538,9 +538,32 @@ window.RPHubUtils = {
     );
     const imageStylePresetValue = (id) => `${IMAGE_STYLE_PRESET_PREFIX}${String(id ?? '')}`;
 
-    // 存档里的预设列表按不可信输入处理：丢掉坏条目、去重 id、夹住数量上限。
-    // 兜底 id 刻意用「位置」而不是时间戳：normalize 会在每次解析画师串时被调用，
-    // 若 id 每次都变，手改坏存档里那种没有 id 的条目会永远匹配不上自己。
+    const imageNegativeField = ({ imageProvider }) => {
+        if (imageProvider === 'stable-diffusion') return 'sdNegativePrompt';
+        if (imageProvider === 'comfyui') return 'comfyNegativePrompt';
+        if (imageProvider === 'novelai-official' || imageProvider === 'langbai') return 'naiOfficialNegativePrompt';
+        return 'naiGatewayNegativePrompt';
+    };
+
+    // Forge 的显式架构优先。没有架构时按底模名识别，未知底模按文件名隔离。
+    const imageStyleModel = (settings) => {
+        const comfy = settings.imageProvider === 'comfyui';
+        if (!comfy && settings.imageProvider !== 'stable-diffusion') {
+            const model = settings.imageProvider === 'langbai' ? settings.langbaiModel
+                : settings.imageProvider === 'novelai-official' ? settings.naiOfficialModel : settings.imageModel;
+            return /-3(?:-|$)/.test(model || '') ? 'nai3' : 'nai';
+        }
+        const arch = String(comfy ? settings.comfyStyleModel || '' : settings.sdUiPreset || '').trim().toLowerCase();
+        if (arch) return arch;
+        const file = String((comfy ? settings.comfyCheckpoint : settings.sdModel) || '')
+            .split(/[\\/]/).pop().toLowerCase().replace(/\s*\[[a-f0-9]+\]$/, '').trim();
+        if (/krea/.test(file)) return 'krea';
+        if (/anima(?!te|tion|l)/.test(file)) return 'anima';
+        if (/xl|illustrious|pony/.test(file)) return 'xl';
+        return file ? 'model:' + file : comfy ? 'workflow' : 'server';
+    };
+
+    // 丢掉坏条目，按位置生成稳定的兜底 id，避免多次解析时选中项漂移。
     const normalizeImageStylePresets = (presets) => {
         const list = Array.isArray(presets) ? presets : [];
         const seen = new Set();
@@ -553,7 +576,10 @@ window.RPHubUtils = {
             let id = String(item.id || '').trim() || `style-${out.length + 1}`;
             while (seen.has(id)) id = `${id}-1`;
             seen.add(id);
-            out.push({ id, name, artists });
+            const record = { id, name, artists };
+            if (item.model) record.model = String(item.model).trim();
+            if (typeof item.negative === 'string') record.negative = item.negative.trim();
+            out.push(record);
             if (out.length >= IMAGE_STYLE_PRESET_LIMIT) break;
         }
         return out;
@@ -575,8 +601,10 @@ window.RPHubUtils = {
         if (!name) return { presets: list, id: '', added: false, error: '预设名称不能为空' };
         if (!artists) return { presets: list, id: '', added: false, error: '画师串不能为空' };
         const targetId = String(entry.id || '').trim();
-        const index = targetId ? list.findIndex(item => item.id === targetId) : -1;
-        const useIndex = index !== -1 ? index : list.findIndex(item => item.name === name);
+        const model = String(entry.model || '').trim();
+        const sameModel = item => (item.model || '') === model;
+        const index = targetId ? list.findIndex(item => item.id === targetId && sameModel(item)) : -1;
+        const useIndex = index !== -1 ? index : list.findIndex(item => item.name === name && sameModel(item));
         if (useIndex === -1 && list.length >= IMAGE_STYLE_PRESET_LIMIT) {
             return { presets: list, id: '', added: false, error: `最多保存 ${IMAGE_STYLE_PRESET_LIMIT} 个风格预设` };
         }
@@ -587,6 +615,8 @@ window.RPHubUtils = {
             name,
             artists
         };
+        if (model) record.model = model;
+        if (typeof entry.negative === 'string') record.negative = entry.negative.trim();
         if (useIndex !== -1) list[useIndex] = record;
         else list.push(record);
         return { presets: list, id: record.id, added: useIndex === -1 };
@@ -1473,6 +1503,8 @@ window.RPHubUtils = {
         findUnprotectedMatches,
         isNativeReasoningPart,
         getImageStyleArtists,
+        imageStyleModel,
+        imageNegativeField,
         isImageStylePresetValue,
         parseImageStylePresetValue,
         imageStylePresetValue,
@@ -2934,7 +2966,7 @@ window.RPHubUtils = {
         // 两套互不相干的配置，切预设时这三样要一起换过去。
         'sdUiPreset', 'sdTextEncoders', 'sdPresetExtra',
         // ComfyUI：工作流与绑定属于「这个服务上的这套配置」，随预设走。
-        'comfyWorkflow', 'comfyBindings', 'comfyAutoDetect',
+        'comfyWorkflow', 'comfyBindings', 'comfyAutoDetect', 'comfyStyleModel',
         'comfyPrompt', 'comfyNegativePrompt', 'comfySteps', 'comfyCfg',
         'comfySampler', 'comfyScheduler', 'comfySeed', 'comfyRandomizeSeed',
         'comfyWidth', 'comfyHeight', 'comfyBatchSize', 'comfyDenoise',
@@ -3008,7 +3040,7 @@ window.RPHubUtils = {
     // 反过来，只要用户真的选了值（非空），它就该参与比较：换了架构/Text Encoder
     // 本来就会改变画面，提示「按旧参数出的」是正确的。
     const IMAGE_CACHE_NEUTRAL_FIELDS = Object.freeze([
-        'sdUiPreset', 'sdTextEncoders', 'sdPresetExtra'
+        'sdUiPreset', 'sdTextEncoders', 'sdPresetExtra', 'comfyStyleModel'
     ]);
 
     // 值是否等于「不干预」（空串 / 空数组 / null / undefined）。
@@ -3066,6 +3098,12 @@ window.RPHubUtils = {
 
     const resolveImageCacheFingerprint = ({ settings = {}, requestUrl = '' } = {}) => {
         const profile = captureImageProfile(settings);
+        // 仅在实际使用模型默认值时计入缓存，修改其他模型不影响这张图。
+        const field = window.RPHubCardUtils.imageNegativeField(settings);
+        const fallback = settings.imageNegativeDefaults?.[window.RPHubCardUtils.imageStyleModel(settings)];
+        if (!String(profile[field] || '').trim() && typeof fallback === 'string' && fallback.trim()) {
+            profile[field] = fallback.trim();
+        }
         if (settings.imageProvider === 'langbai') profile.langbaiSteps = normalizeLangbaiSteps(settings.langbaiSteps);
         if (['langbai', 'novelai-official'].includes(settings.imageProvider)
             && window.RPHubBuiltinContent.isNaiMedium(resolveNativeNaiModel(settings))) {
