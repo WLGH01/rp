@@ -62,6 +62,16 @@ const assertEqual = (label, actual, expected) => {
 const assertTrue = (label, value) => assertEqual(label, Boolean(value), true);
 const section = (title) => console.log(`\n${title}`);
 
+const { buildNextResponsePrompt, normalizeReplyLength } = sandbox.window.RPHubBuiltinContent.prompts;
+section('聊天正文字数');
+for (const value of [undefined, null, '', 0, -1, 2.5, true, '1000字', '<tag>']) {
+    assertEqual('留空或无效的篇幅不设目标', normalizeReplyLength(value), null);
+    assertEqual('不改变默认提醒', buildNextResponsePrompt({ replyLength: value }), buildNextResponsePrompt({}));
+}
+const reply = buildNextResponsePrompt({ replyLength: '1800', autoImageGenEnabled: true, imageGenCount: 2 });
+assertTrue('自定义正文篇幅和两张插图同时生效', reply.includes('纯剧情正文目标约 1800 字') && reply.includes('插入 2 张'));
+assertTrue('本轮指定篇幅优先', reply.includes('以本轮要求为准'));
+
 // --- 1. 预设集归一化 ---
 section('1) 预设集：归一化与默认预设不可变');
 assertEqual('默认预设 id 固定', presets.DEFAULT_PRESET_SET_ID, 'default');

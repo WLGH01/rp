@@ -322,8 +322,13 @@
             // 请求体与改造前逐字段一致（不会因为「多传了一个 null」被网关当成显式设置）。
             const sampling = {};
             if (Number.isFinite(options.topP)) sampling.top_p = options.topP;
-            if (Number.isFinite(options.frequencyPenalty)) sampling.frequency_penalty = options.frequencyPenalty;
-            if (Number.isFinite(options.presencePenalty)) sampling.presence_penalty = options.presencePenalty;
+            const upstream = options.useServerProxy ? options.upstreamApiUrl
+                : String(options.url || '').replace(/\/chat\/completions\/?$/i, '');
+            // Google 的 OpenAI 兼容接口会拒绝预设中的惩罚参数，包括显式的 0。
+            if (!window.RPHubUtils.isGoogleAiStudio(upstream)) {
+                if (Number.isFinite(options.frequencyPenalty)) sampling.frequency_penalty = options.frequencyPenalty;
+                if (Number.isFinite(options.presencePenalty)) sampling.presence_penalty = options.presencePenalty;
+            }
             if (Number.isFinite(options.maxTokens) && options.maxTokens > 0) sampling.max_tokens = options.maxTokens;
             const requestPayload = {
                 model: options.model, messages: options.messages, temperature: options.temperature,

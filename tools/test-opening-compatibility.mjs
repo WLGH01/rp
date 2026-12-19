@@ -142,6 +142,65 @@ test('buildExecutableHtmlDocument 同步加载本地 jQuery 且不带 defer', ()
 });
 
 console.log('\n[3] 片段式 HTML+CSS+JS 开场白渲染保护');
+test('同一帧的布局检测和正文复用美化结果，不跨正文、深度或缓存刷新复用', () => {
+    let calls = 0;
+    const renderer = msgRendererMod.createMessageRenderer({
+        processRegex: text => { calls++; return text; },
+        replaceUserPlaceholder: text => text,
+        marked: { Renderer: function Renderer() {}, parse: text => text },
+        DOMPurify: { sanitize: text => text }
+    });
+    const render = (text, depth = 0) => renderer.renderMarkdown(text, 'assistant', false, true, depth, true);
+    renderer.contentUsesHtmlFrame('第一段');
+    assert.equal(render('第一段'), '第一段');
+    assert.equal(calls, 1);
+    renderer.contentUsesHtmlFrame('第二段');
+    assert.equal(render('正文'), '正文');
+    renderer.contentUsesHtmlFrame('第三段');
+    render('第三段', 1);
+    renderer.contentUsesHtmlFrame('第四段');
+    renderer.clearCaches();
+    render('第四段');
+    assert.equal(calls, 7);
+});
+
+test('复杂卡合并高频流式片段，普通卡逐帧刷新，结束和中断均清空缓冲', () => {
+    const source = fs.readFileSync(path.join(rootDir, 'assets/js/app.js'), 'utf8');
+    const start = source.indexOf('const complexCard =');
+    const gate = source.slice(start, source.indexOf('const responseResult = await requestTrackedChatCompletion', start));
+    assert.ok(source.includes('.finally(flushPendingStreamBuffers)'));
+    for (const kind of ['simple', 'template', 'style']) {
+        let now = 0, frame = null;
+        const message = { content: '', reasoning: '' };
+        const api = vm.runInNewContext(gate + `
+            ({ push(text) {
+                pendingStreamContent += text;
+                pendingStreamReasoning += '.';
+                scheduleStreamBufferFlush();
+            }, flush: flushPendingStreamBuffers })`, {
+            activeUiTemplates: { value: kind === 'template' ? [{}] : [] },
+            regexScripts: { value: kind === 'style' ? [{ scope: 'character', replacement: '<style>.a{}</style>' }] : [] },
+            performance: { now: () => now },
+            requestAnimationFrame: callback => { frame = callback; return 1; },
+            cancelAnimationFrame: () => { frame = null; },
+            assistantMessage: message, isThinking: {}, collapseNativeReasoning: () => {},
+            appendAssistantText: (target, field, value) => { target[field] += value; }
+        });
+        for (const text of 'abc') {
+            api.push(text);
+            now += 16;
+            const callback = frame;
+            frame = null;
+            callback();
+        }
+        assert.equal(message.content, kind === 'simple' ? 'abc' : 'a');
+        api.push('d');
+        api.flush();
+        api.flush();
+        assert.equal(frame, null);
+        assert.deepEqual(message, { content: 'abcd', reasoning: '....' });
+    }
+});
 test('含 <style> 与 <script> 的开场白整块进可执行 iframe，不被 marked 拆碎', () => {
     let markedCalls = 0;
     const renderer = msgRendererMod.createMessageRenderer({

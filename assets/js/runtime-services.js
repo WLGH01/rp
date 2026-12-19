@@ -10,6 +10,8 @@
     }) => {
         const renderedCache = new Map();
         const frameDetectionCache = new Map();
+        // 同一次 Vue 渲染里，布局检测先于正文输出。只暂存这一条，避免重复执行整套角色正则。
+        let preparedDisplay = null;
 
         const cacheValue = (cache, key, value) => {
             cache.set(key, value);
@@ -20,6 +22,7 @@
         const clearCaches = () => {
             renderedCache.clear();
             frameDetectionCache.clear();
+            preparedDisplay = null;
         };
 
         const applyDisplayRegex = (text, role, skipRegex, depth = 0) => {
@@ -128,7 +131,15 @@
             const cacheKey = `${role}_${skipRegex}_${depth}_${text}`;
             if (frameDetectionCache.has(cacheKey)) return frameDetectionCache.get(cacheKey);
 
-            const trimmed = applyDisplayRegex(text, role, skipRegex, depth).trim();
+            const display = applyDisplayRegex(text, role, skipRegex, depth);
+            if (role === 'assistant' && !skipRegex && !text.includes('[M')) {
+                const entry = { text, depth, display };
+                preparedDisplay = entry;
+                Promise.resolve().then(() => {
+                    if (preparedDisplay === entry) preparedDisplay = null;
+                });
+            }
+            const trimmed = display.trim();
             let usesFrame = false;
             const codeFencePattern = /```([^\n`]*)\n?([\s\S]*?)```/g;
             let codeMatch;
@@ -358,9 +369,12 @@
             const storeRendered = (value) => (skipCache ? value : cacheValue(renderedCache, cacheKey, value));
             if (!skipCache && renderedCache.has(cacheKey)) return renderedCache.get(cacheKey);
 
+            const reuse = skipCache && role === 'assistant' && !skipRegex
+                && preparedDisplay?.text === text && preparedDisplay.depth === depth;
             let processed = role === 'assistant'
-                ? restoreCitations(applyDisplayRegex(protectCitations(text), role, skipRegex, depth))
+                ? restoreCitations(reuse ? preparedDisplay.display : applyDisplayRegex(protectCitations(text), role, skipRegex, depth))
                 : applyDisplayRegex(text, role, skipRegex, depth);
+            if (reuse) preparedDisplay = null;
             if (!allowHtml) {
                 const html = DOMPurify.sanitize(marked.parse(processed, { renderer: markdownOnlyRenderer }));
                 return storeRendered(decorateHtml(html, role));

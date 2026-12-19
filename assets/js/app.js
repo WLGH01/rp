@@ -690,6 +690,7 @@ const app = createApp({
             frequencyPenalty: null,
             presencePenalty: null,
             maxTokens: null,
+            replyLength: null,
             reasoningEffort: '',
             stream: true,
 
@@ -986,8 +987,7 @@ const app = createApp({
                 '1024x704': '1216x832', '512x512': '1024x1024', '640x640': '1024x1024' };
             if (legacy[settings.langbaiResolution]) {
                 settings.langbaiResolution = legacy[settings.langbaiResolution];
-                if (settings.langbaiCustomWidth === 512 && settings.langbaiCustomHeight === 768) {
-                    settings.langbaiCustomSizeEnabled = false;
+                if (!settings.langbaiCustomSizeEnabled && settings.langbaiCustomWidth === 512 && settings.langbaiCustomHeight === 768) {
                     [settings.langbaiCustomWidth, settings.langbaiCustomHeight] = settings.langbaiResolution.split('x').map(Number);
                 }
             }
@@ -3341,6 +3341,11 @@ let removedProviderConfigCleared = false;
         const activePresetSetId = ref(CHAT_PRESETS.DEFAULT_PRESET_SET_ID);
         // 载入预设集时不要把它当成「用户改了条目」再写回去，否则切换会把目标集覆盖成源集。
         let _applyingPresetSet = false;
+        // 正文目标随全局设置保存，切换预设时保留。
+        const updateReplyLength = input => {
+            settings.replyLength = BUILTIN_PROMPTS.normalizeReplyLength(input.value);
+            input.value = settings.replyLength ?? '';
+        };
         // 采样参数（随预设集走）：temperature 一定有值，其余 null/空 = 不下发。
         const PRESET_SAMPLING_FIELDS = Object.freeze(['topP', 'frequencyPenalty', 'presencePenalty', 'maxTokens']);
         const DEFAULT_PRESET_TEMPERATURE = 1.0;
@@ -4785,6 +4790,7 @@ let removedProviderConfigCleared = false;
                             settings[key] = savedSettings[key];
                         }
                     });
+                    settings.replyLength = BUILTIN_PROMPTS.normalizeReplyLength(savedSettings.replyLength);
                     if (!Object.prototype.hasOwnProperty.call(savedSettings, 'apiProviderId')) {
                         const legacyProvider = getApiProviderByUrl(savedSettings.apiUrl);
                         settings.apiProviderId = legacyProvider?.id || (savedSettings.apiUrl ? 'custom' : DEFAULT_API_PROVIDER_ID);
@@ -6174,7 +6180,7 @@ let removedProviderConfigCleared = false;
         const imageCacheEntryCount = ref(0);
         const markLiveImageTagsByText = (text) => {
             const source = String(text || '');
-            if (!source.includes('image###')) return;
+            if (!/image###/i.test(source)) return;
             const regex = getImageTagRegex();
             let match;
             while ((match = regex.exec(source)) !== null) {
@@ -6678,16 +6684,24 @@ let removedProviderConfigCleared = false;
 
         // 切模型时暂存编辑框。启动存档和接口配置自带提示词，优先恢复它们。
         const styleDrafts = new Map();
+        const negativeDrafts = new Map();
         const styleLoadVersion = ref(0);
         watch([styleModel, negativeField, styleLoadVersion, () => settings.imageStyle,
             () => settings.customImageArtists, styleNegative], ([model, field, version], [oldModel, oldField, oldVersion, style, artists, negative]) => {
             if (model !== oldModel || field !== oldField) {
-                if (_initComplete) styleDrafts.set(oldModel, { style, artists, negative });
+                if (_initComplete) {
+                    styleDrafts.set(oldModel, { style, artists });
+                    negativeDrafts.set(oldField + ':' + oldModel, negative);
+                }
                 if (version === oldVersion && _initComplete) {
                     const draft = styleDrafts.get(model);
                     settings.imageStyle = draft?.style || 'custom';
                     settings.customImageArtists = draft?.artists || '';
-                    styleNegative.value = draft?.negative ?? '';
+                    // 同模型共享画师串。首次切到另一接口时保留它自己的负面词。
+                    const key = field + ':' + model;
+                    if (negativeDrafts.has(key)) styleNegative.value = negativeDrafts.get(key);
+                    else if (field === oldField) styleNegative.value = '';
+                    else if (settings[field] == null) styleNegative.value = activeImageStylePreset.value?.negative ?? '';
                 }
             }
             if (activeImageStylePresetId.value && !activeImageStylePreset.value) {
@@ -9856,6 +9870,9 @@ let removedProviderConfigCleared = false;
                 // 角色卡整页 HTML 外壳美化排在普通预设正则之后，避免先套上 <html> 保护罩导致预设正则失效。
                 const isFullHtmlWrapper = (item) => {
                     const rep = String(item?.replacement ?? item?.replaceString ?? '');
+                    // 临时保护标记必须留在原位置，后续解包规则依赖它先执行。
+                    // 把它移到美化之后会误包新正文，使流式渲染反复创建 iframe，并屏蔽生图标签。
+                    if (/^\s*<html\s+data-[^<>]+>\s*\$(?:1|&)\s*<\/html>\s*$/i.test(rep)) return false;
                     return /<!doctype\s+html|<html\b/i.test(rep);
                 };
                 const stageOf = (item) => {
@@ -11337,6 +11354,7 @@ let removedProviderConfigCleared = false;
             const autoImageGenModel = activeImagePromptModel.value;
             const prompt = BUILTIN_PROMPTS.buildNextResponsePrompt({
                 autoImageGenEnabled: isAutoImageGenEnabled.value,
+                replyLength: settings.replyLength,
                 autoVoiceEnabled: isAutoVoiceEnabled.value,
                 cotEnabled,
                 imageGenCount: settings.imageGenCount,
@@ -11769,7 +11787,6 @@ let removedProviderConfigCleared = false;
                     .map(preset => preset.content
                         .replace(/^\s*<writing_style>\s*/i, '')
                         .replace(/\s*<\/writing_style>\s*$/i, ''))
-                .concat(/deepseek/i.test(requestModel) ? '正文最少700字。' : [])
                     .join('\n\n')
             });
 
@@ -12006,7 +12023,17 @@ let removedProviderConfigCleared = false;
                         lastTriggeredWorldInfos.value = contextViewerState.triggeredWorldInfos;
                     }, 0);
                 };
-                // rAF 流式批量刷屏缓冲：将高频 SSE 增量按屏幕刷新帧合并，避免单帧多次触发 Vue 重渲染与重排。
+                // 首段立即显示。带面板或大量美化正则的卡片限制重排频率，普通卡仍逐帧刷新。
+                const complexCard = activeUiTemplates.value.length > 0 || (() => {
+                    let count = 0;
+                    for (const rule of regexScripts.value) {
+                        if (rule?.enabled === false || rule?.scope !== 'character' || (rule.promptOnly && !rule.markdownOnly)) continue;
+                        if (++count >= 8 || /<(?:style|script|html)\b/i.test(rule.replacement ?? rule.replaceString ?? '')) return true;
+                    }
+                    return false;
+                })();
+                const streamInterval = complexCard ? 50 : 0;
+                let lastStreamFlush = -Infinity;
                 let pendingStreamContent = '';
                 let pendingStreamReasoning = '';
                 let streamFlushRafId = null;
@@ -12016,6 +12043,7 @@ let removedProviderConfigCleared = false;
                         streamFlushRafId = null;
                     }
                     if (!assistantMessage) return;
+                    lastStreamFlush = performance.now();
                     if (pendingStreamReasoning) {
                         appendAssistantText(assistantMessage, 'reasoning', pendingStreamReasoning);
                         pendingStreamReasoning = '';
@@ -12028,10 +12056,18 @@ let removedProviderConfigCleared = false;
                         collapseNativeReasoning(assistantMessage);
                     }
                 };
+                const flushStreamFrame = () => {
+                    streamFlushRafId = null;
+                    if (performance.now() - lastStreamFlush < streamInterval) {
+                        streamFlushRafId = requestAnimationFrame(flushStreamFrame);
+                        return;
+                    }
+                    flushPendingStreamBuffers();
+                };
                 const scheduleStreamBufferFlush = () => {
                     if (streamFlushRafId !== null) return;
                     if (typeof requestAnimationFrame === 'function') {
-                        streamFlushRafId = requestAnimationFrame(flushPendingStreamBuffers);
+                        streamFlushRafId = requestAnimationFrame(flushStreamFrame);
                     } else {
                         flushPendingStreamBuffers();
                     }
@@ -12088,9 +12124,11 @@ let removedProviderConfigCleared = false;
                             syncNativeActiveToolUis(assistantMessage, toolCalls, requestToolUis, requestTools);
                         }
                     }
-                }, activeToolDepth > 0 ? 'tool_continuation' : 'chat');
-                flushPendingStreamBuffers();
+                }, activeToolDepth > 0 ? 'tool_continuation' : 'chat').finally(flushPendingStreamBuffers);
                 if (requestSignal.aborted) throw createAbortReason();
+                if (responseResult.finishReason === 'length') {
+                    showToast('本轮达到 API 输出上限，回复可能被截断。请检查预设的最大输出 Token 和模型限制。', 'warning', 6000);
+                }
                 if (activeToolDepth > 0 && !responseResult.toolCalls.length && !responseResult.content.trim()) {
                     throw new Error('工具调用完成，但 API 未返回正文，请重新尝试。');
                 }
@@ -18057,10 +18095,20 @@ let removedProviderConfigCleared = false;
             clearTimeout(mobileKeyboardBlurTimer);
         });
         // 解析并截断生成的包含 HTML UI 的正文，避免闪屏问题
+        // 正文、加载指示器和 Markdown 同时读取流式预览，避免重复扫描同一段 HTML。
+        let lastPreviewText, lastPreview;
         const processMainContent = (mainText, isGeneratingState) => {
+            if (isGeneratingState && lastPreview && lastPreviewText === mainText) return lastPreview;
+            const result = parseMainContent(mainText, isGeneratingState);
+            lastPreviewText = isGeneratingState ? mainText : null;
+            lastPreview = isGeneratingState ? result : null;
+            return result;
+        };
+        const parseMainContent = (mainText, isGeneratingState) => {
             mainText = stripAcpToolCallTags(stripUiTemplateUpdateBlock(mainText), isGeneratingState);
             if (!isGeneratingState) return { text: mainText, showSpinner: false };
-            const imageStart = cardUtils.findLastUnprotectedMatch(mainText, /image###/gi)?.index ?? -1;
+            const imageStart = /image###/i.test(mainText)
+                ? cardUtils.findLastUnprotectedMatch(mainText, /image###/gi)?.index ?? -1 : -1;
             if (imageStart !== -1) {
                 const imageTail = mainText.slice(imageStart + 'image###'.length);
                 if (!imageTail.includes('###') && !/[\r\n]/.test(imageTail)) mainText = mainText.slice(0, imageStart);
@@ -18339,6 +18387,7 @@ let removedProviderConfigCleared = false;
             imageStylePresets, activeImageStylePreset, activeImageStylePresetId, isCustomImageStyle,
             saveImageStylePreset, deleteImageStylePreset, selectImageStyle,
             styleModelLabel, styleNegative, modelNegative, builtinNegative, sdUiPresetFallbackOptions,
+            updateReplyLength,
             activeTools, editingActiveTool, normalizeActiveTools, isWebActiveTool, isTagActiveTool, isAuxTagLookupTool, getActiveToolDisplayDescription, getActiveToolResultCountMin, getActiveToolResultCountMax,
             getToolCallModeText, hasThinkingOrTools, isMessageThinkingOrRunning, isThinkingSummaryOpen, toggleThinkingSummary, markThinkingSummaryDetailOpened, getTimelineSteps,
             isStyleFilterDetailsOpen, toggleStyleFilterDetails, getStyleFilterHitSegments,

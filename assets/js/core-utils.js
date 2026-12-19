@@ -2679,7 +2679,7 @@ window.RPHubUtils = {
     const resolveSdSize = (settings = {}) => {
         const table = sizeTable();
         const fallback = table['竖图'] || { width: 832, height: 1216 };
-        if (settings.sdCustomSizeEnabled) {
+        if (settings.imageProvider !== 'comfyui' && settings.sdCustomSizeEnabled) {
             return {
                 width: normalizeSdDimension(settings.sdCustomWidth, fallback.width),
                 height: normalizeSdDimension(settings.sdCustomHeight, fallback.height)

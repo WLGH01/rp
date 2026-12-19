@@ -204,6 +204,11 @@ export const createLlmProxyHandler = ({ config, dataRepo }) => {
             if (!apiKey) return sendJson(req, res, config, 400, { ok: false, error: '当前提供商未配置 API Key' });
 
             const upstreamPayload = body?.payload && typeof body.payload === 'object' ? body.payload : {};
+            // 兼容仍在使用旧版前端的客户端。
+            if (/^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/openai\/chat\/completions$/i.test(targetUrl)) {
+                delete upstreamPayload.frequency_penalty;
+                delete upstreamPayload.presence_penalty;
+            }
             const isStream = Boolean(upstreamPayload.stream);
             const controller = new AbortController();
             const timeoutMs = Math.max(15_000, Math.min(600_000, Number(body?.timeoutMs) || DEFAULT_TIMEOUT_MS));

@@ -1452,9 +1452,16 @@
                                                     class="w-full rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-mono">
                                             </div>
                                             <div class="rounded-xl bg-gray-50 p-2.5 border border-gray-100 col-span-2">
-                                                <label class="block font-bold text-gray-500 mb-1">最大输出 Token（留空不限制）</label>
+                                                <label class="block font-bold text-gray-500">期望正文字数（所有聊天模型）
+                                                    <input :value="settings.replyLength ?? ''" @change="updateReplyLength($event.target)"
+                                                        type="number" min="1" step="1" inputmode="numeric" placeholder="留空按预设或本轮要求"
+                                                        class="mt-1 w-full rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-normal">
+                                                </label>
+                                            </div>
+                                            <div class="rounded-xl bg-gray-50 p-2.5 border border-gray-100 col-span-2">
+                                                <label class="block font-bold text-gray-500 mb-1">最大输出 Token（留空由接口决定）</label>
                                                 <input :value="settings.maxTokens ?? ''" @change="updatePresetSamplingField('maxTokens', $event.target.value)"
-                                                    type="number" min="1" max="31999" step="64" placeholder="未设置（不限制）"
+                                                    type="number" min="1" max="31999" step="64" placeholder="接口默认"
                                                     class="w-full rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-mono">
                                             </div>
                                         </div>
@@ -2815,13 +2822,7 @@
                                             这里再摆一个语义比例会与之冲突，故官方方式下隐藏。 -->
                                             <fieldset v-if="!isNaiOfficialProvider">
                                                 <legend class="studio-label mb-2">生图比例</legend>
-                                                <custom-select v-if="isNaiProvider" v-model="settings.imageSize" :options="imageSizeOptions"></custom-select>
-                                                <div v-else class="studio-ratios">
-                                                    <label v-for="size in imageSizeOptions.slice(0, 3)" :key="size.value">
-                                                        <input type="radio" v-model="settings.imageSize" :value="size.value" class="sr-only">
-                                                        <span><i :data-ratio="size.value"></i>{{ size.value }}</span>
-                                                    </label>
-                                                </div>
+                                                <custom-select v-model="settings.imageSize" :options="imageSizeOptions"></custom-select>
                                             </fieldset>
                                             <div v-if="isSdProvider">
                                                 <!-- SD 分辨率：可切到自定义宽高，按比例出图 -->
@@ -4697,6 +4698,15 @@
                     </div>
 
                     <!-- 采样参数摘要栏 + 展开直调 -->
+                    <div class="rounded-xl border border-gray-100 bg-gray-50/80 px-3.5 py-2.5 text-xs">
+                        <label class="flex flex-wrap items-center justify-between gap-2 font-semibold text-gray-700">
+                            期望正文字数
+                            <input :value="settings.replyLength ?? ''" @change="updateReplyLength($event.target)"
+                                type="number" min="1" step="1" inputmode="numeric" placeholder="留空按预设或本轮要求"
+                                class="h-8 w-48 max-w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-normal">
+                        </label>
+                        <p class="mt-1 leading-relaxed text-gray-500">所有聊天模型共用，切换预设后保留。本轮明确指定篇幅时优先按本轮要求。思考、插图标签和状态栏不计入正文，实际长度仍受模型和最大输出 Token 限制。</p>
+                    </div>
                     <div class="rounded-xl border border-gray-100 bg-gray-50/80 px-3.5 py-2.5">
                         <div class="flex flex-wrap items-center justify-between gap-2">
                             <div class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-gray-500">
@@ -4728,8 +4738,8 @@
                                     class="h-8 rounded-lg border border-gray-200 bg-white px-2.5 font-mono text-xs text-gray-800 focus:border-primary-400 focus:outline-none">
                             </label>
                             <label class="flex flex-col gap-1">
-                                <span class="text-[11px] font-semibold text-gray-500">最大输出</span>
-                                <input type="number" step="256" min="1" max="32000" :value="settings.maxTokens ?? ''" placeholder="不限制"
+                                <span class="text-[11px] font-semibold text-gray-500">最大输出 Token</span>
+                                <input type="number" step="256" min="1" max="32000" :value="settings.maxTokens ?? ''" placeholder="接口默认"
                                     @change="updatePresetSamplingField('maxTokens', $event.target.value)"
                                     class="h-8 rounded-lg border border-gray-200 bg-white px-2.5 font-mono text-xs text-gray-800 focus:border-primary-400 focus:outline-none">
                             </label>

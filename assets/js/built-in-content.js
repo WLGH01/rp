@@ -194,7 +194,12 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     };
 
     const replyToolInstruction = '需通过 `output_reply` 工具提交回复，不要用普通正文代替工具调用。';
-    const buildNextResponsePrompt = ({ autoImageGenEnabled = false, autoVoiceEnabled = false, cotEnabled = false, imageGenCount = 1, imageProvider = '', imageModel = '', imageTagBudget, imageWorldbookVersion = 'modified', memoryEnabled = false, uiTemplateEnabled = false, storyPanelsEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
+    const normalizeReplyLength = value => {
+        const n = typeof value === 'string' ? Number(value) : value;
+        return Number.isSafeInteger(n) && n > 0 ? n : null;
+    };
+    const buildNextResponsePrompt = ({ autoImageGenEnabled = false, autoVoiceEnabled = false, cotEnabled = false, imageGenCount = 1, imageProvider = '', imageModel = '', imageTagBudget, imageWorldbookVersion = 'modified', memoryEnabled = false, uiTemplateEnabled = false, storyPanelsEnabled = false, useThinkingTag = false, writingStylePrompt = '', replyLength = null } = {}) => {
+        const target = normalizeReplyLength(replyLength);
         const analysisTag = useThinkingTag ? 'thinking' : 'cot';
         const excludedLengthItems = [
             '原生思考',
@@ -215,6 +220,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
                 )
                 : '',
             String(writingStylePrompt || '').trim(),
+            target ? `本轮纯剧情正文目标约 ${target} 字。若用户本轮明确指定篇幅，以本轮要求为准。思考、插图标签、状态栏和其他附加内容不计入正文。` : '',
             '按系统中当前启用的人称、时间戳、NSFW及输出格式执行。',
             `字数口径：若预设或用户输入指定了回复字数/篇幅要求，该字数仅指纯剧情正文，完全不包含${excludedLengthItems}及其他系统格式标签；不得用思考、分析或标签抵扣正文字数。`,
             autoImageGenEnabled
@@ -1384,6 +1390,7 @@ image###英文Tag###
     const prompts = Object.freeze({
         buildImageTagBudget,
         normalizeImageGenCount,
+        normalizeReplyLength,
         buildActiveToolSystemPrompt,
         buildAutoImageGenPrompt,
         buildAutoVoicePrompt,

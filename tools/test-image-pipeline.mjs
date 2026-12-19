@@ -978,7 +978,24 @@ assertEqual('窄图未超总面积时保留长边', dims(lbParams({ langbaiCusto
 assertEqual('切回官方保留自定义尺寸与步数', dims(lbParams({ imageProvider: 'novelai-official' })), [2048, 1536, 44]);
 assertEqual('小图七档', naiOff.LANGBAI_RESOLUTIONS.map(x => x.value),
     ['832x1216', '1216x832', '1024x1024', '768x1344', '1344x768', '704x1408', '1408x704']);
+for (const customEnabled of [true, false]) {
+    const settings = { imageProvider: 'langbai', langbaiResolution: '512x768', langbaiCustomSizeEnabled: customEnabled,
+        langbaiCustomWidth: 512, langbaiCustomHeight: 768 };
+    const normalize = vm.runInNewContext('(' + appSource.match(/const normalizeLangbaiSettings = ([\s\S]+?\n        \});/)[1] + ')',
+        { settings, naiOfficialUtils: naiOff });
+    normalize();
+    normalize();
+    assertEqual('迁移旧画布保留自定义开关 ' + customEnabled, settings.langbaiCustomSizeEnabled, customEnabled);
+    assertEqual('迁移后实际画布 ' + customEnabled, naiOff.resolveNaiOfficialSize(settings),
+        customEnabled ? { width: 512, height: 768 } : { width: 832, height: 1216 });
+}
+assertTrue('生图比例选择器展示所有尺寸', indexSource.includes('<custom-select v-model="settings.imageSize" :options="imageSizeOptions"'));
 for (const item of naiOff.LANGBAI_RESOLUTIONS) {
+    for (const imageProvider of ['stable-diffusion', 'comfyui']) {
+        assertEqual(imageProvider + ' 比例 ' + item.name,
+            imageUtils.resolveSdSize({ imageProvider, imageSize: item.name, sdCustomSizeEnabled: imageProvider === 'comfyui',
+                sdCustomWidth: 512, sdCustomHeight: 512 }), { width: item.width, height: item.height });
+    }
     const gateway = imageUtils.buildNaiGatewayJobParams(new URLSearchParams({ size: item.name }), 'cat');
     assertEqual('网关明确发送宽高 ' + item.value, [gateway.width, gateway.height], [item.width, item.height]);
     assertEqual('官方预设 ' + item.value, naiOff.resolveNaiOfficialSize({ naiOfficialResolution: item.value }),
@@ -1664,6 +1681,33 @@ assertTrue('顺序处理且逐张让出主线程', appJs.includes('for (const it
 const cardUtils = sandbox.window.RPHubCardUtils;
 assertTrue('core-utils 导出 RPHubCardUtils', Boolean(cardUtils));
 
+section('美化卡的临时 HTML 保护、解包和生图顺序');
+{
+    const getImageTagRegex = sandbox.window.RPHubUtils.getImageTagRegex;
+    const rules = [
+        { name: 'NAI画图正则', regex: getImageTagRegex().toString(),
+            replacement: '<div data-image-request="test?tag=$1"></div>' },
+        { name: '保护', regex: '^([\\s\\S]*class="panel"[\\s\\S]*)$', replacement: '<html data-guard="panel">$1</html>' },
+        { name: '解包', regex: '^<html data-guard="panel">([\\s\\S]*)</html>$', replacement: '$1' },
+        { name: '外壳', regex: '^(?![\\s\\S]*<div class="panel")([\\s\\S]+)$',
+            replacement: '<div class="panel"><style>.panel{color:blue}</style>$1</div>' }
+    ];
+    const helpers = appSource.slice(appSource.indexOf('const replaceMatched ='), appSource.indexOf('const mvu = window.RPHubMvu'));
+    const process = appSource.slice(appSource.indexOf('const processRegex ='), appSource.indexOf('const memoryCitationLabels ='));
+    const render = vm.runInNewContext(helpers + process + '\nprocessRegex', {
+        regexScripts: { value: rules }, getImageTagRegex, imageUtils, cardUtils, console,
+        replaceUserNamePlaceholder: s => s, filterBlockedStyleText: s => s,
+        voiceRegexName: 'voice', voiceSfxRegexName: 'sfx', voiceCleanupRegexName: 'cleanup'
+    });
+    const options = { isDisplay: true, role: 'assistant' };
+    const html = render('山间\nimage###forest, sky###\n湖边\nimage###lake###\n结束', options);
+    assertEqual('两张图均转换为图片请求', html.match(/data-image-request/g)?.length, 2);
+    assertTrue('保留美化样式，正文不再误入 iframe', html.includes('<style>') && !/<html|image###/.test(html));
+    assertEqual('已美化的正文不会被重复包裹', render(html, options), html);
+    const code = render('正文\n' + '\x60\x60\x60\nimage###example###\n\x60\x60\x60', options);
+    assertTrue('代码示例仍不触发生图', !code.includes('data-image-request'));
+}
+
 section('17) 生图风格预设：命名、显示、取值');
 const cuteArtists = 'artist:cute, soft lighting, pastel colors';
 const stylePreset = cardUtils.upsertImageStylePreset([], { name: '可爱风格', artists: cuteArtists });
@@ -1827,7 +1871,17 @@ assertTrue('预设被删后 imageStyle 收敛回 custom',
     settings.imageProvider = 'novelai-official';
     settings.naiOfficialModel = 'nai-diffusion-5-full';
     await vue.nextTick();
-    assertEqual('V4.5 网关与 V5 官方共享正负词', [settings.customImageArtists, settings.naiOfficialNegativePrompt], ['artist A', 'NAI default']);
+    assertEqual('旧配置缺少官方负面词字段时使用已选预设', [settings.customImageArtists, settings.naiOfficialNegativePrompt], ['artist A', 'NAI default']);
+    state.styleNegative.value = 'official only';
+    await vue.nextTick();
+    settings.imageProvider = 'novelai';
+    await vue.nextTick();
+    assertEqual('网关保留独立负面词', state.styleNegative.value, 'NAI default');
+    state.styleNegative.value = 'gateway only';
+    await vue.nextTick();
+    settings.imageProvider = 'novelai-official';
+    await vue.nextTick();
+    assertEqual('切回官方不会被网关负面词覆盖', state.styleNegative.value, 'official only');
     settings.imageProvider = 'stable-diffusion';
     for (const arch of ['xl', 'anima', 'krea']) {
         settings.sdUiPreset = arch;
@@ -2151,6 +2205,11 @@ registerTags('image###next###\nimage###extra2###');
 assertEqual('期望 1 张时流式和完整回复仍登记所有不同标签', [...liveTags], ['first', 'extra', 'next', 'extra2']);
 registerTags('image###intro1###\nimage###intro2###');
 assertTrue('保留角色开场白已有的多张插图', liveTags.has('intro1') && liveTags.has('intro2'));
+registerTags('Image###forest###');
+registerTags('IMAGE###sky###');
+registerTags('IMAGE###incomplete');
+assertTrue('不同大小写的完整标签均可自动生图，半截标签继续等待',
+    liveTags.has('forest') && liveTags.has('sky') && !liveTags.has('incomplete'));
 
 section('Nai2API 仅保留两款 Full，旧预设和旧卡片不再提交 Medium');
 const gatewayModels = ['nai-diffusion-4-5-full', 'nai-diffusion-5-full'];
