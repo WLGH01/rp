@@ -117,6 +117,7 @@ try {
         }
     });
     const langbaiImage = await nai.extractNaiOfficialImage(langbai.arrayBuffer, langbai.contentType);
+    assertTrue('返回可记录的下载耗时', Number.isFinite(langbai.downloadMs) && langbai.downloadMs >= 0);
     assertEqual('中转 ZIP 解图', langbaiImage.kind, 'zip');
     const relay = (await (await fetch(base + '/__requests')).json()).find(r => r.kind === 'generate');
     assertEqual('中转鉴权、模型和步数', [relay.token, relay.model, relay.steps], ['lb_nai_mock', 'nai-diffusion-5-full-medium', 14]);

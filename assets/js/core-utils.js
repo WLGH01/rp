@@ -2332,6 +2332,13 @@ window.RPHubUtils = {
 
 // --- Application configuration ---
 (function () {
+    const naiSizes = [
+        ['竖图', 832, 1216], ['横图', 1216, 832], ['方图', 1024, 1024],
+        ['竖屏', 768, 1344], ['横屏', 1344, 768],
+        ['长竖图', 704, 1408], ['长横图', 1408, 704]
+    ].map(([name, width, height]) => ({
+        name, value: width + 'x' + height, label: name + ' ' + width + '×' + height, width, height, free: true
+    }));
     window.RPHubConfig = Object.freeze({
         systemRegexNames: Object.freeze(['NAI画图正则', '语音朗读正则', '语音语气词正则', '语音标记清理']),
         systemWorldInfoNames: Object.freeze(['自动生图', '生图Tag词典', '自动语音']),
@@ -2476,9 +2483,7 @@ window.RPHubUtils = {
             // ImagePreset.calculate_cost：is_opus and steps <= 28 and 像素 <= 1024*1024。
             // 因此 1MP 及以下免费，超过 1MP 的（如 1024×1536、1472×1472、1088×1920）会扣 Anlas。
             novelaiOfficialResolutions: Object.freeze([
-                { value: '832x1216', label: '竖图 832×1216（1.01MP）', width: 832, height: 1216, free: true },
-                { value: '1216x832', label: '横图 1216×832（1.01MP）', width: 1216, height: 832, free: true },
-                { value: '1024x1024', label: '方图 1024×1024（1.00MP）', width: 1024, height: 1024, free: true },
+                ...naiSizes,
                 { value: '640x640', label: '小方图 640×640', width: 640, height: 640, free: true },
                 { value: '512x768', label: '小竖图 512×768', width: 512, height: 768, free: true },
                 { value: '768x512', label: '小横图 768×512', width: 768, height: 512, free: true },
@@ -2513,17 +2518,10 @@ window.RPHubUtils = {
             ]),
             // ComfyUI 默认端口；仅作为输入框占位提示，不预置任何地址。
             comfyDefaultPort: 8188,
-            imageSizes: Object.freeze([
-                { value: '竖图', label: '竖图' },
-                { value: '横图', label: '横图' },
-                { value: '方图', label: '方图' }
-            ]),
-            // 尺寸像素：NovelAI 与 SD 共用同一套映射，避免两套尺寸语义。
-            imageSizePixels: Object.freeze({
-                '竖图': { width: 832, height: 1216 },
-                '横图': { width: 1216, height: 832 },
-                '方图': { width: 1024, height: 1024 }
-            }),
+            naiSmallSizes: Object.freeze(naiSizes),
+            imageSizes: Object.freeze(naiSizes.map(({ name, label }) => ({ value: name, label }))),
+            imageSizePixels: Object.freeze(Object.fromEntries(naiSizes.map(({ name, width, height }) =>
+                [name, { width, height }]))),
             // SD 自定义分辨率预设：宽高都取 8 的倍数（sdapi 的硬性要求），
             // 总像素量贴着 SDXL 原生档（约 1M）上下浮动，兼顾比例与显存。
             sdSizePresets: Object.freeze([
@@ -3386,6 +3384,11 @@ window.RPHubUtils = {
     const buildNaiGatewayJobParams = (searchParams, backendTag, activeModel) => {
         const params = Object.fromEntries(searchParams.entries());
         if (window.RPHubBuiltinContent.isNaiMedium(params.model)) params.model = normalizeNaiGatewayModel(activeModel);
+        const dims = sizeTable()[params.size];
+        if (dims?.width) {
+            Object.assign(params, dims);
+            params.size = dims.width === dims.height ? '方图' : dims.width > dims.height ? '横图' : '竖图';
+        }
         return { ...params, tag: normalizePromptText(backendTag) };
     };
 
@@ -3863,13 +3866,13 @@ window.RPHubUtils = {
 
     // Langbai 小图按模型收固定点数。界面与发包共用这套限制，旧预设也不能绕过。
     const LANGBAI_MAX_STEPS = 28;
-    const LANGBAI_SIZE_LIMITS = Object.freeze({ min: 64, max: 1024, step: 64 });
-    const LANGBAI_RESOLUTIONS = Object.freeze([
-        ['小竖图', 512, 768], ['小横图', 768, 512], ['小方图', 512, 512],
-        ['方图', 640, 640], ['竖图', 704, 1024], ['横图', 1024, 704], ['方图', 1024, 1024]
-    ].map(([label, width, height]) => ({
-        value: width + 'x' + height, label: label + ' ' + width + '×' + height, width, height
-    })));
+    const LANGBAI_SIZE_LIMITS = Object.freeze({ min: 64, max: 2048, step: 64 });
+    const LANGBAI_RESOLUTIONS = window.RPHubConfig.uiOptions.naiSmallSizes;
+    const fitLangbaiSize = (width, height) => {
+        const scale = Math.min(1, Math.sqrt(1048576 / (width * height)));
+        const fit = n => Math.max(64, Math.floor(n * scale / 64) * 64);
+        return { width: fit(width), height: fit(height) };
+    };
     // 来自 /api/public/models 的小图参考价，实际报价优先使用 request-price。
     const LANGBAI_BASE_POINTS = Object.freeze({
         'nai-diffusion-4-5-full': 10, 'nai-diffusion-4-5-curated': 10,
@@ -3960,10 +3963,10 @@ window.RPHubUtils = {
         if (settings.imageProvider === 'langbai') {
             const preset = LANGBAI_RESOLUTIONS.find(item => item.value === settings.langbaiResolution)
                 || LANGBAI_RESOLUTIONS[0];
-            return settings.langbaiCustomSizeEnabled === true ? {
-                width: normalizeLangbaiDimension(settings.langbaiCustomWidth, preset.width),
-                height: normalizeLangbaiDimension(settings.langbaiCustomHeight, preset.height)
-            } : { width: preset.width, height: preset.height };
+            return settings.langbaiCustomSizeEnabled === true ? fitLangbaiSize(
+                normalizeLangbaiDimension(settings.langbaiCustomWidth, preset.width),
+                normalizeLangbaiDimension(settings.langbaiCustomHeight, preset.height)
+            ) : { width: preset.width, height: preset.height };
         }
         const presets = uiOptions.novelaiOfficialResolutions || [];
         const fallback = presets[0] || { width: 832, height: 1216 };
@@ -4400,9 +4403,11 @@ window.RPHubUtils = {
 
             if (response.ok) {
                 try {
+                    const downloadStart = Date.now();
                     const buffer = await readOkBody(response);
+                    const downloadMs = Math.max(0, Date.now() - downloadStart);
                     return {
-                        outcome: 'ok',
+                        outcome: 'ok', downloadMs,
                         arrayBuffer: buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
                         contentType: response.headers?.get?.('content-type') || ''
                     };
@@ -4432,7 +4437,7 @@ window.RPHubUtils = {
     // 报错重试机制：HTTP 408/429/5xx、请求超时、网络中断都按「重试间隔」重试，
     // 默认只重试 2 次（3s / 5s），可在设置页改；401/402/400 这类重试也不会变的错误直接抛。
     // fetch / sleep 可注入（便于测试）；onProgress(percent) 报下载进度，onRetry(info) 报重试。
-    // 返回 { arrayBuffer, contentType }。
+    // 返回 { arrayBuffer, contentType, downloadMs }。
     const fetchNaiOfficialImageBytes = async ({
         baseUrl,
         token,
@@ -4453,7 +4458,7 @@ window.RPHubUtils = {
         for (let attempt = 0; ; attempt += 1) {
             const result = await runNaiOfficialImageAttempt({ url, token, payload, doFetch, onProgress, timeoutMs });
             if (result.outcome === 'ok') {
-                return { arrayBuffer: result.arrayBuffer, contentType: result.contentType };
+                return { arrayBuffer: result.arrayBuffer, contentType: result.contentType, downloadMs: result.downloadMs };
             }
 
             const retryable = result.outcome === 'network' || isNaiOfficialRetryableStatus(result.status);

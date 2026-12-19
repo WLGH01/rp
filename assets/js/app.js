@@ -716,10 +716,10 @@ const app = createApp({
             langbaiToken: '',
             langbaiModel: 'nai-diffusion-5-full',
             langbaiSteps: 28,
-            langbaiResolution: '512x768',
+            langbaiResolution: '832x1216',
             langbaiCustomSizeEnabled: false,
-            langbaiCustomWidth: 512,
-            langbaiCustomHeight: 768,
+            langbaiCustomWidth: 832,
+            langbaiCustomHeight: 1216,
             naiOfficialModel: 'nai-diffusion-5-full',
             // 分辨率档位：默认选竖图 832×1216（1MP 以内，Opus 免费）。
             naiOfficialResolution: '832x1216',
@@ -982,11 +982,22 @@ const app = createApp({
         const nativeCustomHeight = nativeImageSetting('CustomHeight');
         const normalizeLangbaiSettings = () => {
             settings.langbaiSteps = naiOfficialUtils.normalizeLangbaiSteps(settings.langbaiSteps);
-            if (!naiOfficialUtils.LANGBAI_RESOLUTIONS.some(item => item.value === settings.langbaiResolution)) {
-                settings.langbaiResolution = '512x768';
+            const legacy = { '512x768': '832x1216', '704x1024': '832x1216', '768x512': '1216x832',
+                '1024x704': '1216x832', '512x512': '1024x1024', '640x640': '1024x1024' };
+            if (legacy[settings.langbaiResolution]) {
+                settings.langbaiResolution = legacy[settings.langbaiResolution];
+                if (settings.langbaiCustomWidth === 512 && settings.langbaiCustomHeight === 768) {
+                    settings.langbaiCustomSizeEnabled = false;
+                    [settings.langbaiCustomWidth, settings.langbaiCustomHeight] = settings.langbaiResolution.split('x').map(Number);
+                }
             }
-            settings.langbaiCustomWidth = naiOfficialUtils.normalizeLangbaiDimension(settings.langbaiCustomWidth, 512);
-            settings.langbaiCustomHeight = naiOfficialUtils.normalizeLangbaiDimension(settings.langbaiCustomHeight, 768);
+            if (!naiOfficialUtils.LANGBAI_RESOLUTIONS.some(item => item.value === settings.langbaiResolution)) {
+                settings.langbaiResolution = '832x1216';
+            }
+            const size = naiOfficialUtils.resolveNaiOfficialSize({ imageProvider: 'langbai', langbaiCustomSizeEnabled: true,
+                langbaiCustomWidth: settings.langbaiCustomWidth, langbaiCustomHeight: settings.langbaiCustomHeight });
+            settings.langbaiCustomWidth = size.width;
+            settings.langbaiCustomHeight = size.height;
         };
         const naiOfficialSamplerOptions = computed(() => (window.RPHubConfig?.uiOptions?.novelaiOfficialSamplers || []).map(name => ({
             value: name,
@@ -7804,7 +7815,7 @@ let removedProviderConfigCleared = false;
             });
             const { width, height } = naiOfficialSize.value;
 
-            const { arrayBuffer, contentType } = await naiOfficialUtils.fetchNaiOfficialImageBytes({
+            const { arrayBuffer, contentType, downloadMs } = await naiOfficialUtils.fetchNaiOfficialImageBytes({
                 baseUrl,
                 token,
                 payload,
@@ -7824,6 +7835,7 @@ let removedProviderConfigCleared = false;
                 }
             });
 
+            const receivedAt = performance.now();
             onProgress?.({ status: 'running', generationProgress: { percent: 78 } });
             const image = await naiOfficialUtils.extractNaiOfficialImage(arrayBuffer, contentType);
             if (baseUrl === langbaiBaseUrl && isLangbaiProvider.value && token === naiOfficialToken()
@@ -7833,6 +7845,7 @@ let removedProviderConfigCleared = false;
             // 直接转成 data URL：官方这是单张图，交给现有渲染/归档链路（与 SD 的 base64 同型）。
             return {
                 imageUrl: naiOfficialUtils.bytesToPngDataUrl(image.data),
+                receivedAt, downloadMs, bytes: arrayBuffer.byteLength,
                 width,
                 height,
                 model: payload.model,
@@ -8058,6 +8071,8 @@ let removedProviderConfigCleared = false;
                 if (isNaiOfficialProvider.value) {
                     const tags = backendTag;
                     const provider = settings.imageProvider;
+                    const userId = serverAuth.user?.id;
+                    const queuedAt = performance.now();
                     const job = await naiOfficialImageQueue.run(
                         () => {
                             if (settings.imageProvider !== provider) throw new Error('排队期间已切换生图服务，请重新生成');
@@ -8072,6 +8087,11 @@ let removedProviderConfigCleared = false;
                             })
                         }
                     );
+                    if (userId === serverAuth.user?.id) recordNaiTiming({
+                        at: Date.now(), provider: provider === 'langbai' ? 'Langbai' : 'NovelAI',
+                        generationMs: Math.max(0, Math.round(job.receivedAt - queuedAt) - job.downloadMs),
+                        downloadMs: job.downloadMs, bytes: job.bytes, ok: true
+                    });
                     const finished = {
                         status: 'done',
                         imageUrl: job.imageUrl,

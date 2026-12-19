@@ -969,17 +969,23 @@ const lb = { imageProvider: 'langbai', langbaiModel: 'nai-diffusion-5-full',
     naiOfficialCustomWidth: 2048, naiOfficialCustomHeight: 1536, naiOfficialSteps: 44 };
 const lbParams = patch => naiOff.buildNaiOfficialPayload({ settings: { ...lb, ...patch } }).parameters;
 const dims = p => [p.width, p.height, p.steps];
-assertEqual('默认小竖图，不继承官方超大设置', dims(lbParams({})), [512, 768, 28]);
-assertEqual('旧预设超大档位与步数不越界', dims(lbParams({ langbaiResolution: '1920x1088', langbaiSteps: 200 })), [512, 768, 28]);
-assertEqual('自定义两边均封顶', dims(lbParams({ langbaiCustomSizeEnabled: true, langbaiCustomWidth: 2048,
+assertEqual('默认小竖图，不继承官方超大设置', dims(lbParams({})), [832, 1216, 28]);
+assertEqual('旧预设超大档位与步数不越界', dims(lbParams({ langbaiResolution: '1920x1088', langbaiSteps: 200 })), [832, 1216, 28]);
+assertEqual('超限方图按总面积缩小', dims(lbParams({ langbaiCustomSizeEnabled: true, langbaiCustomWidth: 2048,
     langbaiCustomHeight: 4096, langbaiSteps: 23 })), [1024, 1024, 23]);
-assertEqual('窄图也限制长边', dims(lbParams({ langbaiCustomSizeEnabled: true, langbaiCustomWidth: 320,
-    langbaiCustomHeight: 2048, langbaiSteps: 1 })), [320, 1024, 1]);
+assertEqual('窄图未超总面积时保留长边', dims(lbParams({ langbaiCustomSizeEnabled: true, langbaiCustomWidth: 320,
+    langbaiCustomHeight: 2048, langbaiSteps: 1 })), [320, 2048, 1]);
 assertEqual('切回官方保留自定义尺寸与步数', dims(lbParams({ imageProvider: 'novelai-official' })), [2048, 1536, 44]);
+assertEqual('小图七档', naiOff.LANGBAI_RESOLUTIONS.map(x => x.value),
+    ['832x1216', '1216x832', '1024x1024', '768x1344', '1344x768', '704x1408', '1408x704']);
 for (const item of naiOff.LANGBAI_RESOLUTIONS) {
+    const gateway = imageUtils.buildNaiGatewayJobParams(new URLSearchParams({ size: item.name }), 'cat');
+    assertEqual('网关明确发送宽高 ' + item.value, [gateway.width, gateway.height], [item.width, item.height]);
+    assertEqual('官方预设 ' + item.value, naiOff.resolveNaiOfficialSize({ naiOfficialResolution: item.value }),
+        { width: item.width, height: item.height });
     const { width, height } = lbParams({ langbaiResolution: item.value });
     assertTrue('小图预设 ' + item.value, width === item.width && height === item.height
-        && [width, height].every(n => n % 64 === 0 && n > 0 && n <= 1024));
+        && [width, height].every(n => n % 64 === 0 && n > 0) && width * height <= 1048576);
 }
 const lbSaved = { ...lb, langbaiResolution: '768x512', langbaiSteps: 17 };
 const lbProfile = imageUtils.captureImageProfile(lbSaved);
@@ -999,7 +1005,7 @@ const lbMock = async (url, { method, headers, body }) => {
     walletPaths.push([url, method]);
     assertEqual('授权头独立', headers.Authorization, 'Bearer lb_nai_mock');
     if (body) {
-        assertEqual('报价使用生效参数', dims(JSON.parse(body).parameters), [512, 768, 14]);
+        assertEqual('报价使用生效参数', dims(JSON.parse(body).parameters), [832, 1216, 14]);
         assertTrue('询价不发用户提示词', !body.includes('secret-text'));
     }
     return { ok: true, json: async () => body ? { price: 20 }

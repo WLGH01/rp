@@ -73,3 +73,12 @@ tick();
 assert.equal(rows.value.length, 1);
 assert.equal(JSON.parse(storage.get(key)).length, 1);
 console.log('Nai2API 共享下载、预览、计时、失败处理和定期清理测试通过');
+
+for (const provider of ['NovelAI', 'Langbai']) {
+    record({ at: Date.now(), provider, generationMs: 1250, downloadMs: 150, bytes: 123, ok: true });
+}
+const reloaded = useHistory(() => 'test').rows.value;
+assert.equal(reloaded[0].provider, 'Langbai');
+assert.equal(reloaded[1].provider, 'NovelAI');
+assert.equal(reloaded[1].downloadMs, 150);
+assert.equal(reloaded[0].generationMs, 1250);

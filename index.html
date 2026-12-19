@@ -2815,10 +2815,11 @@
                                             这里再摆一个语义比例会与之冲突，故官方方式下隐藏。 -->
                                             <fieldset v-if="!isNaiOfficialProvider">
                                                 <legend class="studio-label mb-2">生图比例</legend>
-                                                <div class="studio-ratios">
-                                                    <label v-for="size in imageSizeOptions" :key="size.value">
+                                                <custom-select v-if="isNaiProvider" v-model="settings.imageSize" :options="imageSizeOptions"></custom-select>
+                                                <div v-else class="studio-ratios">
+                                                    <label v-for="size in imageSizeOptions.slice(0, 3)" :key="size.value">
                                                         <input type="radio" v-model="settings.imageSize" :value="size.value" class="sr-only">
-                                                        <span><i :data-ratio="size.value"></i>{{ size.label }}</span>
+                                                        <span><i :data-ratio="size.value"></i>{{ size.value }}</span>
                                                     </label>
                                                 </div>
                                             </fieldset>
@@ -2888,7 +2889,7 @@
                                                     </custom-select>
                                                     <p class="mt-2 text-xs text-gray-400 leading-relaxed">
                                                         实际出图：<span class="font-bold text-teal-700">{{ naiOfficialSizeLabel }}</span>。
-                                                        <span v-if="isLangbaiProvider">仅生成小图，宽和高各不超过 1024 像素。</span>
+                                                        <span v-if="isLangbaiProvider">小图总像素上限为 1,048,576，超出时按比例缩小并对齐到 64 像素。</span>
                                                         <span v-else>标「扣 Anlas」的档位超过 1MP 免费线，非 Opus 或超线都会按 Anlas 计费。</span>
                                                     </p>
                                                 </div>

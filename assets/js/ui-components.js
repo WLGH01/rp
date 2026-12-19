@@ -2607,8 +2607,11 @@
             });
             const showUsageFilters = computed(() => ['overview', 'details'].includes(activeConsoleTab.value));
             const seconds = ms => ms == null ? '—' : (ms / 1000).toFixed(2) + ' 秒';
+            const timingProvider = ref('');
+            const timingRows = computed(() => props.naiTimings.filter(row =>
+                !timingProvider.value || (row.provider || 'Nai2API') === timingProvider.value));
             const naiStats = computed(() => {
-                const rows = props.naiTimings.filter(row => row.ok);
+                const rows = timingRows.value.filter(row => row.ok);
                 const average = key => seconds(rows.length ? rows.reduce((sum, row) => sum + row[key], 0) / rows.length : null);
                 return { count: rows.length, generation: average('generationMs'), download: average('downloadMs') };
             });
@@ -2942,7 +2945,7 @@
             };
             return {
                 consoleTabs,
-                naiStats, seconds,
+                naiStats, seconds, timingProvider, timingRows,
                 visibleTabs,
                 activeConsoleTab,
                 showUsageFilters,
@@ -3107,30 +3110,37 @@
                 </div>
 
                 <template v-if="activeConsoleTab === 'images'">
-                    <section class="summary-card" aria-label="Nai2API 生图耗时">
+                    <div class="list-heading">
+                        <h3>生图耗时 · 本机最近 7 天</h3>
+                        <select v-model="timingProvider" aria-label="筛选生图服务" class="rounded-lg border px-2 py-1 text-sm bg-transparent">
+                            <option value="">全部服务</option>
+                            <option>NovelAI</option><option>Langbai</option><option>Nai2API</option>
+                        </select>
+                    </div>
+                    <section class="summary-card" aria-label="生图耗时">
                         <dl class="summary-facts">
                             <div><dt>成功下载</dt><dd>{{ naiStats.count }}<small>张</small></dd></div>
                             <div><dt>平均生成</dt><dd>{{ naiStats.generation }}</dd></div>
                             <div><dt>平均下载</dt><dd>{{ naiStats.download }}</dd></div>
                         </dl>
-                        <p class="mt-3 text-xs leading-relaxed text-gray-500">生成含排队和轮询。下载包含等待响应和接收原图，不含归档上传。均值只统计成功下载的图片。</p>
+                        <p class="mt-3 text-xs leading-relaxed text-gray-500">生成含排队和重试。NovelAI 和 Langbai 按收到响应头分隔生成与下载。Nai2API 的生成含轮询，下载含等待原图响应。均值仅统计成功图片，不含归档。</p>
                     </section>
-                    <div class="list-heading"><h3>Nai2API · 本机最近 7 天</h3><span>最多 200 条</span></div>
-                    <ol v-if="naiTimings.length" class="list-card">
-                        <li v-for="(row, index) in naiTimings" :key="row.at + '-' + index" class="px-4 py-3 text-sm tabular-nums">
+                    <div class="list-heading"><h3>最近记录</h3><span>所有服务共保留 200 条</span></div>
+                    <ol v-if="timingRows.length" class="list-card">
+                        <li v-for="(row, index) in timingRows" :key="row.at + '-' + index" class="px-4 py-3 text-sm tabular-nums">
                             <div class="flex flex-wrap justify-between gap-1 text-xs text-gray-500">
-                                <time>{{ new Date(row.at).toLocaleString() }}</time>
+                                <time>{{ row.provider || 'Nai2API' }} · {{ new Date(row.at).toLocaleString() }}</time>
                                 <span>{{ row.ok ? (row.bytes / 1048576).toFixed(2) + ' MiB' : '下载未完成' }}</span>
                             </div>
                             <div class="flex flex-wrap gap-x-5 mt-1 font-semibold">
                                 <span>生成 {{ seconds(row.generationMs) }}</span><span>下载 {{ seconds(row.downloadMs) }}</span>
                             </div>
-                            <div v-if="row.ok" class="mt-1 text-xs text-gray-500">
+                            <div v-if="row.ok && row.waitMs != null" class="mt-1 text-xs text-gray-500">
                                 等待响应 {{ seconds(row.waitMs) }} · 接收原图 {{ seconds(row.downloadMs - row.waitMs) }}
                             </div>
                         </li>
                     </ol>
-                    <p v-else class="text-center text-sm text-gray-500 py-6">使用 Nai2API 生成新图后，耗时会显示在这里。</p>
+                    <p v-else class="text-center text-sm text-gray-500 py-6">使用 NovelAI、Langbai 或 Nai2API 生成新图后，耗时会显示在这里。</p>
                 </template>
                 <!-- ==================== Tab 1: 用量概览 ==================== -->
                 <template v-if="activeConsoleTab === 'overview'">
