@@ -3352,6 +3352,7 @@ let removedProviderConfigCleared = false;
         const getActivePresetSet = () => presetSets.value
             .find(item => item.id === activePresetSetId.value) || null;
         const isBuiltinPresetSetActive = computed(() => !!getActivePresetSet()?.builtin);
+        const isTavernPresetActive = computed(() => CHAT_PRESETS.usesTavernLayout(getActivePresetSet()));
         const getPresetSetBoundModels = (set) => {
             if (Array.isArray(set?.boundModels) && set.boundModels.length) return set.boundModels;
             if (set?.boundModel) return [{ model: String(set.boundModel).trim(), providerId: String(set.boundModelProviderId || '').trim() }];
@@ -4770,10 +4771,6 @@ let removedProviderConfigCleared = false;
                         if (!char.createdAt) {
                             // Use a slightly offset timestamp based on index to preserve some order for old cards
                             char.createdAt = Date.now() - (savedChars.length - index) * 1000;
-                            migrated = true;
-                        }
-                        if (Object.prototype.hasOwnProperty.call(char, 'scenario')) {
-                            delete char.scenario;
                             migrated = true;
                         }
                         return char;
@@ -11216,7 +11213,7 @@ let removedProviderConfigCleared = false;
                 const currentTurn = snapshot.turns.length;
                 removeClassicMemoriesFromTurn(currentTurn);
                 await Promise.all([saveClassicMemoriesNow(), saveMemorySettingsNow()]);
-                await generateResponse(startTime, { reuseGeneratingState: true });
+                await generateResponse(startTime, { reuseGeneratingState: true, generationType: 'regenerate' });
             } else {
                 // 如果是 AI 消息，删除它（及之后）然后重新生成
                 confirmAction('确定要重新生成这条消息吗？该楼层的记忆将被清除。', async () => {
@@ -11238,7 +11235,7 @@ let removedProviderConfigCleared = false;
                     removeOrphanedUiTemplateCorrections();
                     await saveConversationMutationNow({ saveTemplateRuntime: uiCleanup.logs > 0 || uiCleanup.blocks > 0 });
                     await saveMemorySettingsNow();
-                    await generateResponse(startTime, { reuseGeneratingState: true });
+                    await generateResponse(startTime, { reuseGeneratingState: true, generationType: 'regenerate' });
                 });
             }
         };
@@ -11403,8 +11400,9 @@ let removedProviderConfigCleared = false;
                 resetActiveToolResultContext();
             }
 
+            const genType = continuationTargetMessage ? 'continue' : options.generationType || 'normal';
             isGenerating.value = true;
-            tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.GENERATION_STARTED, 'normal', {}, false);
+            tavernHelperRuntime?.emit?.(window.RPHubTavernHelper?.TAVERN_EVENTS?.GENERATION_STARTED, genType, {}, false);
             // 工具续写时内容会回填到旧气泡里，这里先占住“已在接收”的状态，
             // 避免底部全局 typing 占位气泡冒出来。
             isReceiving.value = !!continuationTargetMessage;
@@ -11454,12 +11452,15 @@ let removedProviderConfigCleared = false;
             }), postprocessedChatHistory, worldInfoSettings);
 
             // Construct Prompt Parts（若导入的酒馆预设含 {{setvar}}/{{getvar}}/{{// 注释}} 等宏，先按顺序求值再装配）
-            const rawEnabledPresets = presets.value
-                .map(normalizePreset)
-                .filter(p => isPresetEnabled(p) && p.content.trim())
-                .map(p => ({ ...p, content: mvu.render(p.content, mvuAt.value()) }));
+            const tavernLayout = isTavernPresetActive.value;
+            const entries = presets.value.map(normalizePreset);
+            const rawEnabledPresets = (tavernLayout
+                ? CHAT_PRESETS.prepareTavernPrompts(getActivePresetSet().stMeta, entries, genType)
+                : entries.filter(p => isPresetEnabled(p) && p.content.trim()))
+                .map(p => p.marker ? p : { ...p, content: mvu.render(p.content, mvuAt.value()) });
             const latestAssistantMessage = [...chatHistory.value].reverse().find(message => message?.role === 'assistant');
             const enabledPresets = CHAT_PRESETS.evaluateSillyTavernMacros(rawEnabledPresets, {
+                lastGenerationType: genType,
                 lastUserMessage: String(latestUserMessage?.content || ''),
                 lastCharMessage: String(latestAssistantMessage?.content || ''),
                 charName: String(currentCharacter.value?.name || ''),
@@ -11472,11 +11473,12 @@ let removedProviderConfigCleared = false;
                     ...(mvuAt.value() ? { stat_data: JSON.stringify(mvuAt.value()) } : {})
                 }
             });
-            const writingStylePresets = enabledPresets.filter(p => p.name === BUILTIN_PRESETS.writingStyle.name);
-            const cotPresets = enabledPresets.filter(p => p.name === 'COT');
-            const systemPresets = enabledPresets.filter(p => p.name !== 'COT'
+            const groupedPresets = tavernLayout ? [] : enabledPresets;
+            const writingStylePresets = groupedPresets.filter(p => p.name === BUILTIN_PRESETS.writingStyle.name);
+            const cotPresets = groupedPresets.filter(p => p.name === 'COT');
+            const systemPresets = groupedPresets.filter(p => p.name !== 'COT'
                 && (p.role === 'system' || p.name === BUILTIN_PRESETS.writingStyle.name));
-            const messagePresets = enabledPresets.filter(p => p.name !== 'COT'
+            const messagePresets = groupedPresets.filter(p => p.name !== 'COT'
                 && p.name !== BUILTIN_PRESETS.writingStyle.name
                 && (p.role === 'user' || p.role === 'assistant'));
             const systemPresetPrompt = systemPresets
@@ -11525,7 +11527,7 @@ let removedProviderConfigCleared = false;
             const characterPreludePrompt = characterPreludeParts.join('\n\n');
 
             // 6. User Info (Moved to end)
-            systemPromptParts.push(userPrompt);
+            if (!tavernLayout) systemPromptParts.push(userPrompt);
 
             if (activeBranchRollover.summary) {
                 systemPromptParts.push(`${ACP_ROLLOVER_SUMMARY_MARKER}\n${activeBranchRollover.summary}\n\n（以上为本对话早期已归档剧情的连贯总结；紧随其后的对话记录为最近衔接原文，请在此基础上无缝续写。）`);
@@ -11557,25 +11559,17 @@ let removedProviderConfigCleared = false;
                 ...wiGroups.global_note
             ];
 
-            // Base Messages
-            let messages = [
-                {
-                    role: 'system',
-                    content: systemPrompt,
-                    _worldInfoEntries: systemWorldInfo
-                }
-            ];
-
-            let safeTargetLimit = 1;
+            // 酒馆布局先单独构造历史，等聊天正则和本轮附加内容处理完再插入预设。
+            const systemMessage = { role: 'system', content: systemPrompt, _worldInfoEntries: systemWorldInfo };
+            let messages = tavernLayout ? [] : [systemMessage];
             messagePresets.forEach(preset => {
                 messages.push({
                     role: preset.role,
                     content: preset.content
                 });
             });
-            safeTargetLimit += messagePresets.length;
 
-            if (characterPreludePrompt) {
+            if (!tavernLayout && characterPreludePrompt) {
                 messages.push({
                     role: 'user',
                     content: characterPreludePrompt,
@@ -11584,9 +11578,9 @@ let removedProviderConfigCleared = false;
                         ...wiGroups.after_char
                     ]
                 });
-                safeTargetLimit += 1;
             }
 
+            const safeTargetLimit = messages.length;
             // 确保开场白存在 (Double check for First Message)
             // 如果聊天记录为空，或者第一条不是开场白，且角色有开场白，则手动添加
             // 注意：通常 chatHistory 会包含开场白，这里是为了响应用户反馈的强制保险
@@ -11778,6 +11772,15 @@ let removedProviderConfigCleared = false;
                 })
                 .filter(m => String(m.content || '').trim())
             );
+            if (tavernLayout) {
+                // 深度按原始楼层计算。预设、角色和世界书不属于用户聊天记录。
+                messages = messages.map((message, index, array) => message._classicMemory ? message : ({
+                    ...message,
+                    content: processRegex(message.content, {
+                        isPrompt: true, role: message.role, depth: array.length - 1 - index
+                    })
+                })).filter(message => message.content.trim());
+            }
             appendPendingUiTemplateCorrection(messages);
             appendNextResponsePrompt(messages, {
                 cotEnabled: cotPresets.length > 0,
@@ -11793,7 +11796,7 @@ let removedProviderConfigCleared = false;
             // 世界书与其他提示处理完成后，再把召回附在最新用户消息末尾。
             messages = injectContextMessages({
                 messages,
-                worldInfoGroups: wiGroups,
+                worldInfoGroups: tavernLayout ? { ...wiGroups, at_depth: [] } : wiGroups,
                 pinImageRules: isAcpRequest,
                 safeTargetLimit
             });
@@ -11828,7 +11831,7 @@ let removedProviderConfigCleared = false;
                     messages.push({ role: 'user', content: tailUiBlocks });
                 }
             }
-            messages = postprocessContextMessages(messages).map((message, index, array) => ({
+            if (!tavernLayout) messages = postprocessContextMessages(messages).map((message, index, array) => ({
                 ...message,
                 content: processRegex(message.content || '', {
                     isPrompt: true,
@@ -11937,13 +11940,38 @@ let removedProviderConfigCleared = false;
                 }
                 if (requestSignal.aborted) throw createAbortReason();
 
+                if (tavernLayout) {
+                    const character = currentCharacter.value;
+                    const tavernSystem = [systemMessage];
+                    const worldBlock = rows => ({ content: joinContent(rows), _worldInfoEntries: rows });
+                    const blocks = {
+                        personaDescription: { content: userPrompt },
+                        worldInfoBefore: worldBlock(wiGroups.before_char),
+                        charDescription: { content: [character.name, character.description].filter(Boolean).join('\n') },
+                        charPersonality: { content: character.personality },
+                        scenario: { content: character.scenario },
+                        worldInfoAfter: worldBlock(wiGroups.after_char),
+                        dialogueExamples: { content: mesExample }
+                    };
+                    for (const block of Object.values(blocks)) {
+                        block.role = 'system';
+                        block.content = replaceUserNamePlaceholder(block.content)
+                            .replace(/\{\{\s*char\s*\}\}/gi, () => String(character.name || ''));
+                    }
+                    const pinned = isAcpRequest ? wiGroups.at_depth.filter(e =>
+                        e.constant && ['自动生图', '生图Tag词典'].includes(e.comment)) : [];
+                    if (pinned.length) tavernSystem.push({ role: 'system', ...worldBlock(pinned) });
+                    messages = CHAT_PRESETS.assembleTavernMessages({
+                        prompts: enabledPresets, history: messages, blocks, system: tavernSystem,
+                        depthEntries: wiGroups.at_depth.filter(entry => !pinned.includes(entry))
+                    });
+                }
                 // 酒馆助手 (JS-Slash-Runner) 发包前钩子：
                 // 1) GENERATION_AFTER_COMMANDS：供高楼层小总结召回等脚本异步预跑副 API / BM25 检索；
                 // 2) CHAT_COMPLETION_SETTINGS_READY：供历史摘要窗口、高楼层召回、防路由装甲等脚本原地改写发给 API 的 messages 副本；
                 // 3) CHAT_COMPLETION_PROMPT_READY：供只读监听或后置审计脚本读取最终上下文。
                 if (tavernHelperRuntime && settings.tavernHelper?.enabled !== false && window.RPHubTavernHelper?.TAVERN_EVENTS) {
                     const thEvents = window.RPHubTavernHelper.TAVERN_EVENTS;
-                    const genType = continuationTargetMessage ? 'continue' : 'normal';
                     const latestUserText = String(latestUserMessage?.content || '');
                     await tavernHelperRuntime.emitAndWait(
                         thEvents.GENERATION_AFTER_COMMANDS,
@@ -14116,7 +14144,6 @@ let removedProviderConfigCleared = false;
             } else {
                 delete normalizedCharacterData.rating;
             }
-            delete normalizedCharacterData.scenario;
             if (editingCharacter.id !== undefined) {
                 characters.value[editingCharacter.id] = normalizedCharacterData;
             } else {
@@ -15771,6 +15798,8 @@ let removedProviderConfigCleared = false;
                 alternate_greetings: imported.alternate_greetings || [],
                 avatar: avatarUrl || defaultAvatar,
                 personality: imported.personality,
+                scenario: imported.scenario,
+                mes_example: imported.mes_example,
                 creator_notes: imported.creator_notes,
                 worldInfo: imported.worldInfoEntries
                     .map(entry => normalizeWorldInfoEntry({ ...entry, scope: 'character' }))
@@ -18455,7 +18484,7 @@ let removedProviderConfigCleared = false;
             addBatchImportFiles, openBatchCharacterImport, clearBatchImportFiles, closeBatchImportMenu, startBatchCharacterImport,
             createPreset, editPreset, savePreset, deletePreset,
             // 预设集（多预设）：切换 / 另存为 / 重命名 / 删除 / 导出
-            presetSets, activePresetSetId, activePresetSetName, presetSetOptions, isBuiltinPresetSetActive,
+            presetSets, activePresetSetId, activePresetSetName, presetSetOptions, isBuiltinPresetSetActive, isTavernPresetActive,
             showAllBoundModels, selectPresetBoundModels,
             activePresetBoundModels, activePresetBoundModel, activePresetBoundModelProviderId, formatBoundModelChip, removeActivePresetBoundModel, clearActivePresetBoundModel,
             activePresetSamplingSummary, selectPresetSet, savePresetSetAs, renamePresetSet,

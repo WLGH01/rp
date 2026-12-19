@@ -4620,6 +4620,8 @@
                         <div class="flex-1 min-w-0">
                             <div class="mb-1.5 flex flex-wrap items-center gap-2">
                                 <label class="text-xs font-bold uppercase tracking-wide text-gray-500">当前预设</label>
+                                <span v-if="isTavernPresetActive" class="rounded-full bg-teal-50 px-2.5 py-0.5 text-[11px] font-semibold text-teal-700"
+                                    title="按酒馆预设的排列、占位符、注入深度和触发条件组装请求">酒馆兼容 · 自动</span>
                                 <span class="inline-flex items-center gap-1 rounded-full bg-primary-50 px-2.5 py-0.5 text-[11px] font-semibold text-primary-700">
                                     已启用 {{ presetSummaryStats.enabled }} / {{ presetSummaryStats.total }}
                                 </span>

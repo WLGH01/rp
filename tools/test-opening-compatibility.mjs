@@ -114,6 +114,14 @@ test('buildCharacterCardData 导出 alternate_greetings', () => {
     assert.deepEqual(exported.data.alternate_greetings, ['开场一', '开场二']);
 });
 
+test('酒馆占位符所需的场景和示例对话在导入导出后保留', () => {
+    const data = { name: '测试', scenario: '清晨的车站', mes_example: '<START>\n{{char}}: 早。' };
+    const card = cardUtils.parseImportedCharacterCard({ spec: 'chara_card_v2', data });
+    const exported = cardUtils.buildCharacterCardData({ ...card, worldInfo: [] });
+    assert.equal(exported.data.scenario, data.scenario);
+    assert.equal(exported.data.mes_example, data.mes_example);
+});
+
 test('TavernHelper.getCharData 暴露 alternate_greetings', () => {
     const charObj = {
         uuid: 'char-alt-1',

@@ -1288,6 +1288,8 @@ window.RPHubUtils = {
             name: character.name || character.char_name || 'Unknown',
             description: character.description || character.char_persona || '',
             personality: character.personality || '',
+            scenario: String(character.scenario || ''),
+            mes_example: String(character.mes_example || ''),
             first_mes: character.first_mes || '',
             alternate_greetings: alternateGreetings,
             creator_notes: character.creator_notes || character.creatorcomment || character.creator_comment || '',
@@ -1390,6 +1392,8 @@ window.RPHubUtils = {
             name: character.name,
             description: character.description,
             personality: character.personality,
+            ...(character.scenario ? { scenario: character.scenario } : {}),
+            ...(character.mes_example ? { mes_example: character.mes_example } : {}),
             first_mes: character.first_mes,
             ...(alternateGreetings.length > 0 ? { alternate_greetings: alternateGreetings } : {}),
             creator_notes: character.creator_notes || 'Exported from RolePlay Hub',
@@ -1658,7 +1662,7 @@ window.RPHubUtils = {
         if (identifier) out.identifier = identifier;
         if (source.injection_position !== undefined) out.injection_position = Number(source.injection_position) || 0;
         if (source.injection_depth !== undefined) out.injection_depth = Number(source.injection_depth) || 0;
-        if (source.injection_order !== undefined) out.injection_order = Number(source.injection_order) || 100;
+        if (source.injection_order !== undefined) out.injection_order = toFiniteNumber(source.injection_order) ?? 100;
         if (source.system_prompt !== undefined) out.system_prompt = Boolean(source.system_prompt);
         if (source.forbid_overrides !== undefined) out.forbid_overrides = Boolean(source.forbid_overrides);
         if (Array.isArray(source.injection_trigger)) out.injection_trigger = source.injection_trigger.slice();
@@ -1881,6 +1885,7 @@ window.RPHubUtils = {
 
         return list
             .map((item) => {
+                if (item?.marker) return item;
                 const resolved = resolveText(item?.content);
                 if (!String(resolved || '').trim()) return null;
                 return { ...item, content: resolved };
@@ -2107,15 +2112,95 @@ window.RPHubUtils = {
         && data.type === 'rp-hub-preset-set';
 
     // 酒馆把「顺序 + 开关」放在 prompt_order 里，且按角色分别存一份（角色卡 100000/100001…）。
-    // 取最长的那一份作为通用顺序：实测其余几份要么为空，要么是同一套的子集。
+    // 优先使用酒馆全局顺序 100001；老格式没有全局项时沿用最长列表。
     const resolveSillyTavernPromptOrder = (data) => {
         const orders = Array.isArray(data?.prompt_order) ? data.prompt_order : [];
+        const global = orders.find(row => Number(row?.character_id) === 100001 && Array.isArray(row.order) && row.order.length);
+        if (global) return global.order;
         let best = [];
         for (const order of orders) {
             const list = Array.isArray(order?.order) ? order.order : [];
             if (list.length > best.length) best = list;
         }
         return best;
+    };
+
+    // 只依据酒馆元数据识别，RP-HUB 导出的普通预设集也可能标有 source=sillytavern。
+    const usesTavernLayout = set => !!set && !set.builtin && Array.isArray(set.stMeta?.prompt_order);
+    const prepareTavernPrompts = (meta, entries, generationType) => {
+        const order = resolveSillyTavernPromptOrder(meta);
+        const markers = (Array.isArray(meta.extraPrompts) ? meta.extraPrompts : []).filter(p => p?.marker);
+        const byId = new Map([...markers, ...entries].filter(p => p.identifier).map(p => [p.identifier, p]));
+        const seen = new Set();
+        const result = [];
+        const add = (prompt, enabled) => {
+            if (!prompt || seen.has(prompt)) return;
+            seen.add(prompt);
+            const triggers = prompt.injection_trigger;
+            const active = enabled && (!Array.isArray(triggers) || !triggers.length || triggers.includes(generationType));
+            if (prompt.marker) result.push({ ...prompt, enabled: active });
+            else if (active && prompt.content.trim()) result.push(prompt);
+        };
+        for (const item of order) {
+            const prompt = byId.get(item?.identifier);
+            // 普通条目使用界面当前开关，避免重新打开导入后已关闭的条目。
+            add(prompt, prompt?.marker ? (item.enabled ?? prompt.enabled) !== false : prompt?.enabled !== false);
+        }
+        // 手工新增条目没有 identifier。未排入当前列表的酒馆条目仅留在编辑器里。
+        for (const entry of entries) {
+            if (!order.length || !entry.identifier) add(entry, entry.enabled !== false);
+        }
+        // 酒馆明确移出顺序表的占位符不走缺省补齐。
+        if (order.length) for (const marker of markers) add(marker, false);
+        return result;
+    };
+
+    const assembleTavernMessages = ({ prompts, history, blocks, system = [], depthEntries = [] }) => {
+        const relative = [];
+        const slots = new Set();
+        const insertions = new Map();
+        const insert = (index, row, order) => {
+            const at = Math.max(0, index);
+            if (!insertions.has(at)) insertions.set(at, []);
+            insertions.get(at).push({ row, order });
+        };
+        const historyOff = prompts.some(p => p.marker && p.identifier === 'chatHistory' && !p.enabled);
+        const turns = historyOff ? history.filter(m => m.role === 'user' && m._sourceIndexes?.length).slice(-1) : history;
+        for (const p of prompts) {
+            if (p.marker) {
+                slots.add(p.identifier);
+                if (p.identifier === 'chatHistory') relative.push(null);
+                else if (p.enabled && Object.hasOwn(blocks, p.identifier)) {
+                    const block = blocks[p.identifier];
+                    relative.push(['system', 'assistant', 'user'].includes(p.role) ? { ...block, role: p.role } : block);
+                }
+            } else {
+                const row = { role: p.role, content: p.content };
+                if (p.injection_position === 1) {
+                    const depth = Math.max(0, Math.trunc(p.injection_depth ?? 4));
+                    insert(turns.length - depth, row, p.injection_order ?? 100);
+                } else relative.push(row);
+            }
+        }
+        // RP-HUB 世界书深度 0 位于最新发言前。与预设共用原始楼层定位，插入后不再挪动其他锚点。
+        for (const entry of depthEntries) {
+            const depth = Math.max(0, Math.trunc(Number(entry.depth ?? 4) || 0));
+            insert(turns.length - depth - 1, { role: 'system', content: '[' + (entry.comment || 'Entry') + ']\n' + entry.content,
+                _worldInfoEntries: [entry] }, Number(entry.order ?? 100));
+        }
+        const expanded = [];
+        const roleOrder = { assistant: 0, user: 1, system: 2 };
+        for (let i = 0; i <= turns.length; i++) {
+            const group = insertions.get(i) || [];
+            group.sort((a, b) => a.order - b.order || roleOrder[a.row.role] - roleOrder[b.row.role]);
+            for (const item of group) expanded.push(item.row);
+            if (i < turns.length) expanded.push(turns[i]);
+        }
+        if (!slots.has('chatHistory')) relative.push(null);
+        // 部分预设仅提供文本条目，缺省标记在历史前补齐，显式禁用则不补。
+        const fallback = Object.entries(blocks).filter(([key]) => !slots.has(key)).map(([, value]) => value);
+        return [...system, ...relative.flatMap(row => row === null ? [...fallback, ...expanded] : [row])]
+            .filter(row => row && String(row.content ?? '').trim());
     };
 
     const mapSillyTavernParams = (data = {}) => ({
@@ -2133,8 +2218,7 @@ window.RPHubUtils = {
     /**
      * 把一份酒馆预设转成本站的「预设集」内容。
      * 丢弃项：marker 占位（Char Description / Chat History 等由本站自己拼）、空内容条目。
-     * 说明：酒馆的 injection_position / injection_depth（按深度插进聊天历史）本站没有对应能力，
-     * 只按 role 落到 system / user / assistant 三档，顺序按 prompt_order 原样保留。
+     * 排列、标记及深度由请求阶段根据当前历史和生成类型解析。
      */
     const parseSillyTavernPreset = (data, options = {}) => {
         const source = data && typeof data === 'object' ? data : {};
@@ -2233,7 +2317,10 @@ window.RPHubUtils = {
             }
         }
         const stMeta = normalizeStMeta({
-            prompt_order: Array.isArray(source.prompt_order) ? source.prompt_order : [],
+            prompt_order: resolveSillyTavernPromptOrder(source).length ? source.prompt_order : [{
+                character_id: 100001,
+                order: promptList.filter(p => p?.identifier).map(p => ({ identifier: p.identifier, enabled: p.enabled !== false }))
+            }],
             extraPrompts,
             extensions: preservedExtensions
         });
@@ -2352,6 +2439,9 @@ window.RPHubUtils = {
         MAX_TOKENS_UNLIMITED_THRESHOLD,
         clonePresetParams,
         evaluateSillyTavernMacros,
+        usesTavernLayout,
+        prepareTavernPrompts,
+        assembleTavernMessages,
         isRpHubPresetSet,
         isSillyTavernPreset,
         mapSillyTavernParams,

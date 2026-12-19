@@ -226,6 +226,54 @@ assertEqual('role 原样保留', stParsed.prompts.map(p => p.role), ['system', '
 assertEqual('条目名不为空', stParsed.prompts.every(p => String(p.name).trim().length > 0), true);
 assertEqual('内容不为空', stParsed.prompts.every(p => String(p.content).trim().length > 0), true);
 
+section('酒馆预设：自动识别和请求组装');
+{
+    const rows = [
+        { identifier: 'before', content: '{{setvar::flag::ready}}start' },
+        { identifier: 'personaDescription', marker: true },
+        { identifier: 'charDescription', marker: true },
+        { identifier: 'worldInfoAfter', marker: true },
+        { identifier: 'demo', role: 'assistant', content: 'example' },
+        { identifier: 'chatHistory', marker: true },
+        { identifier: 'after', content: 'end {{getvar::flag}} {{lastGenerationType}}' },
+        { identifier: 'extra', role: 'user', content: 'only continue', injection_trigger: ['continue'] },
+        { identifier: 'deep', role: 'assistant', content: 'older', injection_position: 1, injection_depth: 1 },
+        { identifier: 'late', content: 'latest', injection_position: 1, injection_depth: 0 },
+        { identifier: 'zero', content: 'zero', injection_position: 1, injection_depth: 0, injection_order: 0 }
+    ].map(p => ({ name: p.identifier, role: 'system', ...p }));
+    const order = rows.map(p => ({ identifier: p.identifier, enabled: p.identifier !== 'worldInfoAfter' }));
+    const parsed = presets.parsePresetImport({
+        prompts: [...rows, { identifier: 'unused', content: 'not in order' }],
+        prompt_order: [{ character_id: 2, order: [...order, { identifier: 'unused' }] }, { character_id: 100001, order }]
+    });
+    const set = presets.normalizePresetSet({ ...parsed, id: 'imported' });
+    assertTrue('从已有存档自动恢复酒馆模式', presets.usesTavernLayout(set));
+    assertTrue('原生预设和内置预设不使用酒馆排列', !presets.usesTavernLayout({ source: 'sillytavern' })
+        && !presets.usesTavernLayout({ ...set, builtin: true }));
+    const roundtrip = presets.parsePresetImport(presets.toPresetSetExportEntry(set));
+    assertTrue('导出再导入仍自动识别', presets.usesTavernLayout(roundtrip));
+    const assemble = (source, type) => {
+        const plan = presets.prepareTavernPrompts(source.stMeta, source.prompts, type);
+        return presets.assembleTavernMessages({
+            prompts: presets.evaluateSillyTavernMacros(plan, { lastGenerationType: type }),
+            blocks: {
+                personaDescription: { role: 'system', content: 'user info' },
+                charDescription: { role: 'system', content: 'character' },
+                worldInfoAfter: { role: 'system', content: 'disabled' }
+            },
+            history: [{ role: 'assistant', content: 'hello' }, { role: 'user', content: 'now', _sourceIndexes: [1] }]
+        });
+    };
+    assertEqual('保留占位符、角色和历史前后顺序，按深度插入，不多发未排序项', assemble(set, 'normal').map(x => x.role + ':' + x.content),
+        ['system:start', 'system:user info', 'system:character', 'assistant:example', 'assistant:hello',
+            'assistant:older', 'user:now', 'system:zero', 'system:latest', 'system:end ready normal']);
+    assertEqual('续写触发和宏同步', assemble(roundtrip, 'continue').slice(-2).map(x => x.content), ['end ready continue', 'only continue']);
+    set.prompts.find(x => x.identifier === 'demo').enabled = false;
+    assertTrue('以界面开关为准', !assemble(set, 'normal').some(x => x.content === 'example'));
+    const noOrder = presets.parsePresetImport({ prompts: rows, temperature: 1 });
+    assertTrue('无顺序表时从原始条目恢复标记', assemble(noOrder, 'normal').some(x => x.content === 'character'));
+}
+
 section('4b) 酒馆预设：采样参数映射与「不限制」收敛');
 const stParams = stParsed.params;
 assertEqual('temperature 直传', stParams.temperature, 1.08);

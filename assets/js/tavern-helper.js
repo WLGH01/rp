@@ -569,6 +569,9 @@
         };
 
         // --- Preset Helpers ---
+        const promptOrderFor = preset => globalScope.RPHubChatPresets?.resolveSillyTavernPromptOrder?.(preset)
+            ?? preset?.prompt_order?.[0]?.order ?? [];
+        const promptPriority = value => Number.isFinite(Number(value ?? NaN)) ? Number(value) : 100;
         const resolvePresetSet = (presetName = 'in_use') => {
             const sets = safeCall(bridge.getPresetSets, []) || [];
             if (!presetName || presetName === 'in_use') {
@@ -585,9 +588,11 @@
 
             const byId = new Map();
             const allPrompts = [];
+            const addedLocally = new Set();
             const addPromptRow = (raw, isMarkerOrEmpty = false) => {
                 if (!isPlainObject(raw)) return;
                 const id = String(raw.identifier || raw.id || `p-${allPrompts.length}`);
+                if (!raw.identifier && !raw.id) addedLocally.add(id);
                 if (byId.has(id)) return;
                 const row = {
                     id,
@@ -601,10 +606,10 @@
                     forbid_overrides: Boolean(raw.forbid_overrides),
                     injection_position: Number(raw.injection_position) || 0,
                     injection_depth: Number(raw.injection_depth ?? 4) || 0,
-                    injection_order: Number(raw.injection_order ?? 100) || 100,
+                    injection_order: promptPriority(raw.injection_order),
                     injection_trigger: Array.isArray(raw.injection_trigger) ? raw.injection_trigger.slice() : [],
                     position: Number(raw.injection_position) === 1
-                        ? { type: 'in_chat', depth: Number(raw.injection_depth) || 0, order: Number(raw.injection_order ?? 100) || 100 }
+                        ? { type: 'in_chat', depth: Number(raw.injection_depth ?? 4) || 0, order: promptPriority(raw.injection_order) }
                         : { type: 'relative' },
                     _isExtra: isMarkerOrEmpty
                 };
@@ -618,11 +623,7 @@
             // 按 stMeta.prompt_order 排列，保留完整酒馆顺序
             let orderedPrompts = [];
             let orderItems = [];
-            const rawOrders = Array.isArray(stMeta.prompt_order) ? stMeta.prompt_order : [];
-            let bestOrder = [];
-            for (const po of rawOrders) {
-                if (Array.isArray(po?.order) && po.order.length > bestOrder.length) bestOrder = po.order;
-            }
+            const bestOrder = promptOrderFor(stMeta);
             const usedIds = new Set();
             for (const item of bestOrder) {
                 const id = String(item?.identifier || '');
@@ -636,7 +637,10 @@
                 if (usedIds.has(row.identifier)) continue;
                 usedIds.add(row.identifier);
                 orderedPrompts.push(row);
-                orderItems.push({ identifier: row.identifier, enabled: row.enabled === true });
+                // 未排入当前顺序的酒馆条目继续可编辑，脚本读写预设时不要自动启用它们。
+                if (!bestOrder.length || addedLocally.has(row.identifier)) {
+                    orderItems.push({ identifier: row.identifier, enabled: row.enabled === true });
+                }
             }
 
             const params = isPlainObject(set.params) ? set.params : {};
@@ -690,11 +694,7 @@
             const nextPrompts = [];
             const nextExtra = [];
             const orderEnabledMap = new Map();
-            const rawOrders = Array.isArray(nextPreset.prompt_order) ? nextPreset.prompt_order : [];
-            let bestOrder = [];
-            for (const po of rawOrders) {
-                if (Array.isArray(po?.order) && po.order.length > bestOrder.length) bestOrder = po.order;
-            }
+            const bestOrder = promptOrderFor(nextPreset);
             bestOrder.forEach(o => {
                 if (o && o.identifier) orderEnabledMap.set(String(o.identifier), o.enabled === true);
             });
@@ -717,7 +717,7 @@
                 const posType = row.position?.type;
                 const injPos = posType === 'in_chat' ? 1 : (posType === 'relative' ? 0 : (Number(row.injection_position) || 0));
                 const injDepth = posType === 'in_chat' ? (Number(row.position?.depth) || 0) : (Number(row.injection_depth ?? prev?.injection_depth ?? 4) || 0);
-                const injOrder = posType === 'in_chat' ? (Number(row.position?.order ?? 100) || 100) : (Number(row.injection_order ?? prev?.injection_order ?? 100) || 100);
+                const injOrder = promptPriority(posType === 'in_chat' ? row.position?.order : row.injection_order ?? prev?.injection_order);
                 nextPrompts.push({
                     ...(prev || {}),
                     identifier: id || prev?.identifier,
@@ -728,6 +728,7 @@
                     injection_position: injPos,
                     injection_depth: injDepth,
                     injection_order: injOrder,
+                    ...(Array.isArray(row.injection_trigger) ? { injection_trigger: row.injection_trigger.slice() } : {}),
                     ...(row.system_prompt !== undefined ? { system_prompt: Boolean(row.system_prompt) } : {}),
                     ...(row.forbid_overrides !== undefined ? { forbid_overrides: Boolean(row.forbid_overrides) } : {}),
                     ...(prev?.group ? { group: prev.group } : {})

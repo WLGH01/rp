@@ -230,6 +230,17 @@ await api.updatePresetWith('in_use', preset => {
 assert('updatePresetWith 回写预设条目开关', activeSet.prompts.find(p => p.identifier === targetPromptId)?.enabled === !prevEnabled);
 assert('updatePresetWith 回写预设正则启用状态', activeSet.regexScripts.find(r => r.id === 'b1000009-7279-4000-8000-000000000009')?.enabled === true);
 assert('正则变更触发了消息重绘刷新', state.refreshCount >= 1);
+if (!hasRealEclipse) {
+    await api.updatePresetWith('in_use', preset => {
+        const item = preset.prompts.find(p => p.identifier === targetPromptId);
+        item.position = { type: 'in_chat', depth: 0, order: 0 };
+        item.injection_trigger = ['regenerate'];
+        return preset;
+    });
+    const updated = api.getPreset('in_use').prompts.find(p => p.identifier === targetPromptId);
+    assert('预设脚本可回写深度 0、优先级 0 和触发类型',
+        updated.injection_depth === 0 && updated.injection_order === 0 && updated.injection_trigger[0] === 'regenerate');
+}
 
 // Regex API（模拟日月控制台 updateTavernRegexesWith({ type: 'preset', name: 'in_use' })）
 const presetRegexList = api.getTavernRegexes({ type: 'preset', name: 'in_use' });
