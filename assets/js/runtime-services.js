@@ -605,9 +605,9 @@
                 acc.requests++;
                 const quote = window.RPHubUtils?.estimateApiCost?.(record);
                 if (quote) {
-                    const { currency, amount } = quote;
-                    if (!costs.has(currency)) costs.set(currency, { currency, amount: 0, priced: 0, skipped: 0 });
-                    const cost = costs.get(currency);
+                    const { provider, currency, amount } = quote;
+                    if (!costs.has(provider)) costs.set(provider, { provider, currency, amount: 0, priced: 0, skipped: 0 });
+                    const cost = costs.get(provider);
                     if (amount === null) cost.skipped++;
                     else {
                         cost.amount += amount;
@@ -927,6 +927,7 @@
         };
         const recordApiUsage = (usage, meta = {}) => {
             const normalized = normalizeApiUsage(usage);
+            if (Number.isFinite(usage?.cost) && usage.cost >= 0) normalized.reportedCost = usage.cost;
             const record = reactive({
                 id: generateUUID(),
                 timestamp: Date.now(),

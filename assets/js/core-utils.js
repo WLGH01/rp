@@ -305,27 +305,70 @@ const isDeepSeekPeak = timestamp => {
     return date.getUTCDay() % 6 !== 0 && ((hour >= 9 && hour < 12) || (hour >= 14 && hour < 18))
         && !holidayRanges.some(([start, end]) => day >= start && day <= end);
 };
+// https://www.siliconflow.cn/pricing — CNY per million, same order as textRates.
+const siliconRates = new Map([
+    ['deepseek-ai/deepseek-v4.1-flash', [2, .04, 8]],
+    ['deepseek-ai/deepseek-v4-flash', [3, .3, 9]],
+    ['deepseek-ai/deepseek-v4-pro', [12, 1, 24]],
+    ['deepseek-ai/deepseek-v3.2', [4, .4, 6]],
+    ['pro/deepseek-ai/deepseek-v3.2', [4, .4, 6]],
+    ['deepseek-ai/deepseek-v3.1-terminus', [4, .4, 12]],
+    ['qwen/qwen3.8-27b', [3, 3, 12]],
+    ['qwen/qwen3.6-35b-a3b', [1.8, 1.8, 10.8]],
+    ['qwen/qwen3.6-27b', [3, 3, 18]],
+    ['zai-org/glm-5.3-flash', [.8, .23, 2.8]],
+    ['zai-org/glm-5.3', [8, 2, 28]],
+    ['zai-org/glm-5.2', [8, 2, 28]],
+    ['zai-org/glm-4.5-air', [1, 1, 6]],
+    ['thudm/glm-4-32b-0414', [1.89, 1.89, 1.89]],
+    ['thudm/glm-z1-9b-0414', [0, 0, 0]],
+    ['moonshotai/kimi-k2.7-code', [6.5, 1.3, 27]],
+    ['pro/moonshotai/kimi-k2.6', [6.5, 1.1, 27]],
+    ['xingchenagi/xing4.1-preview', [.3, .015, 1.2]],
+    ['inclusionai/ling-flash-2.0', [1, 1, 4]],
+    ['meituan-longcat/longcat-2.0', [5, .1, 20]],
+    ['bytedance-seed/seed-oss-36b-instruct', [1.5, 1.5, 4]]
+]);
+// OpenRouter model pages show indicative prices. Actual routing can vary.
+const routerRates = new Map([
+    ['deepseek/deepseek-v4-flash', [.07, .014, .14]],
+    ['deepseek/deepseek-v4-pro', [.881228, .2, 1.5082]],
+    ['google/gemini-3-flash-preview', [.5, .05, 3]],
+    ['google/gemini-3.1-pro-preview', [2, .2, 12]]
+]);
 const estimateApiCost = record => {
     if (!record || record.providerKind === 'acp' || record.providerId === 'antigravity-acp') return null;
     const url = String(record.apiUrl || '').trim();
     const ds = url ? /^https:\/\/api\.deepseek\.com(?::443)?(?:\/|$)/i.test(url) : record.providerId === 'deepseek';
     const google = url ? /^https:\/\/generativelanguage\.googleapis\.com(?::443)?(?:\/|$)/i.test(url) : record.providerId === 'google-ai-studio';
-    if (!ds && !google) return null;
-    const currency = ds ? 'CNY' : 'USD';
+    const sf = url ? /^https:\/\/api\.siliconflow\.cn(?::443)?(?:\/|$)/i.test(url) : record.providerId === 'siliconflow';
+    const router = url ? /^https:\/\/openrouter\.ai(?::443)?(?:\/|$)/i.test(url) : record.providerId === 'openrouter';
+    if (!ds && !google && !sf && !router) return null;
+    const currency = ds || sf ? 'CNY' : 'USD';
+    const provider = ds ? 'DeepSeek' : google ? 'Google AI Studio' : sf ? '硅基流动' : 'OpenRouter';
+    if (router && Number.isFinite(record.reportedCost) && record.reportedCost >= 0) {
+        return { provider, currency, amount: record.reportedCost };
+    }
     const model = String(record.model || '').trim().toLowerCase().replace(/^models\//, '');
     const { inputTokens: input, outputTokens: output, timestamp } = record;
     const cached = record.cacheReadTokens ?? 0;
-    let rates = textRates.get(model);
-    if (!rates || ds !== model.startsWith('deepseek-') || cached > input ||
+    let rates = sf ? siliconRates.get(model) : router ? routerRates.get(model) : textRates.get(model);
+    if (router && model.endsWith(':free')) rates = [0, 0, 0];
+    if (!rates || ((ds || google) && ds !== model.startsWith('deepseek-')) || cached > input ||
         ![input, output, cached, timestamp].every(n => Number.isFinite(n) && n >= 0)) {
-        return { currency, amount: null };
+        return { provider, currency, amount: null };
     }
-    if (model.startsWith('gemini-3.1-pro-') && input > 200000) rates = [4, .4, 18];
-    const double = ds ? isDeepSeekPeak(timestamp)
-        : /^gemini-3\.[68]-flash$/.test(model) && timestamp >= Date.UTC(2027, 0, 1);
+    if (/^(?:google\/)?gemini-3\.1-pro-/.test(model) && input > 200000) rates = [4, .4, 18];
+    let multiplier = 1;
+    if (sf && /^deepseek-ai\/deepseek-v4(?:\.1)?-flash$/.test(model)) {
+        const hour = new Date(timestamp + 8 * 3600000).getUTCHours();
+        if (hour >= 2 && hour < 8) multiplier = .5;
+    }
+    if ((ds && isDeepSeekPeak(timestamp)) ||
+        (google && /^gemini-3\.[68]-flash$/.test(model) && timestamp >= Date.UTC(2027, 0, 1))) multiplier = 2;
     const [miss, hit, generated] = rates;
-    const amount = ((input - cached) * miss + cached * hit + output * generated) * (double ? 2 : 1) / 1e6;
-    return { currency, amount };
+    const amount = ((input - cached) * miss + cached * hit + output * generated) * multiplier / 1e6;
+    return { provider, currency, amount };
 };
 const formatApiCost = ({ currency, amount }) => {
     if (amount == null) return '未计价';

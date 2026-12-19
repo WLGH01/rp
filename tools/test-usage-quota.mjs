@@ -169,9 +169,24 @@ await checkAsync('useTokenUsage 支持按模型筛选与按模型分组统计（
     const costs = usage.summarizeUsageRecords([ds, google, { ...google, model: 'unknown' },
         { ...ds, outputTokens: null }, { ...google, providerKind: 'acp' }]).costs;
     assert.deepEqual(JSON.parse(JSON.stringify(costs)), [
-        { currency: 'CNY', amount: 9.02, priced: 1, skipped: 1 },
-        { currency: 'USD', amount: 12.4, priced: 1, skipped: 1 }
+        { provider: 'DeepSeek', currency: 'CNY', amount: 9.02, priced: 1, skipped: 1 },
+        { provider: 'Google AI Studio', currency: 'USD', amount: 12.4, priced: 1, skipped: 1 }
     ]);
+    const sf = { ...ds, apiUrl: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V4-Flash' };
+    const router = { apiUrl: 'https://openrouter.ai/api/v1', model: 'unknown' };
+    assert.equal(estimateApiCost(sf).amount, 10.65);
+    assert.equal(estimateApiCost({ ...sf, timestamp: ds.timestamp - 7 * 3600000 }).amount, 5.325);
+    assert.equal(estimateApiCost({ ...sf, timestamp: ds.timestamp - 3600000 }).amount, 10.65);
+    assert.equal(estimateApiCost({ ...sf, model: 'unknown' }).amount, null);
+    assert.equal(estimateApiCost({ ...router, apiUrl: 'https://openrouter.ai.example.org', providerId: 'openrouter' }), null);
+    assert.equal(estimateApiCost({ ...ds, ...router, model: 'deepseek/deepseek-v4-flash' }).amount, .182);
+    usage.recordApiUsage({ cost: .003, prompt_tokens: 120, completion_tokens: 20 }, router);
+    usage.recordApiUsage({ cost: 0 }, router);
+    const mixed = usage.summarizeUsageRecords([ds, google, sf, router, ...usage.tokenUsageHistory.value]).costs;
+    assert.equal(mixed.length, 4);
+    assert.equal(mixed[2].currency, 'CNY');
+    assert.deepEqual(JSON.parse(JSON.stringify(mixed[3])),
+        { provider: 'OpenRouter', currency: 'USD', amount: .003, priced: 2, skipped: 1 });
     const now = Date.now();
     usage.tokenUsageHistory.value = [
         { id: '1', timestamp: now - 1000, type: 'chat', model: 'gemini-4', providerId: 'antigravity-acp', providerKind: 'acp', storyScopeId: 'char-1::main', chatLabel: '角色一', inputTokens: 1000, cacheReadTokens: 800, outputTokens: 200, ttftMs: 250, tokensPerSec: 40.5, turnMode: 'incremental' },
