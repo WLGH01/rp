@@ -2305,8 +2305,7 @@ window.RPHubUtils = {
             ]),
             imageModels: Object.freeze([
                 { value: 'nai-diffusion-4-5-full', label: 'V4.5 完整版（-1）' },
-                { value: 'nai-diffusion-5-full', label: 'V5 完整版（-6）' },
-                { value: 'nai-diffusion-5-full-medium', label: 'V5 Full Medium（14 步）' }
+                { value: 'nai-diffusion-5-full', label: 'V5 完整版（-6）' }
             ]),
             // 生图方式：
             //   novelai          第三方网关（RP Hub 作者的 nai.sta1n.cn 那套）：POST /api/jobs → 轮询 → content 取图
@@ -3000,9 +2999,6 @@ window.RPHubUtils = {
 
     const resolveImageCacheFingerprint = ({ settings = {}, requestUrl = '' } = {}) => {
         const profile = captureImageProfile(settings);
-        if (settings.imageProvider === 'novelai' && window.RPHubBuiltinContent.isNaiMedium(settings.imageModel)) {
-            for (const key of ['naiGatewaySteps', 'naiGatewaySampler', 'naiGatewayCfg', 'naiGatewayNegativePrompt']) delete profile[key];
-        }
         if (settings.imageProvider === 'langbai') profile.langbaiSteps = normalizeLangbaiSteps(settings.langbaiSteps);
         if (['langbai', 'novelai-official'].includes(settings.imageProvider)
             && window.RPHubBuiltinContent.isNaiMedium(resolveNativeNaiModel(settings))) {
@@ -3146,7 +3142,7 @@ window.RPHubUtils = {
         let applied = false;
         IMAGE_PROFILE_FIELDS.forEach(field => {
             if (profile[field] === undefined || !usesImageProfileField(settings, field)) return;
-            settings[field] = profile[field];
+            settings[field] = field === 'imageModel' ? normalizeNaiGatewayModel(profile[field]) : profile[field];
             applied = true;
         });
         return applied;
@@ -3276,11 +3272,15 @@ window.RPHubUtils = {
             ? String(ui?.naiDefaultNegative || '') : text;
     };
 
-    // 网关接收带 | 的整行 tag，不能将它拆成多次任务。Medium 固定值也覆盖旧卡片中的参数。
-    const naiGatewayMediumParams = Object.freeze({ steps: '14', sampler: 'k_euler_ancestral', cfg: '0', negative: '' });
-    const buildNaiGatewayJobParams = (searchParams, backendTag) => {
+    const normalizeNaiGatewayModel = model => {
+        const models = window.RPHubConfig.uiOptions.imageModels;
+        return models.some(item => item.value === model) ? model : models[0].value;
+    };
+
+    // 网关接收带 | 的整行 tag。旧卡片若指定已移除的 Medium，重绘时使用当前网关模型。
+    const buildNaiGatewayJobParams = (searchParams, backendTag, activeModel) => {
         const params = Object.fromEntries(searchParams.entries());
-        if (window.RPHubBuiltinContent.isNaiMedium(params.model)) Object.assign(params, naiGatewayMediumParams);
+        if (window.RPHubBuiltinContent.isNaiMedium(params.model)) params.model = normalizeNaiGatewayModel(activeModel);
         return { ...params, tag: normalizePromptText(backendTag) };
     };
 
@@ -4697,7 +4697,7 @@ window.RPHubUtils = {
         isCachedImageJobOutdated,
         IMAGE_CACHE_LIMITS,
         selectImageCacheEntriesForPersist,
-        naiGatewayMediumParams,
+        normalizeNaiGatewayModel,
         buildNaiGatewayJobParams,
         applyNaiGatewayUrlParams,
         encodeImageTagInReplacement,

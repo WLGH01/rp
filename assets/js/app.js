@@ -909,9 +909,8 @@ const app = createApp({
                 else settings.naiOfficialModel = value;
             }
         });
-        const isNaiMedium = computed(() => window.RPHubBuiltinContent.isNaiMedium(
-            isNaiOfficialProvider.value ? nativeNaiModel.value : isNaiProvider.value ? settings.imageModel : ''
-        ));
+        const isNaiMedium = computed(() => isNaiOfficialProvider.value
+            && window.RPHubBuiltinContent.isNaiMedium(nativeNaiModel.value));
 
         // ===== 生图风格预设（自定义画师串的命名保存）=====
         // 这一份列表是**全局**的：四个生图方式（NAI 网关 / 官方 API / SD / ComfyUI）共用它，
@@ -942,7 +941,7 @@ const app = createApp({
             return list;
         });
         const usesV5Style = computed(() => isNaiOfficialProvider.value
-            ? nativeNaiModel.value.startsWith('nai-diffusion-5') : isNaiProvider.value && String(settings.imageModel || '').startsWith('nai-diffusion-5'));
+            ? nativeNaiModel.value.startsWith('nai-diffusion-5') : isNaiProvider.value && settings.imageModel === 'nai-diffusion-5-full');
         const availableImageStyleOptions = computed(() => usesV5Style.value
             ? imageStyleOptionsWithPresets.value.filter(option => !v5UnsupportedImageStyles.has(option.value))
             : imageStyleOptionsWithPresets.value);
@@ -4813,9 +4812,7 @@ let removedProviderConfigCleared = false;
                 settings.acpRolloverKeepFloors = Math.max(0, Math.min(20, Math.round(Number(settings.acpRolloverKeepFloors) || 4)));
                 settings.acpRolloverSummaryPrompt = String(settings.acpRolloverSummaryPrompt || '').trim();
                 if (settings.reasoningEffort === 'xhigh') settings.reasoningEffort = 'max';
-                if (!imageModelOptions.some(option => option.value === settings.imageModel)) {
-                    settings.imageModel = imageModelOptions[0].value;
-                }
+                settings.imageModel = imageUtils.normalizeNaiGatewayModel(settings.imageModel);
                 // 初始化生图配置预设列表
                 if (!Array.isArray(settings.savedImageEndpoints) || settings.savedImageEndpoints.length === 0) {
                     settings.savedImageEndpoints = [
@@ -7716,16 +7713,13 @@ let removedProviderConfigCleared = false;
         // 于是「两边配置看起来一样、出图却不一样」。
         const naiGatewayDefaults = window.RPHubConfig?.uiOptions?.naiGatewayDefaults || {};
         const naiGatewayParam = (key) => {
-            if (isNaiMedium.value && Object.hasOwn(imageUtils.naiGatewayMediumParams, key)) {
-                return imageUtils.naiGatewayMediumParams[key];
-            }
             const field = `naiGateway${key[0].toUpperCase()}${key.slice(1)}`;
             const value = settings[field];
             if (value === '' || value === null || value === undefined) return naiGatewayDefaults[key] ?? '';
             return value;
         };
         // 留空 = 用内置默认负面词（与官方那条是同一份文本）。
-        const naiGatewayNegative = () => isNaiMedium.value ? '' : resolveImageNegative(settings.naiGatewayNegativePrompt);
+        const naiGatewayNegative = () => resolveImageNegative(settings.naiGatewayNegativePrompt);
 
         const buildSdNegative = () => String(settings.sdNegativePrompt || '').trim() || DEFAULT_SD_NEGATIVE;
         const buildComfyNegative = () => String(settings.comfyNegativePrompt || '').trim();
@@ -8092,7 +8086,7 @@ let removedProviderConfigCleared = false;
                     // 网关按 query 取参数，但 tag 在这里必须过一遍归一化（第 83 条）：
                     // 网关是**原样转发**，AI 偶尔会在 tag 里写「\n」这种字面转义，
                     // 不过这一关就会原样进请求（用户实测看到过）。换行/重复逗号统一清掉。
-                    body: JSON.stringify(imageUtils.buildNaiGatewayJobParams(request.searchParams, backendTag))
+                    body: JSON.stringify(imageUtils.buildNaiGatewayJobParams(request.searchParams, backendTag, settings.imageModel))
                 });
                 publishNai(job);
                 let pollFailures = 0;

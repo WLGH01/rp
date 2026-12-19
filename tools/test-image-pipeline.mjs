@@ -2085,12 +2085,25 @@ assertEqual('期望 1 张时流式和完整回复仍登记所有不同标签', [
 registerTags('image###intro1###\nimage###intro2###');
 assertTrue('保留角色开场白已有的多张插图', liveTags.has('intro1') && liveTags.has('intro2'));
 
-section('单人角色分栏：三条 NovelAI 链路、三个模型、三版世界书及每轮提醒');
+section('Nai2API 仅保留两款 Full，旧预设和旧卡片不再提交 Medium');
+const gatewayModels = ['nai-diffusion-4-5-full', 'nai-diffusion-5-full'];
+assertEqual('网关模型列表', config.uiOptions.imageModels.map(item => item.value), gatewayModels);
+const oldMediumModel = 'nai-diffusion-5-full-medium';
+const oldGatewaySettings = { imageProvider: 'novelai', naiOfficialModel: oldMediumModel, langbaiModel: oldMediumModel };
+imageUtils.applyImageProfile(oldGatewaySettings, { imageModel: oldMediumModel });
+assertEqual('旧预设回退到网关默认模型，保留两个原生模型设置',
+    [oldGatewaySettings.imageModel, oldGatewaySettings.naiOfficialModel, oldGatewaySettings.langbaiModel],
+    [gatewayModels[0], oldMediumModel, oldMediumModel]);
+assertEqual('旧卡片重绘使用已选网关模型',
+    imageUtils.buildNaiGatewayJobParams(new URLSearchParams({ model: oldMediumModel }), 'forest', gatewayModels[1]).model,
+    gatewayModels[1]);
+
+section('单人角色分栏：三条 NovelAI 链路的可用 Full 系列、三版世界书及每轮提醒');
 const soloBase = '1girl, solo, cafe, sunlight';
 const soloRole = 'girl, silver hair, blue eyes, sitting, holding cup';
 const soloLine = soloBase + ' | ' + soloRole;
 for (const provider of ['novelai', 'langbai', 'novelai-official']) {
-    for (const model of ['nai-diffusion-4-5-full', 'nai-diffusion-5-full', 'nai-diffusion-5-full-medium']) {
+    for (const model of provider === 'novelai' ? gatewayModels : [...gatewayModels, oldMediumModel]) {
         const title = provider + ' / ' + model;
         for (const version of ['original', 'modified', 'plus']) {
             const book = builtinPrompts.buildAutoImageGenPrompt({ provider, model, version, count: 1 });
@@ -2110,8 +2123,8 @@ for (const provider of ['novelai', 'langbai', 'novelai-official']) {
             assertTrue(title + ' 网关可选', config.uiOptions.imageModels.some(item => item.value === model));
             const body = imageUtils.buildNaiGatewayJobParams(url.searchParams, tag);
             assertEqual(title + ' 网关保留整行角色分栏', [body.model, body.tag], [model, soloLine]);
-            assertEqual(title + ' 网关按模型应用采样器与负面词', [body.steps, body.cfg, body.sampler, body.negative],
-                model.endsWith('-medium') ? ['14', '0', 'k_euler_ancestral', ''] : ['27', '0.4', 'k_euler', 'blur']);
+            assertEqual(title + ' 网关保留自定义参数', [body.steps, body.cfg, body.sampler, body.negative],
+                ['27', '0.4', 'k_euler', 'blur']);
         } else {
             const settings = { imageProvider: provider, naiOfficialModel: model, langbaiModel: model };
             const { caption, use_coords } = naiOff.buildNaiOfficialPayload({ settings, prompt: tag }).parameters.v4_prompt;
@@ -2383,7 +2396,7 @@ assertTrue('世界书里会创建/更新词典条目', appJs.includes("const tag
 assertTrue('自动生图开关联动词典开关',
     /const lexicon = worldInfo\.value\.find\(w => w\.comment === '生图Tag词典'\)/.test(appJs));
 assertTrue('网关请求体里的 tag 先归一化（字面 \\n 不再原样转发给 nai2api）',
-    appJs.includes('imageUtils.buildNaiGatewayJobParams(request.searchParams, backendTag)')
+    appJs.includes('imageUtils.buildNaiGatewayJobParams(request.searchParams, backendTag, settings.imageModel)')
     && imageUtils.buildNaiGatewayJobParams(new URLSearchParams(), 'solo,\\n sunlight | girl, blue eyes').tag === 'solo, sunlight | girl, blue eyes');
 
 // --- 24. 系统资产重建：官方 API「地址留空」与 Tag 工具开关 ---
