@@ -122,7 +122,7 @@ export const createAcpHttpHandler = ({
         if (req.method === 'POST' && subPath === '/proxy') {
             try {
                 const body = await readJsonBody(req, ACP_CONTROL_BODY_LIMIT);
-                const result = await acpBridge.setProxy(body?.proxy);
+                const result = await acpBridge.setProxy(body?.proxy, body?.enabled);
                 return respondJson(req, res, 200, result);
             } catch (error) {
                 return respondJson(req, res, error.statusCode || 500, {
@@ -138,7 +138,7 @@ export const createAcpHttpHandler = ({
                 const refreshModels = url.searchParams.get('refresh') === '1';
                 const forceQuota = includeQuota && (url.searchParams.get('forceQuota') === '1' || refreshModels);
                 const status = await acpBridge.getStatus({ includeQuota, refreshModels, forceQuota });
-                return respondJson(req, res, 200, { ...status, proxyProtocol: acpBridge.proxy?.protocol || '', bridgeMode: mode, tokenProtected: Boolean(expectedToken) });
+                return respondJson(req, res, 200, { ...status, proxyProtocol: acpBridge.proxy?.protocol || '', proxyEnabled: Boolean(acpBridge.proxy?.enabled), bridgeMode: mode, tokenProtected: Boolean(expectedToken) });
             } catch (error) {
                 return respondJson(req, res, error?.statusCode || 502, {
                     ok: false,

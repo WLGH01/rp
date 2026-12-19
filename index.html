@@ -2401,11 +2401,21 @@
 
                                     <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2 sm:items-center min-w-0">
                                         <form @submit.prevent="saveAcpProxy($event.currentTarget)" class="w-full space-y-2">
-                                            <label class="block text-xs font-semibold text-gray-700">agy 代理 · {{ acpState.proxyProtocol ? acpState.proxyProtocol.toUpperCase() : '跟随系统' }}
+                                            <label class="flex items-center justify-between gap-2 text-xs font-semibold text-gray-700">
+                                                启用 agy 代理 · {{ acpState.proxyProtocol ? acpState.proxyProtocol.toUpperCase() + (acpState.proxyEnabled ? ' 已开启' : ' 已关闭') : '未配置' }}
+                                                <span class="relative">
+                                                    <input type="checkbox" role="switch" aria-label="启用 agy 代理" class="settings-toggle-input sr-only" :checked="acpState.proxyEnabled"
+                                                        :disabled="!acpState.proxyProtocol || acpState.proxyBusy || acpState.authBusy || !!acpState.pendingLoginSessionId"
+                                                        @change="$event.target.checked = acpState.proxyEnabled; saveAcpProxy($event.target.form, 'toggle')">
+                                                    <span class="settings-toggle settings-toggle--teal block"></span>
+                                                </span>
+                                            </label>
+                                            <p class="text-[11px] text-gray-500">首次保存即开启。开启时代理失败将阻止请求，关闭后保留地址和密码。浏览器授权页使用浏览器网络。</p>
+                                            <label class="block text-xs font-semibold text-gray-700">代理地址
                                                 <input class="mt-1 w-full rounded-xl border border-gray-200 px-3 py-2 text-xs" name="proxy" type="password" autocomplete="new-password" placeholder="http://主机:端口 或 socks5://用户:密码@主机:端口">
                                             </label>
                                             <button type="submit" :disabled="acpState.proxyBusy || acpState.authBusy" class="text-xs font-bold text-teal-700">保存代理</button>
-                                            <button type="button" @click="saveAcpProxy($event.target.form, true)" :disabled="acpState.proxyBusy || acpState.authBusy" class="ml-3 text-xs text-gray-600">清除代理</button>
+                                            <button type="button" @click="saveAcpProxy($event.target.form, 'clear')" :disabled="acpState.proxyBusy || acpState.authBusy" class="ml-3 text-xs text-gray-600">清除配置</button>
                                         </form>
                                         <p class="w-full text-xs text-amber-700">每次登录前都会清除当前用户的 agy 凭据、会话和用量记录，取消登录也无法恢复。普通聊天和代理设置保留。</p>
                                         <select v-model="acpState.selectedAuthMethod"

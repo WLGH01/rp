@@ -1621,6 +1621,7 @@ let removedProviderConfigCleared = false;
             quota: null,
             proxyProtocol: '',
             proxyBusy: false,
+            proxyEnabled: false,
             quotaUpdatedAt: 0,
             quotaLoading: false,
             quotaError: '',
@@ -1702,7 +1703,10 @@ let removedProviderConfigCleared = false;
         };
         const applyAcpStatusPayload = (payload) => {
             if (!payload || typeof payload !== 'object') return;
-            if (payload.proxyProtocol !== undefined) acpState.proxyProtocol = payload.proxyProtocol;
+            if (!acpState.proxyBusy && payload.proxyProtocol !== undefined) {
+                acpState.proxyProtocol = payload.proxyProtocol;
+                acpState.proxyEnabled = payload.proxyEnabled ?? Boolean(payload.proxyProtocol);
+            }
             acpState.status = String(payload.status || (payload.authenticated ? 'ready' : 'error'));
             acpState.installed = Boolean(payload.installed);
             acpState.authenticated = Boolean(payload.authenticated);
@@ -1874,18 +1878,23 @@ let removedProviderConfigCleared = false;
             const parsedKeep = Math.round(Number(settings.acpRolloverKeepFloors));
             settings.acpRolloverKeepFloors = Number.isFinite(parsedKeep) ? Math.max(0, Math.min(20, parsedKeep)) : 4;
         };
-        const saveAcpProxy = async (form, clear = false) => {
+        const saveAcpProxy = async (form, action = 'save') => {
             if (acpState.proxyBusy || acpState.authBusy) return;
-            const proxy = clear ? '' : form.elements.proxy.value.trim();
-            if (!clear && !proxy) return showToast('请填写代理地址', 'warning');
+            const toggle = action === 'toggle';
+            const proxy = toggle ? undefined : action === 'clear' ? '' : form.elements.proxy.value.trim();
+            if (action === 'save' && !proxy) return showToast('请填写代理地址', 'warning');
+            const enabled = toggle ? !acpState.proxyEnabled : action !== 'clear' && (!acpState.proxyProtocol || acpState.proxyEnabled);
             const conn = resolveAcpConnectionConfig();
             if (!conn.endpoint) return showToast('请先填写桥接地址', 'warning');
             acpState.proxyBusy = true;
             try {
-                const result = await acpProvider.setProxy({ ...conn, proxy });
+                const result = await acpProvider.setProxy({ ...conn, proxy, enabled });
                 acpState.proxyProtocol = result.proxyProtocol;
-                form.reset();
-                showToast(clear ? '已恢复系统代理设置' : '已保存代理，下次连接生效', 'success');
+                acpState.proxyEnabled = result.proxyEnabled;
+                acpState.quota = null;
+                acpState.quotaUpdatedAt = acpState.quotaCooldownUntil = 0;
+                if (!toggle) form.elements.proxy.value = '';
+                showToast(!result.proxyProtocol ? '已清除代理配置' : result.proxyEnabled ? '已启用代理，连接失败将阻止请求' : '代理已关闭，配置已保留', 'success');
             } catch (error) {
                 showToast(error.message || '代理保存失败', 'error');
             } finally {

@@ -1496,7 +1496,11 @@ try {
         await acpFrontend.fetchStatus({ endpoint: bridgeEndpoint, bridgeToken });
         const saved = await acpFrontend.setProxy({ endpoint: bridgeEndpoint, bridgeToken, proxy: 'http://tester:private123@localhost:8123' });
         assert.equal(saved.proxyProtocol, 'http');
+        assert.equal(saved.proxyEnabled, true);
+        const off = await acpFrontend.setProxy({ endpoint: bridgeEndpoint, bridgeToken, enabled: false });
+        assert.equal(off.proxyEnabled, false);
         const snapshot = await acpFrontend.fetchStatus({ endpoint: bridgeEndpoint, bridgeToken });
+        assert.equal(snapshot.proxyEnabled, false);
         assert.equal(snapshot.proxyProtocol, 'http');
         assert.doesNotMatch(JSON.stringify([saved, snapshot]), /private123/);
         const step1 = await acpFrontend.startLogin({ endpoint: bridgeEndpoint, bridgeToken, methodId: 'oauth-personal' });
@@ -2366,6 +2370,20 @@ await checkAsync('登录前隔离清理、并发互斥、代理持久化及错�
         assert.doesNotMatch(JSON.stringify(result), /private123/);
         assert.doesNotMatch(sanitizeLogText(secret), /private123/);
         assert.equal(new AcpRuntimeBridge(opts)._buildChildEnv().HTTPS_PROXY, secret);
+        assert.equal(result.proxyEnabled, true);
+        await assert.rejects(bridge.setProxy(undefined, 'false'), { statusCode: 400 });
+        const off = await bridge.setProxy(undefined, false);
+        assert.equal(off.proxyEnabled, false);
+        assert.equal(off.proxyProtocol, 'socks5');
+        assert.doesNotMatch(JSON.stringify(off), /private123/);
+        const restarted = new AcpRuntimeBridge(opts);
+        assert.equal(restarted.proxy.enabled, false);
+        assert.equal(restarted._buildChildEnv().HTTPS_PROXY, '');
+        await restarted.setProxy(undefined, true);
+        assert.equal(restarted._buildChildEnv().HTTPS_PROXY, secret);
+        await bridge.setProxy(undefined, true);
+        // 此处只测清理，实际代理握手由 test-acp-routing.mjs 覆盖。
+        bridge.proxy.requireTunnel = async () => {};
         await fs.writeFile(path.join(root, 'chats.json'), 'keep');
         await bridge.ensureWorkspaceDir();
         const markers = ['acp-home/credential', 'acp-workspace/acp-runtime.log', 'acp-sessions.json', 'acp-usage-ledger.json'];
