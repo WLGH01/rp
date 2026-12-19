@@ -2400,6 +2400,14 @@
                                     </p>
 
                                     <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2 sm:items-center min-w-0">
+                                        <form @submit.prevent="saveAcpProxy($event.currentTarget)" class="w-full space-y-2">
+                                            <label class="block text-xs font-semibold text-gray-700">agy 代理 · {{ acpState.proxyProtocol ? acpState.proxyProtocol.toUpperCase() : '跟随系统' }}
+                                                <input class="mt-1 w-full rounded-xl border border-gray-200 px-3 py-2 text-xs" name="proxy" type="password" autocomplete="new-password" placeholder="http://主机:端口 或 socks5://用户:密码@主机:端口">
+                                            </label>
+                                            <button type="submit" :disabled="acpState.proxyBusy || acpState.authBusy" class="text-xs font-bold text-teal-700">保存代理</button>
+                                            <button type="button" @click="saveAcpProxy($event.target.form, true)" :disabled="acpState.proxyBusy || acpState.authBusy" class="ml-3 text-xs text-gray-600">清除代理</button>
+                                        </form>
+                                        <p class="w-full text-xs text-amber-700">每次登录前都会清除当前用户的 agy 凭据、会话和用量记录，取消登录也无法恢复。普通聊天和代理设置保留。</p>
                                         <select v-model="acpState.selectedAuthMethod"
                                             class="h-10 w-full sm:w-auto max-w-full min-w-0 truncate rounded-xl border border-gray-200 bg-white px-3 text-xs font-medium text-gray-700 focus:border-teal-500 focus:outline-none">
                                             <option v-if="!acpState.authMethods.length" value="oauth-personal">使用 Google 个人账号登录</option>
@@ -2410,7 +2418,7 @@
                                         <button type="button" @click="startAcpLogin({ forceCodeFlow: false })"
                                             :disabled="acpState.authBusy || acpState.status === 'binary_missing'"
                                             class="h-10 w-full sm:w-auto max-w-full px-4 rounded-xl text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-sm transition-all active:scale-95 disabled:opacity-50">
-                                            {{ acpState.authBusy ? '授权中...' : (acpState.authenticated ? '重新验证官方授权' : '登录 Google Antigravity') }}
+                                            {{ acpState.authBusy ? '授权中...' : (acpState.authenticated ? '清理并重新登录' : '登录 Google Antigravity') }}
                                         </button>
                                         <button v-if="!acpState.authenticated" type="button" @click="startAcpLogin({ forceCodeFlow: true })"
                                             :disabled="acpState.authBusy || acpState.status === 'binary_missing'"

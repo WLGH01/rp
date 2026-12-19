@@ -225,6 +225,11 @@
         };
     };
 
+    const setProxy = ({ endpoint, bridgeToken, proxy }) => fetchControlJson(
+        resolveAcpBaseUrl(endpoint) + '/proxy',
+        { method: 'POST', bridgeToken, body: { proxy }, timeoutMs: 15000 }
+    );
+
     const startLogin = ({ endpoint = '', bridgeToken = '', methodId = 'oauth-personal', forceCodeFlow = false, signal } = {}) => {
         const base = resolveAcpBaseUrl(endpoint);
         return fetchControlJson(`${base}/auth/login`, {
@@ -801,6 +806,7 @@
         translateAcpError,
         fetchStatus,
         fetchModels,
+        setProxy,
         startLogin,
         completeLogin,
         cancelLogin,

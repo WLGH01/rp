@@ -31,14 +31,15 @@ export const createUserAcpPool = ({ config, log }) => {
 
         const bridge = new AcpRuntimeBridge({
             dataDir: userRoot,
+            managedAccount: true,
             homeDir,
             workspaceDir,
             probeCooldownMs: config.acpProbeCooldownMs,
-            log: (...args) => log(`[user:${uid.slice(0, 8)}]`, ...args)
+            log: (...args) => log('[ACP]', ...args)
         });
         const handler = createAcpHttpHandler({
             acpBridge: bridge,
-            log: (...args) => log(`[user:${uid.slice(0, 8)}]`, ...args),
+            log: (...args) => log('[ACP]', ...args),
             getCorsHeaders: (req) => buildCorsHeaders(req, config),
             mode: 'per-user-server'
         });

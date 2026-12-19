@@ -30,10 +30,10 @@ RUN echo "Installing official agy CLI (cache-bust=${AGY_CACHE_BUST})..." \
     && node -e "const m=require('/tmp/agy-release.json'); if (!m.version || !m.sha512) process.exit(1); console.log('Official agy release:', m.version)" \
     && curl -fsSL --retry 3 --connect-timeout 20 https://antigravity.google/cli/install.sh -o /tmp/install-agy.sh \
     && bash /tmp/install-agy.sh --dir /usr/local/bin \
-    && rm -f /tmp/install-agy.sh /tmp/agy-release.json \
     && rm -rf /root/.cache/antigravity \
     && agy_version="$(/usr/local/bin/agy --version)" \
-    && test -n "$agy_version" \
+    && test "$agy_version" = "$(node -p "require('/tmp/agy-release.json').version")" \
+    && rm -f /tmp/install-agy.sh /tmp/agy-release.json \
     && echo "Installed agy version: $agy_version" \
     && /usr/local/bin/agy --help >/dev/null
 

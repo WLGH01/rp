@@ -57,6 +57,11 @@ const META_LONG_TEXT_PLACEHOLDER = '[长文本已省略]';
 
 const sanitizeText = (raw, maxLen) => {
     const value = String(raw ?? '')
+        .replace(/((?:https?|socks5):\/\/)[^\s/]+@/gi, '$1[REDACTED]@')
+        .replace(/https?:\/\/accounts\.google\.com\/[^\s"'<>]+/gi, '[REDACTED_AUTH_URL]')
+        .replace(/[\w.%+-]+(?:@|%40)[\w.-]+/gi, '[REDACTED_EMAIL]')
+        .replace(/\b4\/[A-Za-z0-9._~-]+/g, '[REDACTED_CODE]')
+        .replace(/(["']?\b(?:loginSessionId|account(?:Id)?|authuser|codeOrUrl|code_verifier|login_hint|authCode|authorization_code)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}&]+)/gi, '$1[REDACTED]')
         .replace(/[\r\n\t]+/g, ' ')
         .replace(SECRET_VALUE_RE, '[REDACTED]')
         .replace(OAUTH_CODE_QUERY_RE, '$1[REDACTED]')

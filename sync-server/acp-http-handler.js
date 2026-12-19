@@ -119,6 +119,18 @@ export const createAcpHttpHandler = ({
 
         const subPath = url.pathname.slice(ACP_PREFIX.length) || '/';
 
+        if (req.method === 'POST' && subPath === '/proxy') {
+            try {
+                const body = await readJsonBody(req, ACP_CONTROL_BODY_LIMIT);
+                const result = await acpBridge.setProxy(body?.proxy);
+                return respondJson(req, res, 200, result);
+            } catch (error) {
+                return respondJson(req, res, error.statusCode || 500, {
+                    ok: false, error: error.statusCode ? sanitizeLogText(error.message) : '代理配置保存失败'
+                });
+            }
+        }
+
         if (req.method === 'GET' && subPath === '/status') {
             try {
                 // 额度查询需调用官方 CLI `agy usage --json`，默认关闭，仅在前端手动点击查询时显式传 quota=1 才触发。
@@ -126,7 +138,7 @@ export const createAcpHttpHandler = ({
                 const refreshModels = url.searchParams.get('refresh') === '1';
                 const forceQuota = includeQuota && (url.searchParams.get('forceQuota') === '1' || refreshModels);
                 const status = await acpBridge.getStatus({ includeQuota, refreshModels, forceQuota });
-                return respondJson(req, res, 200, { ...status, bridgeMode: mode, tokenProtected: Boolean(expectedToken) });
+                return respondJson(req, res, 200, { ...status, proxyProtocol: acpBridge.proxy?.protocol || '', bridgeMode: mode, tokenProtected: Boolean(expectedToken) });
             } catch (error) {
                 return respondJson(req, res, error?.statusCode || 502, {
                     ok: false,

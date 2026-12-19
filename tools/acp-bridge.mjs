@@ -117,6 +117,8 @@ const getLanAddresses = () => {
 const acpBridge = new AcpRuntimeBridge({
     binary: cli.binary || undefined,
     dataDir: DATA_DIR,
+    managedAccount: true,
+    homeDir: path.join(DATA_DIR, 'acp-home'),
     log
 });
 
@@ -208,7 +210,7 @@ server.listen(PORT, HOST, async () => {
     if (status?.authenticated) {
         log(`[ACP Bridge] 本机官方 agy 已就绪：${status.runtime?.name || 'Antigravity ACP'} ${status.runtime?.version || ''} | 订阅：${status.tier?.name || '未知'} | 可用模型：${status.modelsCount} 个`);
     } else if (status?.status === 'unauthenticated') {
-        log('[ACP Bridge] 检测到官方 agy 但尚未登录：请在网页点「登录 Google Antigravity」或在终端执行 agy acp --login');
+        log('[ACP Bridge] 检测到官方 agy 但尚未登录：请在网页点「登录 Google Antigravity」（桥接进程使用独立的 acp-home）');
     } else if (status?.status === 'binary_missing') {
         log('[ACP Bridge] 未检测到官方 agy CLI，请先安装 Google Antigravity CLI');
     }

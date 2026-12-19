@@ -770,7 +770,7 @@ const handleTagLookup = async (req, res) => {
 // --- Google Antigravity ACP 原生桥接 ---
 // 直接与官方 Antigravity ACP Runtime（agy acp --stdio）通信，
 // 不提供 OpenAI 兼容端点，仅服务于 RPHub 自身的交互式 RP 聊天、授权状态与模型选择。
-const acpBridge = new AcpRuntimeBridge({ dataDir: DATA_DIR, log });
+const acpBridge = new AcpRuntimeBridge({ dataDir: DATA_DIR, managedAccount: true, homeDir: path.join(DATA_DIR, 'acp-home'), log });
 const handleAcpRequest = createAcpHttpHandler({
     acpBridge,
     log,

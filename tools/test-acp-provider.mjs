@@ -540,6 +540,7 @@ check('resolveAcpModelAndThought 遵守 Runtime 实际能力与档位', () => {
 
 check('sanitizeLogText 脱敏 Bearer / OAuth / Refresh Token / API Key / OAuth code', () => {
     const dirty = 'Authorization: Bearer ya29.a0AfH6SMB_secret_token refresh_token=1//09abcdef123456789 key=sk-secret1234567890 https://antigravity.google/oauth-callback?state=abc123&code=4/0AX4XfWh_secret_code';
+    assert.doesNotMatch(sanitizeLogText('switch alice@example.org to user%40example.org accountId=secret loginSessionId=secret 4/secret https://accounts.google.com/auth?state=secret'), /alice|example|secret/);
     const clean = sanitizeLogText(dirty);
     assert.ok(!clean.includes('ya29.'));
     assert.ok(!clean.includes('1//09abcdef'));
@@ -1352,7 +1353,7 @@ await checkAsync('index.html / app.js / docker 配置接线完整', async () => 
     const streaming = nginxConf.match(/^\s*location ~ (\S+) \{([^}]+)\}/m);
     assert.ok(streaming && new RegExp(streaming[1]).test('/api/v1/acp/chat') && streaming[2].includes('proxy_buffering off;'));
     const copies = [...dockerfile.matchAll(/^COPY sync-server\/(\S+) \/app\/sync-server\/\s*$/gm)];
-    for (const file of ['acp-runtime.js', 'acp-http-handler.js', 'acp-message-adapter.js']) {
+    for (const file of ['acp-account.js', 'acp-runtime.js', 'acp-http-handler.js', 'acp-message-adapter.js']) {
         await fs.access(path.join(ROOT, 'sync-server', file));
         assert.ok(copies.some(([, pattern]) => path.matchesGlob(file, pattern)), 'Dockerfile 应打包 ' + file);
     }
@@ -1492,6 +1493,12 @@ try {
     });
 
     await checkAsync('无桌面浏览器时 startLogin 自动回落官方 agy acp --login 并通过 completeLogin 完成授权', async () => {
+        await acpFrontend.fetchStatus({ endpoint: bridgeEndpoint, bridgeToken });
+        const saved = await acpFrontend.setProxy({ endpoint: bridgeEndpoint, bridgeToken, proxy: 'http://tester:private123@localhost:8123' });
+        assert.equal(saved.proxyProtocol, 'http');
+        const snapshot = await acpFrontend.fetchStatus({ endpoint: bridgeEndpoint, bridgeToken });
+        assert.equal(snapshot.proxyProtocol, 'http');
+        assert.doesNotMatch(JSON.stringify([saved, snapshot]), /private123/);
         const step1 = await acpFrontend.startLogin({ endpoint: bridgeEndpoint, bridgeToken, methodId: 'oauth-personal' });
         assert.equal(step1.ok, false);
         assert.equal(step1.needsCodeInput, true);
@@ -2341,6 +2348,56 @@ await checkAsync('端到端：跨重启 session/resume + set_model 还原、reco
 });
 
 await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
+
+
+// 两次登录之间不得复用 agy 数据，也不得删除普通聊天、代理或其他用户的目录。
+await checkAsync('登录前隔离清理、并发互斥、代理持久化及错误路径保护', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'acp-account-test-'));
+    const homeDir = path.join(root, 'acp-home');
+    const workspaceDir = path.join(root, 'acp-workspace');
+    const opts = { dataDir: root, homeDir, workspaceDir, managedAccount: true };
+    const bridge = new AcpRuntimeBridge(opts);
+    try {
+        const secret = 'socks5://tester:private123@localhost:1080';
+        await assert.rejects(bridge.setProxy('ftp://example.org:80'), { statusCode: 400 });
+        await assert.rejects(bridge.setProxy('http://x:8080/bad'), { statusCode: 400 });
+        const result = await bridge.setProxy(secret);
+        assert.equal(result.proxyProtocol, 'socks5');
+        assert.doesNotMatch(JSON.stringify(result), /private123/);
+        assert.doesNotMatch(sanitizeLogText(secret), /private123/);
+        assert.equal(new AcpRuntimeBridge(opts)._buildChildEnv().HTTPS_PROXY, secret);
+        await fs.writeFile(path.join(root, 'chats.json'), 'keep');
+        await bridge.ensureWorkspaceDir();
+        const markers = ['acp-home/credential', 'acp-workspace/acp-runtime.log', 'acp-sessions.json', 'acp-usage-ledger.json'];
+        for (const item of markers) await fs.writeFile(path.join(root, item), 'old');
+        bridge.sessions.set('old', { sessionId: 'old' });
+        bridge.cachedQuota = [{ name: 'previous' }];
+        bridge._authenticate = async () => {
+            for (const item of markers) await assert.rejects(fs.stat(path.join(root, item)), { code: 'ENOENT' });
+            assert.equal(bridge.sessions.size, 0);
+            assert.equal(bridge.cachedQuota, null);
+            assert.equal(bridge._buildChildEnv().https_proxy, secret);
+            assert.equal(await fs.readFile(path.join(root, 'chats.json'), 'utf8'), 'keep');
+            return true;
+        };
+        bridge._pendingTurns = 1;
+        await assert.rejects(bridge.authenticate(), { statusCode: 409 });
+        bridge._pendingTurns = 0;
+        const login = bridge.authenticate();
+        await assert.rejects(bridge.authenticate(), { statusCode: 409 });
+        assert.equal(await login, true);
+        await bridge.setProxy('http://localhost:8080');
+        assert.equal(bridge._buildChildEnv().HTTP_PROXY, 'http://localhost:8080');
+        await bridge.setProxy('');
+        assert.equal(new AcpRuntimeBridge(opts).proxy.protocol, '');
+        bridge.homeDir = root;
+        await assert.rejects(bridge.authenticate(), { statusCode: 503 });
+        assert.equal(await fs.readFile(path.join(root, 'chats.json'), 'utf8'), 'keep');
+    } finally {
+        await bridge.dispose();
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
 
 console.log(`\n结果: ${failed ? '失败' : '通过'} — ${passed}/${passed + failed} 项断言`);
 process.exit(failed ? 1 : 0);

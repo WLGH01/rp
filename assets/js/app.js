@@ -1619,6 +1619,8 @@ let removedProviderConfigCleared = false;
             pendingTailTrigger: false,
             reconnecting: false,
             quota: null,
+            proxyProtocol: '',
+            proxyBusy: false,
             quotaUpdatedAt: 0,
             quotaLoading: false,
             quotaError: '',
@@ -1686,6 +1688,7 @@ let removedProviderConfigCleared = false;
         };
         const applyAcpStatusPayload = (payload) => {
             if (!payload || typeof payload !== 'object') return;
+            if (payload.proxyProtocol !== undefined) acpState.proxyProtocol = payload.proxyProtocol;
             acpState.status = String(payload.status || (payload.authenticated ? 'ready' : 'error'));
             acpState.installed = Boolean(payload.installed);
             acpState.authenticated = Boolean(payload.authenticated);
@@ -1853,6 +1856,24 @@ let removedProviderConfigCleared = false;
             const parsedKeep = Math.round(Number(settings.acpRolloverKeepFloors));
             settings.acpRolloverKeepFloors = Number.isFinite(parsedKeep) ? Math.max(0, Math.min(20, parsedKeep)) : 4;
         };
+        const saveAcpProxy = async (form, clear = false) => {
+            if (acpState.proxyBusy || acpState.authBusy) return;
+            const proxy = clear ? '' : form.elements.proxy.value.trim();
+            if (!clear && !proxy) return showToast('请填写代理地址', 'warning');
+            const conn = resolveAcpConnectionConfig();
+            if (!conn.endpoint) return showToast('请先填写桥接地址', 'warning');
+            acpState.proxyBusy = true;
+            try {
+                const result = await acpProvider.setProxy({ ...conn, proxy });
+                acpState.proxyProtocol = result.proxyProtocol;
+                form.reset();
+                showToast(clear ? '已恢复系统代理设置' : '已保存代理，下次连接生效', 'success');
+            } catch (error) {
+                showToast(error.message || '代理保存失败', 'error');
+            } finally {
+                acpState.proxyBusy = false;
+            }
+        };
         const startAcpLogin = async (options = {}) => {
             if (acpState.authBusy) return;
             const forceCodeFlow = Boolean(options?.forceCodeFlow);
@@ -1864,6 +1885,7 @@ let removedProviderConfigCleared = false;
             acpState.authBusy = true;
             acpState.error = '';
             clearPendingAcpLogin();
+            Object.assign(acpState, { authenticated: false, tierName: '', activeSessions: 0, lastContextUsage: null, quota: null, quotaUpdatedAt: 0, quotaCooldownUntil: 0 });
             showToast(forceCodeFlow
                 ? '正在获取 Google 官方授权码登录链接...'
                 : '正在调用官方 Google Antigravity 授权流程...', 'info');
@@ -18043,7 +18065,7 @@ let removedProviderConfigCleared = false;
             hiddenChatMessageCount, loadEarlierChatMessages,
             firstUserMessageIndex, lastSelfMessageIndex,
             isGenerating, isRemoteGenerating, remoteEstimatedTime, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, isRecognizingImages, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, characterSortMode, filteredModels, filteredCharacters,
-            user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, refreshAcpQuota, setAcpTrailingDedupMode, sanitizeAcpNumberSettings, acpRolloverBusy, showAcpRolloverModal, acpRolloverModalMode, acpRolloverDraft, acpRolloverPendingPlan, currentAcpRolloverState, currentAcpRolloverStats, DEFAULT_ACP_ROLLOVER_PROMPT, runManualAcpRollover, openAcpRolloverSummaryEditor, confirmAcpRolloverModal, clearAcpRolloverSummary, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, imageWorldbookVersionOptions, activeImageWorldbookRuleLabel, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
+            user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, saveAcpProxy, refreshAcpQuota, setAcpTrailingDedupMode, sanitizeAcpNumberSettings, acpRolloverBusy, showAcpRolloverModal, acpRolloverModalMode, acpRolloverDraft, acpRolloverPendingPlan, currentAcpRolloverState, currentAcpRolloverStats, DEFAULT_ACP_ROLLOVER_PROMPT, runManualAcpRollover, openAcpRolloverSummaryEditor, confirmAcpRolloverModal, clearAcpRolloverSummary, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, imageWorldbookVersionOptions, activeImageWorldbookRuleLabel, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             // 生图方式与 SD 专用
             isSdProvider, imageProviderOptions, sdCapabilities, refreshSdCapabilities, sdModelOptions, sdVaeOptions, sdSamplerOptions, sdSchedulerOptions,
             // Forge 专属：UI Preset（架构档位）+ Text Encoder 多选 + Shift/Distilled CFG
