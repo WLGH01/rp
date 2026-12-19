@@ -4278,9 +4278,8 @@ let removedProviderConfigCleared = false;
                     return result;
                 });
             }
-            // 「默认」这一档对 Gemini 补 medium：缺省时该网关不回传思考（见 core-utils 的
-            // resolveRequestReasoningEffort）。用户显式选的档位原样透传。
-            const reasoningEffort = resolveRequestReasoningEffort(rest.model, rest.reasoningEffort);
+            // AI Studio 使用模型默认思考档位，其他 Gemini 网关保留 medium 兼容逻辑。
+            const reasoningEffort = resolveRequestReasoningEffort(rest.model, rest.reasoningEffort, target.url);
             const useProxy = shouldUseServerLlmProxy(target);
             const request = {
                 url: useProxy
@@ -5685,8 +5684,7 @@ let removedProviderConfigCleared = false;
                 });
                 return String(result?.content || '').trim();
             }
-            // 与 requestTrackedChatCompletion 同一口径：Gemini 缺省档补 medium。
-            const reasoningEffort = resolveRequestReasoningEffort(settings.model, settings.reasoningEffort);
+            const reasoningEffort = resolveRequestReasoningEffort(settings.model, settings.reasoningEffort, target.url);
             const result = await requestChatCompletion({
                 url: buildApiEndpoint(target.url, 'chat/completions'),
                 apiKey: target.apiKey,
@@ -11161,7 +11159,9 @@ let removedProviderConfigCleared = false;
             const chatRequestTarget = resolveProviderRequestTarget(requestModel, settings.modelProviderId);
             const isAcpRequest = chatRequestTarget.kind === 'acp';
             const useReplyInTool = !isAcpRequest && isTruncationEnabled.value;
-            const obfuscateInput = !isAcpRequest && /gemini/i.test(String(requestModel || ''));
+            // 官方接口直接发送用户消息，避免构造没有模型签名的工具调用。
+            const obfuscateInput = !isAcpRequest && !window.RPHubUtils.isGoogleAiStudio(chatRequestTarget.url)
+                && /gemini/i.test(String(requestModel || ''));
             const latestUserMessage = [...chatHistory.value].reverse().find(message => message?.role === 'user');
             const latestUserIndex = chatHistory.value.indexOf(latestUserMessage);
             const requestTools = (!isAcpRequest && activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE)

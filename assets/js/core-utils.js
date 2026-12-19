@@ -358,9 +358,11 @@ const extractApiErrorMessage = (payload, fallbackStatus = '') => {
 // 用户显式选的 none / low 不会被改写。
 const REASONING_EFFORT_VALUES = ['none', 'minimal', 'low', 'medium', 'high', 'max'];
 const DEFAULT_GEMINI_REASONING_EFFORT = 'medium';
-const resolveRequestReasoningEffort = (model, effort) => {
+const isGoogleAiStudio = url => /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/openai\/*$/i.test(String(url || '').trim());
+const resolveRequestReasoningEffort = (model, effort, apiUrl) => {
     const explicit = String(effort ?? '').trim().toLowerCase();
     if (REASONING_EFFORT_VALUES.includes(explicit)) return explicit;
+    if (isGoogleAiStudio(apiUrl)) return '';
     return /gemini/i.test(String(model ?? '')) ? DEFAULT_GEMINI_REASONING_EFFORT : '';
 };
 
@@ -414,6 +416,7 @@ const getToastIcon = (message, type = 'info') => {
 };
 
 window.RPHubUtils = {
+    isGoogleAiStudio,
     AVATAR_MAX_WIDTH,
     AVATAR_QUALITY,
     compressImage,
@@ -2252,6 +2255,12 @@ window.RPHubUtils = {
                 icon: 'assets/vendor/providers/antigravity.svg',
                 kind: 'acp',
                 requiresApiKey: false
+            }),
+            Object.freeze({
+                id: 'google-ai-studio',
+                name: 'Google AI Studio (Gemini)',
+                apiUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+                icon: 'assets/vendor/providers/google-ai-studio.svg'
             }),
             Object.freeze({
                 id: 'deepseek',

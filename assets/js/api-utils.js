@@ -3,8 +3,8 @@
     const { extractApiErrorMessage, formatApiErrorMessage, getApiUsagePayload } = window.RPHubUtils;
     const { extractNativeReasoning, isNativeReasoningPart } = window.RPHubCardUtils;
     const buildApiEndpoint = (baseUrl, path) => {
-        const root = String(baseUrl || '').replace(/\/+$/, '');
-        const apiRoot = /\/v1$/i.test(root) ? root : `${root}/v1`;
+        const root = String(baseUrl || '').trim().replace(/\/+$/, '');
+        const apiRoot = /\/v1$/i.test(root) || window.RPHubUtils.isGoogleAiStudio(root) ? root : `${root}/v1`;
         return `${apiRoot}/${String(path || '').replace(/^\/+/, '')}`;
     };
 

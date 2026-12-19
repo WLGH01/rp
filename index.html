@@ -2505,8 +2505,12 @@
                                         </div>
                                         <input v-model="settings.apiKey" type="password"
                                             class="w-full h-12 bg-gray-50/60 border-2 border-gray-100 rounded-xl pl-11 pr-4 py-0 text-gray-800 font-medium focus:bg-white focus:border-teal-500 focus:ring-4 focus:ring-teal-100 focus:outline-none transition-all placeholder-gray-400 font-mono text-sm"
-                                            :placeholder="currentProviderMaskedKey ? '留空保持服务端已加密密钥不变，输入新 Key 可覆盖' : 'sk-...'">
+                                            :placeholder="currentProviderMaskedKey ? '留空保持服务端已加密密钥不变，输入新 Key 可覆盖' : (settings.apiProviderId === 'google-ai-studio' ? 'Gemini API Key' : 'sk-...')">
                                     </div>
+                                    <a v-if="settings.apiProviderId === 'google-ai-studio'" href="https://aistudio.google.com/apikey"
+                                        target="_blank" rel="noopener noreferrer" class="inline-block mt-2 text-xs text-teal-600 hover:underline">
+                                        前往 Google AI Studio 获取 Gemini API Key ↗
+                                    </a>
                                 </div>
 
                                 <!-- Model Configuration Inputs -->

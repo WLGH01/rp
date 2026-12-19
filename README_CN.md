@@ -69,6 +69,10 @@ SYNC_PORT=8791 node tools/serve.mjs 8788
 
 </details>
 
+## Google AI Studio
+
+在 [Google AI Studio](https://aistudio.google.com/apikey) 创建 Gemini API Key。在设置中选择 **Google AI Studio (Gemini)**，填入密钥并保存。获取模型列表后选择支持文本对话的 Gemini 模型。内置地址已配置好，无需追加 `/v1`，也无需登录 Antigravity ACP。
+
 ## 本地 TTSHub
 
 在运行浏览器的电脑上启动 TTSHub，选择 IndexTTS、Qwen3-TTS 或 MOSS-TTS，也可以启用自动切换。网关默认端口为 9880。

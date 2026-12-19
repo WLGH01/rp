@@ -1690,7 +1690,8 @@
             const base = String(customApi.apiurl || '').trim().replace(/\/+$/, '');
             const endpoint = /\/chat\/completions$/i.test(base)
                 ? base
-                : (/\/v1$/i.test(base) ? `${base}/chat/completions` : `${base}/v1/chat/completions`);
+                : globalScope.RPHubApiUtils?.buildApiEndpoint?.(base, 'chat/completions')
+                    ?? (/\/v1$/i.test(base) ? `${base}/chat/completions` : `${base}/v1/chat/completions`);
             const headers = { 'Content-Type': 'application/json' };
             if (customApi.key) headers['Authorization'] = `Bearer ${String(customApi.key).trim()}`;
             const body = {

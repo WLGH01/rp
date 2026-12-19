@@ -15,7 +15,8 @@ const DEFAULT_TIMEOUT_MS = 180_000;
 
 const buildApiEndpoint = (baseUrl, subPath) => {
     const root = String(baseUrl || '').trim().replace(/\/+$/, '');
-    const apiRoot = /\/v1$/i.test(root) ? root : `${root}/v1`;
+    const googleAiStudio = /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/openai$/i.test(root);
+    const apiRoot = /\/v1$/i.test(root) || googleAiStudio ? root : `${root}/v1`;
     return `${apiRoot}/${String(subPath || '').replace(/^\/+/, '')}`;
 };
 

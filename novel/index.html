@@ -1172,11 +1172,9 @@
                 const apiProviders = ref([]);
                 const isSyncingRPHub = ref(false);
                 const showApiProviderSelect = ref(false);
-                const RPHUB_PROVIDER_DEFINITIONS = [
-                    { id: 'deepseek', name: 'DeepSeek', apiUrl: 'https://api.deepseek.com/v1', icon: '../assets/vendor/providers/deepseek.ico' },
-                    { id: 'openrouter', name: 'OpenRouter', apiUrl: 'https://openrouter.ai/api/v1', icon: '../assets/vendor/providers/openrouter.ico' },
-                    { id: 'siliconflow', name: 'SiliconFlow', apiUrl: 'https://api.siliconflow.cn/v1', icon: '../assets/vendor/providers/siliconflow.ico' }
-                ];
+                const RPHUB_PROVIDER_DEFINITIONS = window.RPHubConfig.apiProviderOptions
+                    .filter(provider => provider.kind !== 'acp')
+                    .map(provider => ({ ...provider, icon: '../' + provider.icon }));
 
                 const currentModelTarget = ref('model');
                 const modelTargets = [

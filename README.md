@@ -69,6 +69,10 @@ Open `http://127.0.0.1:8788/`.
 
 </details>
 
+## Google AI Studio
+
+Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/apikey). Select **Google AI Studio (Gemini)** in settings, enter the key and save. Refresh the model list and select a Gemini text chat model. The built-in endpoint needs no extra `/v1` suffix or Antigravity ACP sign-in.
+
 ## Characters and chats
 
 **Switch openings** by tapping the character name in the chat header and choosing an opening under 切换开局. Before the first reply, the arrows below the greeting also work. Each opening retains its own variable edits. Once the conversation has continued, confirming a new opening creates a separate branch. Use the branch list to return to the original chat.
