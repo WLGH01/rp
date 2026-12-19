@@ -909,8 +909,9 @@ const app = createApp({
                 else settings.naiOfficialModel = value;
             }
         });
-        const isNaiMedium = computed(() => isNaiOfficialProvider.value
-            && window.RPHubBuiltinContent.isNaiMedium(nativeNaiModel.value));
+        const isNaiMedium = computed(() => window.RPHubBuiltinContent.isNaiMedium(
+            isNaiOfficialProvider.value ? nativeNaiModel.value : isNaiProvider.value ? settings.imageModel : ''
+        ));
 
         // ===== 生图风格预设（自定义画师串的命名保存）=====
         // 这一份列表是**全局**的：四个生图方式（NAI 网关 / 官方 API / SD / ComfyUI）共用它，
@@ -941,7 +942,7 @@ const app = createApp({
             return list;
         });
         const usesV5Style = computed(() => isNaiOfficialProvider.value
-            ? nativeNaiModel.value.startsWith('nai-diffusion-5') : isNaiProvider.value && settings.imageModel === 'nai-diffusion-5-full');
+            ? nativeNaiModel.value.startsWith('nai-diffusion-5') : isNaiProvider.value && String(settings.imageModel || '').startsWith('nai-diffusion-5'));
         const availableImageStyleOptions = computed(() => usesV5Style.value
             ? imageStyleOptionsWithPresets.value.filter(option => !v5UnsupportedImageStyles.has(option.value))
             : imageStyleOptionsWithPresets.value);
@@ -5196,7 +5197,7 @@ let removedProviderConfigCleared = false;
             }
             if (isComfyProvider.value) return 'ComfyUI（通用）';
             const model = String(isNaiOfficialProvider.value ? nativeNaiModel.value : settings.imageModel || '').trim().toLowerCase();
-            if (isNaiOfficialProvider.value) {
+            if (isNaiOfficialProvider.value || isNaiProvider.value) {
                 const option = window.RPHubConfig.uiOptions.novelaiOfficialModels.find(item => item.value === model);
                 if (option) return option.label;
             }
@@ -7715,13 +7716,16 @@ let removedProviderConfigCleared = false;
         // 于是「两边配置看起来一样、出图却不一样」。
         const naiGatewayDefaults = window.RPHubConfig?.uiOptions?.naiGatewayDefaults || {};
         const naiGatewayParam = (key) => {
+            if (isNaiMedium.value && Object.hasOwn(imageUtils.naiGatewayMediumParams, key)) {
+                return imageUtils.naiGatewayMediumParams[key];
+            }
             const field = `naiGateway${key[0].toUpperCase()}${key.slice(1)}`;
             const value = settings[field];
             if (value === '' || value === null || value === undefined) return naiGatewayDefaults[key] ?? '';
             return value;
         };
         // 留空 = 用内置默认负面词（与官方那条是同一份文本）。
-        const naiGatewayNegative = () => resolveImageNegative(settings.naiGatewayNegativePrompt);
+        const naiGatewayNegative = () => isNaiMedium.value ? '' : resolveImageNegative(settings.naiGatewayNegativePrompt);
 
         const buildSdNegative = () => String(settings.sdNegativePrompt || '').trim() || DEFAULT_SD_NEGATIVE;
         const buildComfyNegative = () => String(settings.comfyNegativePrompt || '').trim();
@@ -8088,10 +8092,7 @@ let removedProviderConfigCleared = false;
                     // 网关按 query 取参数，但 tag 在这里必须过一遍归一化（第 83 条）：
                     // 网关是**原样转发**，AI 偶尔会在 tag 里写「\n」这种字面转义，
                     // 不过这一关就会原样进请求（用户实测看到过）。换行/重复逗号统一清掉。
-                    body: JSON.stringify({
-                        ...Object.fromEntries(request.searchParams.entries()),
-                        tag: imageUtils.normalizePromptText(backendTag)
-                    })
+                    body: JSON.stringify(imageUtils.buildNaiGatewayJobParams(request.searchParams, backendTag))
                 });
                 publishNai(job);
                 let pollFailures = 0;

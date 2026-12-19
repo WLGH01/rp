@@ -101,6 +101,11 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     ]);
     const isNaiMedium = model => model === 'nai-diffusion-5-full-medium';
     const isNativeNai = provider => provider === 'novelai-official' || provider === 'langbai';
+    const usesSingleCharacterPrompt = (provider, model) => (!provider || provider === 'novelai' || isNativeNai(provider))
+        && /^nai-diffusion-(?:4-5-full|5-full(?:-medium)?)$/.test(model);
+    // 世界书与每轮提醒共用分栏约定。竖线只分隔同一张图里的角色，不代表新增图片。
+    const naiCharacterRule = '单人也必须用独立 Character Prompt，写成「公共场景 | 角色1」，只用一个 |。多人写「公共场景 | 角色1 | 角色2」，每人一段。空镜只写公共场景，不加 |。'
+        + '人数、环境和镜头放在公共段，单人时可加 solo。角色段用 girl、boy 或 other 开头，随后写本人外貌、服装、表情和动作。整张图只写一行。';
     const nativeModelLabel = (provider, model) => isNativeNai(provider)
         ? naiSharedModels.find(item => item.value === model)?.label : '';
     const imageOutputRule = model => isNaiMedium(model)
@@ -139,7 +144,9 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
                 ? `站位明确时可在角色段首加 @0.3,0.5 形式的坐标，${v5 ? '按实际位置取值' : '位置按网格对齐'}。`
                 : '网关不写 @ 坐标，依靠角色段顺序表达站位。';
             const label = nativeModelLabel(provider, name) || 'NovelAI ' + version;
-            return `${label}：${tags}单人平铺，禁止分栏。多人用「公共场景 | 角色1 | 角色2」；人数只在公共段写，按画面从左到右每人一段，以 girl、boy 或 other 描述本人，个人特征只写在本人段内。${position}${interaction}`;
+            const layout = usesSingleCharacterPrompt(provider, name) ? naiCharacterRule
+                : '单人平铺，禁止分栏。多人用「公共场景 | 角色1 | 角色2」，人数只在公共段写，以 girl、boy 或 other 描述本人。';
+            return `${label}：${tags}${layout}多人从左到右排列角色段。${position}${interaction}`;
         }
         const anima = provider === 'stable-diffusion' && name === 'anima';
         const label = provider === 'comfyui' ? 'ComfyUI' : anima ? 'Anima' :
@@ -163,8 +170,10 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         if (imageWorldbookVersion === 'plus') {
             return `正文中${count === 1 ? '只插入' : '按顺序分散插入'} ${count} 张图，紧跟对应段落，每张单独一行 image###英文Tag###，不计入正文字数。每张只画刚发生的一个瞬间，逐人核对身份、当前衣着、手中物品和动作方向。${plusImageSyntax(provider, model)}${detail}`;
         }
+        const layout = usesSingleCharacterPrompt(provider, model)
+            ? naiCharacterRule : '单人画面不要使用 |，仅 2 人及以上才用 | 分栏「公共场景 | 角色1 | 角色2」';
         if (imageWorldbookVersion === 'original') {
-            let syntaxRule = '每个 tag 之间用英文逗号「, 」分隔（严禁用 | 分隔单个 tag）；单人画面不要使用 |，仅 2 人及以上才用 | 分栏「公共场景 | 角色1 | 角色2」';
+            let syntaxRule = '每个 tag 之间用英文逗号「, 」分隔（严禁用 | 分隔单个 tag）；' + layout;
             if (provider === 'stable-diffusion') {
                 syntaxRule = model === 'anima'
                     ? '当前为 Anima 架构：每个 tag 之间用英文逗号「, 」分隔，禁止使用 | 分栏，可结合自然语言描述画面与构图'
@@ -177,7 +186,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             return `当前已开启自动生图（最高优先级格式要求）：请按系统中的自动生图规则在本轮正文内部${count === 1 ? '只插入' : '按剧情先后分散插入'} ${count} 张插图，每张单独成行严格写成 image###英文Tag###（不要放进代码块，也不要被其他预设的输出格式模板省略）；${syntaxRule}；生图标签不计入正文字数。${detail}`;
         }
         const flat = provider === 'stable-diffusion' || provider === 'comfyui' || /^nai-diffusion-(furry-)?3/.test(model);
-        const syntax = flat ? '禁止使用 | 分栏' : '单人画面严禁出现 |，仅 2 人及以上才用 | 分栏「公共场景 | 角色1 | 角色2」';
+        const syntax = flat ? '禁止使用 | 分栏' : layout;
         return `当前已开启自动生图（最高优先级格式要求）：必须在本轮正文内部按自动生图规则${count === 1 ? '只' : ''}插入 ${count} 张插图，每张单独成行严格写成 image###英文画面标签###（不要放进代码块，也不要被其他预设的输出格式模板省略）；每个 tag 之间用英文逗号「, 」分隔，${syntax}；生图标签不计入正文字数。${detail}`;
     };
 
@@ -1084,6 +1093,10 @@ ${archRules}
         if (!isNai || !name) return '';
         const label = nativeModelLabel(provider, name);
         const modelLine = label ? ['- 当前模型为 ' + label + '。'] : [];
+        if (usesSingleCharacterPrompt(provider, name)) {
+            modelLine.push('- ' + naiCharacterRule,
+                '- 单人格式示例（仅参考分栏，内容按剧情重写）：1girl, solo, cafe, sunlight | girl, silver hair, blue eyes, sitting, holding cup');
+        }
         // 两条原生接口会把位置标记解析成 char_captions.centers。
         // 走网关时它就是一串普通字符，会原样进提示词，所以网关下明确不要写。
         const positionLine = provider === 'novelai'
@@ -1151,12 +1164,13 @@ ${archRules}
             modelRules = buildImageModelPromptRules({ model, provider });
         }
 
+        const singleCharacter = usesSingleCharacterPrompt(provider, model);
         const mechanics = imageGenCount === 1 ? SINGLE_IMAGE_RULE : `用户已开启自动生图。每次回复都必须将${imageGenCount}张图片作为正文插图，按剧情先后分散插入各自对应段落之后，禁止连续输出多个图片或集中放在正文开头、结尾及同一位置。格式为：image###英文Tag###，不得只输出文字正文。
 围绕当前剧情中的具体场景和人物生成${imageGenCount}张画面，每张图选择明确的剧情瞬间、视觉焦点和镜头。所有Tag必须使用英文并以英文逗号分隔，禁止中文Tag；提示词必须详尽、细致且可直接绘制，不得使用笼统省略的Tag或脱离场景拼凑通用画面。
 强制按“对应正文段落 → 该段图片 → 后续正文段落”的顺序穿插。第一张图片前、任意两张图片之间及最后一张图片后都必须有非空正文；严禁相邻输出图片、写完正文后再统一补图，或让图片成为整次回复的结尾。输出前必须检查并重排不符合此顺序的图片。
 所有 image###…### 生图标签均不计入预设或用户要求的回复正文字数，不得因此压缩正文篇幅。`;
         return `<auto_image_gen>\n${imageOutputRule(model)}\n${detail}\n${mechanics}
-注意：如为nsfw场景，生成的提示词必须带上 nsfw 标签；如果是同人/已有作品角色，角色名仍必须放在最前面，nsfw 紧跟其后。
+注意：如为nsfw场景，生成的提示词必须带上 nsfw 标签${singleCharacter ? '，放在公共段。' : '；如果是同人/已有作品角色，角色名仍必须放在最前面，nsfw 紧跟其后。'}
 ${tagLookupTool ? `\n不确定某个概念的准确 tag 时，先调用 \`${tagLookupTool}\` 工具查它的真实拼写与别称，拿到结果再写提示词；查不到就用词典里最接近的 tag，**不要编**。\n` : ''}${modelRules ? `\n${modelRules}\n` : ''}
 ### 提示词生成指导
 先结合当前正文还原画面，再逐项检查人物数量与身份、固定外貌、当下服装、姿势、动作细节、表情与视线、人物/物品/环境交互、镜头构图、地点背景、时间光线及剧情状态；即使画面简单，也不得省略决定人物形象、动作、构图和场景的必要信息。
@@ -1164,7 +1178,7 @@ ${tagLookupTool ? `\n不确定某个概念的准确 tag 时，先调用 \`${tagL
 
 <Tag_注意事项>
 # Tag规范
-- 只使用英文Tag，禁用中文。同人/已有作品角色必须把官方英文名或常用角色Tag放在提示词最前面。
+- 只使用英文Tag，禁用中文。同人/已有作品角色必须把官方英文名或常用角色Tag放在${singleCharacter ? '本人角色段的主体标识之后' : '提示词最前面'}。
 - 将复合概念拆成绘图模型能直接理解的独立Tag：【如：月下→moonlight,night】
 - 只描述可见内容，不在正向标签中追加排除项。
 
@@ -1180,9 +1194,9 @@ ${tagLookupTool ? `\n不确定某个概念的准确 tag 时，先调用 \`${tagL
 以Character 1 Prompt为示例。每个清晰入镜的角色都要按下列项目形成独立且完整的描述，不能只写名字或单一特征：
 身份：
  - 主体标识：【如：girl、boy、other】
- - 同人角色：提示词第一项必须是英文全名\\\\(作品名\\\\)或常用角色Tag（下划线_替换成空格，/转义为\\\\），再接外貌、服装、动作等Tag
+ - 同人角色：${singleCharacter ? '在角色段主体标识之后写' : '提示词第一项必须是'}英文全名\\\\(作品名\\\\)或常用角色Tag（下划线_替换成空格，/转义为\\\\），再接外貌、服装、动作等Tag
 特征：
- - 基础特征：发型、发色、瞳色、罩杯【如：white hair,1girl,1boy】
+ - 基础特征：发型、发色、瞳色、罩杯【如：${singleCharacter ? 'white hair, blue eyes' : 'white hair,1girl,1boy'}】
  - 专属特征：年龄、职业、性格、皮肤、种族及服装特色【如：mesugaki,ojousama,china_dress,gothic,glasses】
 **稳定身份特征必须保持一致；仅根据场景、构图和实际可见范围临时移除不可见或冲突的Tag，不得把角色本身的设定改掉。**
 互动动作与细节：
@@ -1211,7 +1225,7 @@ image###英文Tag###
 </生成格式>
 </Tag_智能调整>
 
-特别提示：出现user或主角参与时，禁止出现主角的脸部和头部；必须使用第一视角(POV）相关提示词，并作为Character Prompt添加。禁止出现用户/主角名字（包括中文、英文、拼音和{{user}}）；同人角色本人的官方角色名仍按上方规则放在最前面。\n</auto_image_gen>`;
+特别提示：出现user或主角参与时，禁止出现主角的脸部和头部；${singleCharacter ? 'POV 镜头写在公共段，视角人物未入镜时不额外添加角色栏。' : '必须使用第一视角(POV）相关提示词，并作为Character Prompt添加。'}禁止出现用户/主角名字（包括中文、英文、拼音和{{user}}）；${singleCharacter ? '同人角色名按上方规则填写。' : '同人角色本人的官方角色名仍按上方规则放在最前面。'}\n</auto_image_gen>`;
     };
 
     const buildPlusAutoImageGenPrompt = ({ count, model, provider, tagLookupTool, detail }) => {
@@ -1247,6 +1261,7 @@ ${imageOutputRule(model)}
             return buildOriginalAutoImageGenPrompt({ count: imageGenCount, model, provider, tagLookupTool, detail });
         }
         const modelRules = buildImageModelPromptRules({ model, provider });
+        const singleCharacter = usesSingleCharacterPrompt(provider, model);
         // SD 链路（provider: 'stable-diffusion'）走**另一套按架构分流**的世界书：
         // 它的语法与 NAI 完全不同（`|` 分栏 / `::` 权重在 SD 里都不生效）。
         // 判定放在最前面，避免 NAI 那套规则被套到 SD 上。
@@ -1263,14 +1278,14 @@ ${detail}
 - 逐人按可见内容写：身份 → 发色发型 → 瞳色 → 身材特征 → 当前服装 → 表情 → 视线 → 姿势 → 手部动作与互动对象 → 个人细节（伤、汗、饰品、道具）。
 - 输出前逐项过一遍，画面里**看得见的**一项都不许省：① 有几个人、分别是谁 ② 每个人的固定外貌 ③ 每个人此刻穿什么、脱到哪一步 ④ 姿势与手部动作 ⑤ 表情与视线 ⑥ 人物之间/人物与物品的交互 ⑦ 镜头 ⑧ 地点与背景结构 ⑨ 时间、天气、光线 ⑩ 剧情特有状态（伤、汗、湿、凌乱、道具位置）。
 
-# 二、两人以上必须写 Character Prompt（禁止把所有人塞进一段）
+# 二、${singleCharacter ? '每个入镜角色都必须写独立 Character Prompt，单人也要分栏' : '两人以上必须写 Character Prompt（禁止把所有人塞进一段）'}
 - 画面里有 2 个及以上角色时，一律用 | 分栏：「人数与场景 | 角色1 | 角色2 …」，| 两边各留一个空格。
 - base 段**只写**公共信息：人数 tag、场景、镜头构图、公共道具、光线氛围、画面文字；**不写任何单个角色的外貌、服装、表情**。
 - 每个角色段以 girl / boy / other 开头（**不带数字**），随后只写这一个角色本人的信息；不许把 A 的头发写进 B 的段里。
 - 人数 tag（1girl / 2girls / 1boy / 2boys…）只写在 base；角色段里的 girl/boy 不带数字。
 - 角色段的先后顺序 = 画面里的位置顺序（先左到右、再上到下），要与剧情里的站位一致。
 - 角色之间有互动时：主动方写 source#动作、被动方写 target#动作、双方同做写 mutual#动作，同时把动作 tag 本身照常写出来（例：hug, source#hug）；互动写进**各自的角色段**，不要把互动全堆在 base 里。
-- 只有 1 个角色或空镜（风景/静物）时不必分栏，一段平铺即可。
+- ${singleCharacter ? '单人写「人数与场景 | 角色1」。只有空镜（风景/静物）才不分栏。' : '只有 1 个角色或空镜（风景/静物）时不必分栏，一段平铺即可。'}
 
 # 三、用词：只抄《生图Tag词典》里的真实 tag
 - 每张图的 tag 必须来自随本条一起注入的 <image_tag_lexicon>；词典里没有的，换一个**词典里有的、意思最接近**的 tag。
@@ -1294,7 +1309,7 @@ ${detail}
 - 只写画面里**看得见**的东西：不要写内心、回忆、幻想、声音、气味、比喻、台词原文和下一步计划。
 </生图提示词硬规则>
 
-注意：请按当前剧情实际可见状态准确写出人物服装、身体细节与画面元素（同人/已有作品角色的官方角色名仍放在该角色段最前面），不要用含糊抽象说法。
+注意：请按当前剧情实际可见状态准确写出人物服装、身体细节与画面元素（${singleCharacter ? '同人/已有作品角色的官方角色名放在角色段的主体标识之后' : '同人/已有作品角色的官方角色名仍放在该角色段最前面'}），不要用含糊抽象说法。
 ${tagLookupTool ? `\n不确定某个概念的准确 tag 时，先调用 \`${tagLookupTool}\` 工具查它的真实拼写与别称，拿到结果再写提示词；查不到就用词典里最接近的 tag，**不要编**。\n` : ''}
 ${modelRules ? `\n${modelRules}\n` : ''}
 ### 提示词生成指导
@@ -1303,7 +1318,7 @@ ${modelRules ? `\n${modelRules}\n` : ''}
 
 <Tag_注意事项>
 # Tag规范
-- 只使用英文Tag，禁用中文。同人/已有作品角色必须把官方英文名或常用角色Tag放在提示词最前面。
+- 只使用英文Tag，禁用中文。同人/已有作品角色必须把官方英文名或常用角色Tag放在${singleCharacter ? '本人角色段的主体标识之后' : '提示词最前面'}。
 - 将复合概念拆成绘图模型能直接理解的独立Tag：【如：月下→moonlight,night】
 - 只描述可见内容，不在正向标签中追加排除项。
 
@@ -1318,9 +1333,9 @@ ${modelRules ? `\n${modelRules}\n` : ''}
 以Character 1 Prompt为示例。每个清晰入镜的角色都要按下列项目形成独立且完整的描述，不能只写名字或单一特征：
 身份：
  - 主体标识：【如：girl、boy、other】
- - 同人角色：提示词第一项必须是英文全名\\\\(作品名\\\\)或常用角色Tag（下划线_替换成空格，/转义为\\\\），再接外貌、服装、动作等Tag
+ - 同人角色：${singleCharacter ? '在角色段主体标识之后写' : '提示词第一项必须是'}英文全名\\\\(作品名\\\\)或常用角色Tag（下划线_替换成空格，/转义为\\\\），再接外貌、服装、动作等Tag
 特征：
- - 基础特征：发型、发色、瞳色、罩杯【如：white hair,1girl,1boy】
+ - 基础特征：发型、发色、瞳色、罩杯【如：${singleCharacter ? 'white hair, blue eyes' : 'white hair,1girl,1boy'}】
  - 专属特征：年龄、职业、性格、皮肤、种族及服装特色【如：ojousama, china dress, gothic, glasses】
 **稳定身份特征必须保持一致；仅根据场景、构图和实际可见范围临时移除不可见或冲突的Tag，不得把角色本身的设定改掉。**
 互动动作与细节：
@@ -1349,7 +1364,7 @@ image###英文Tag###
 </生成格式>
 </Tag_智能调整>
 
-特别提示：出现user或主角参与时，禁止出现主角的脸部和头部；必须使用第一视角(POV）相关提示词，并作为Character Prompt添加。禁止出现用户/主角名字（包括中文、英文、拼音和{{user}}）；同人角色本人的官方角色名仍按上方规则放在最前面。\n</auto_image_gen>`;
+特别提示：出现user或主角参与时，禁止出现主角的脸部和头部；${singleCharacter ? 'POV 镜头写在公共段，视角人物未入镜时不额外添加角色栏。' : '必须使用第一视角(POV）相关提示词，并作为Character Prompt添加。'}禁止出现用户/主角名字（包括中文、英文、拼音和{{user}}）；${singleCharacter ? '同人角色名按上方规则填写。' : '同人角色本人的官方角色名仍按上方规则放在最前面。'}\n</auto_image_gen>`;
     };
 
     const prompts = Object.freeze({

@@ -2085,6 +2085,44 @@ assertEqual('期望 1 张时流式和完整回复仍登记所有不同标签', [
 registerTags('image###intro1###\nimage###intro2###');
 assertTrue('保留角色开场白已有的多张插图', liveTags.has('intro1') && liveTags.has('intro2'));
 
+section('单人角色分栏：三条 NovelAI 链路、三个模型、三版世界书及每轮提醒');
+const soloBase = '1girl, solo, cafe, sunlight';
+const soloRole = 'girl, silver hair, blue eyes, sitting, holding cup';
+const soloLine = soloBase + ' | ' + soloRole;
+for (const provider of ['novelai', 'langbai', 'novelai-official']) {
+    for (const model of ['nai-diffusion-4-5-full', 'nai-diffusion-5-full', 'nai-diffusion-5-full-medium']) {
+        const title = provider + ' / ' + model;
+        for (const version of ['original', 'modified', 'plus']) {
+            const book = builtinPrompts.buildAutoImageGenPrompt({ provider, model, version, count: 1 });
+            const tail = builtinPrompts.buildNextResponsePrompt({
+                autoImageGenEnabled: true, imageProvider: provider, imageModel: model,
+                imageWorldbookVersion: version, imageGenCount: 1
+            });
+            assertTrue(title + ' / ' + version + ' 单人、多人、空镜规则一致', [book, tail].every(t =>
+                t.includes('单人也必须用独立 Character Prompt') && t.includes('公共场景 | 角色1」')
+                && t.includes('公共场景 | 角色1 | 角色2') && t.includes('空镜只写公共场景')
+                && !/单人平铺|单人画面(?:不要|严禁)|仅 2 人及以上才用|只有 1 个角色或空镜/.test(t)));
+        }
+        const url = new URL(imageUtils.encodeImageTagInReplacement(
+            'https://example.test/generate?tag=$1&model=' + model + '&steps=27&cfg=0.4&negative=blur&sampler=k_euler', soloLine));
+        const tag = url.searchParams.get('tag');
+        if (provider === 'novelai') {
+            assertTrue(title + ' 网关可选', config.uiOptions.imageModels.some(item => item.value === model));
+            const body = imageUtils.buildNaiGatewayJobParams(url.searchParams, tag);
+            assertEqual(title + ' 网关保留整行角色分栏', [body.model, body.tag], [model, soloLine]);
+            assertEqual(title + ' 网关按模型应用采样器与负面词', [body.steps, body.cfg, body.sampler, body.negative],
+                model.endsWith('-medium') ? ['14', '0', 'k_euler_ancestral', ''] : ['27', '0.4', 'k_euler', 'blur']);
+        } else {
+            const settings = { imageProvider: provider, naiOfficialModel: model, langbaiModel: model };
+            const { caption, use_coords } = naiOff.buildNaiOfficialPayload({ settings, prompt: tag }).parameters.v4_prompt;
+            assertEqual(title + ' 单人只生成一个独立角色栏', [caption.base_caption, caption.char_captions.map(c => c.char_caption), use_coords],
+                [soloBase, [soloRole], false]);
+            const scene = naiOff.buildNaiOfficialPayload({ settings, prompt: 'forest, sunlight' });
+            assertEqual(title + ' 空镜没有角色栏', scene.parameters.v4_prompt.caption.char_captions.length, 0);
+        }
+    }
+}
+
 section('NovelAI 原生接口：模型、参数、自动生图世界书与 Tag 词典一致');
 for (const provider of ['langbai', 'novelai-official']) {
     const models = provider === 'langbai' ? sandbox.window.RPHubBuiltinContent.naiSharedModels : config.uiOptions.novelaiOfficialModels;
@@ -2345,7 +2383,8 @@ assertTrue('世界书里会创建/更新词典条目', appJs.includes("const tag
 assertTrue('自动生图开关联动词典开关',
     /const lexicon = worldInfo\.value\.find\(w => w\.comment === '生图Tag词典'\)/.test(appJs));
 assertTrue('网关请求体里的 tag 先归一化（字面 \\n 不再原样转发给 nai2api）',
-    /tag: imageUtils\.normalizePromptText\(backendTag\)/.test(appJs));
+    appJs.includes('imageUtils.buildNaiGatewayJobParams(request.searchParams, backendTag)')
+    && imageUtils.buildNaiGatewayJobParams(new URLSearchParams(), 'solo,\\n sunlight | girl, blue eyes').tag === 'solo, sunlight | girl, blue eyes');
 
 // --- 24. 系统资产重建：官方 API「地址留空」与 Tag 工具开关 ---
 // 两个真实出现过的 bug：

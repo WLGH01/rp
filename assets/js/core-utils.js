@@ -2305,7 +2305,8 @@ window.RPHubUtils = {
             ]),
             imageModels: Object.freeze([
                 { value: 'nai-diffusion-4-5-full', label: 'V4.5 完整版（-1）' },
-                { value: 'nai-diffusion-5-full', label: 'V5 完整版（-6）' }
+                { value: 'nai-diffusion-5-full', label: 'V5 完整版（-6）' },
+                { value: 'nai-diffusion-5-full-medium', label: 'V5 Full Medium（14 步）' }
             ]),
             // 生图方式：
             //   novelai          第三方网关（RP Hub 作者的 nai.sta1n.cn 那套）：POST /api/jobs → 轮询 → content 取图
@@ -2999,6 +3000,9 @@ window.RPHubUtils = {
 
     const resolveImageCacheFingerprint = ({ settings = {}, requestUrl = '' } = {}) => {
         const profile = captureImageProfile(settings);
+        if (settings.imageProvider === 'novelai' && window.RPHubBuiltinContent.isNaiMedium(settings.imageModel)) {
+            for (const key of ['naiGatewaySteps', 'naiGatewaySampler', 'naiGatewayCfg', 'naiGatewayNegativePrompt']) delete profile[key];
+        }
         if (settings.imageProvider === 'langbai') profile.langbaiSteps = normalizeLangbaiSteps(settings.langbaiSteps);
         if (['langbai', 'novelai-official'].includes(settings.imageProvider)
             && window.RPHubBuiltinContent.isNaiMedium(resolveNativeNaiModel(settings))) {
@@ -3270,6 +3274,14 @@ window.RPHubUtils = {
         const ui = window.RPHubConfig?.uiOptions;
         return !text || text === ui?.naiLegacyGatewayNegative || text === ui?.naiLegacyCleanNegative
             ? String(ui?.naiDefaultNegative || '') : text;
+    };
+
+    // 网关接收带 | 的整行 tag，不能将它拆成多次任务。Medium 固定值也覆盖旧卡片中的参数。
+    const naiGatewayMediumParams = Object.freeze({ steps: '14', sampler: 'k_euler_ancestral', cfg: '0', negative: '' });
+    const buildNaiGatewayJobParams = (searchParams, backendTag) => {
+        const params = Object.fromEntries(searchParams.entries());
+        if (window.RPHubBuiltinContent.isNaiMedium(params.model)) Object.assign(params, naiGatewayMediumParams);
+        return { ...params, tag: normalizePromptText(backendTag) };
     };
 
     // ===== Nai2API (RP HUB 网关) 出图参数写回生图 URL =====
@@ -4685,6 +4697,8 @@ window.RPHubUtils = {
         isCachedImageJobOutdated,
         IMAGE_CACHE_LIMITS,
         selectImageCacheEntriesForPersist,
+        naiGatewayMediumParams,
+        buildNaiGatewayJobParams,
         applyNaiGatewayUrlParams,
         encodeImageTagInReplacement,
         normalizeSdDimension,
