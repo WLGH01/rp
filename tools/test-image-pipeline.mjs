@@ -542,8 +542,8 @@ assertTrue('参数变了不再删缓存条目、不再自动重跑',
     && appSource.includes('markGeneratedImageOutdated(card, outdated)'));
 assertTrue('改为在卡片上标「按旧参数出的」（↻ 高亮提示）',
     readFileSync(join(root, 'assets/css/styles.css'), 'utf8').includes('.generated-image-card.is-image-outdated'));
-assertTrue('切换预设时载入 profile', /selectImageEndpoint[\s\S]{0,900}applyImageProfile\(found\.profile\)/.test(appSource));
-assertTrue('保存预设时带上 profile', /endpointData = \{[\s\S]{0,400}profile: captureImageProfile\(\)/.test(appSource));
+assertTrue('切换预设时载入 profile', /selectImageEndpoint[\s\S]{0,1200}applyImageProfile\(found\.profile\)/.test(appSource));
+assertTrue('保存预设时带上 profile', /endpointData = \{[\s\S]{0,550}profile: captureImageProfile\(\)/.test(appSource));
 assertTrue('参数变化回写当前预设', /IMAGE_PROFILE_FIELDS\.map[\s\S]{0,220}writeActiveImageProfile\(\)/.test(appSource));
 assertTrue('启动时为老预设补 profile', appSource.includes('seedEndpointProfiles(settings.savedImageEndpoints, settings)'));
 assertTrue('从 /sdapi/v1/sd-vae 拉取 VAE 列表', appSource.includes("fetchSdJson('/sdapi/v1/sd-vae')"));
@@ -953,6 +953,78 @@ assertEqual('网关预设标签是 Nai2API', imageUtils.imageEndpointProviderTag
 // 关键回归：novelai-official 也以 'novelai' 开头，若按「不是 comfyui/SD」兜底会被错标成 Nai2API
 assertEqual('官方 API 预设标签不是 Nai2API', imageUtils.imageEndpointProviderTag('novelai-official'), 'NovelAI');
 assertEqual('SD 预设标签仍是 SD', imageUtils.imageEndpointProviderTag('stable-diffusion'), 'SD');
+assertEqual('LangbaiAPI 选项', config.uiOptions.imageProviders.find(p => p.value === 'langbai')?.label, 'LangbaiAPI');
+assertEqual('LangbaiAPI 预设标签', imageUtils.imageEndpointProviderTag('langbai'), 'LangbaiAPI');
+assertEqual('LangbaiAPI 原生接口地址', config.uiOptions.langbaiBaseUrl, 'https://nai.langbai.cc');
+const langbaiSettings = {
+    imageProvider: 'langbai', langbaiModel: 'nai-diffusion-5-full-medium',
+    naiOfficialModel: 'nai-diffusion-4-5-full', naiOfficialSteps: 28, langbaiToken: 'lb_nai_test'
+};
+const medium = naiOff.buildNaiOfficialPayload({ settings: langbaiSettings, prompt: 'a cat' });
+assertEqual('LangbaiAPI Medium 固定单张 14 步', [medium.model, medium.parameters.n_samples, medium.parameters.steps],
+    ['nai-diffusion-5-full-medium', 1, 14]);
+section('Langbai 小图限制、钱包余额与实时询价');
+const lb = { imageProvider: 'langbai', langbaiModel: 'nai-diffusion-5-full',
+    naiOfficialResolution: '1920x1088', naiOfficialCustomSizeEnabled: true,
+    naiOfficialCustomWidth: 2048, naiOfficialCustomHeight: 1536, naiOfficialSteps: 44 };
+const lbParams = patch => naiOff.buildNaiOfficialPayload({ settings: { ...lb, ...patch } }).parameters;
+const dims = p => [p.width, p.height, p.steps];
+assertEqual('默认小竖图，不继承官方超大设置', dims(lbParams({})), [512, 768, 28]);
+assertEqual('旧预设超大档位与步数不越界', dims(lbParams({ langbaiResolution: '1920x1088', langbaiSteps: 200 })), [512, 768, 28]);
+assertEqual('自定义两边均封顶', dims(lbParams({ langbaiCustomSizeEnabled: true, langbaiCustomWidth: 2048,
+    langbaiCustomHeight: 4096, langbaiSteps: 23 })), [1024, 1024, 23]);
+assertEqual('窄图也限制长边', dims(lbParams({ langbaiCustomSizeEnabled: true, langbaiCustomWidth: 320,
+    langbaiCustomHeight: 2048, langbaiSteps: 1 })), [320, 1024, 1]);
+assertEqual('切回官方保留自定义尺寸与步数', dims(lbParams({ imageProvider: 'novelai-official' })), [2048, 1536, 44]);
+for (const item of naiOff.LANGBAI_RESOLUTIONS) {
+    const { width, height } = lbParams({ langbaiResolution: item.value });
+    assertTrue('小图预设 ' + item.value, width === item.width && height === item.height
+        && [width, height].every(n => n % 64 === 0 && n > 0 && n <= 1024));
+}
+const lbSaved = { ...lb, langbaiResolution: '768x512', langbaiSteps: 17 };
+const lbProfile = imageUtils.captureImageProfile(lbSaved);
+assertTrue('独立保存尺寸和步数', lbProfile.langbaiSteps === 17 && lbProfile.langbaiResolution === '768x512'
+    && !('naiOfficialSteps' in lbProfile) && !('naiOfficialResolution' in lbProfile));
+imageUtils.applyImageProfile(lbSaved, { ...lbProfile, naiOfficialSteps: 2 });
+assertEqual('读取旧预设不会改动官方步骤', lbSaved.naiOfficialSteps, 44);
+assertEqual('小图参考价', ['nai-diffusion-4-5-full','nai-diffusion-5-full','nai-diffusion-5-full-medium']
+    .map(m => naiOff.LANGBAI_BASE_POINTS[m]), [10, 35, 20]);
+assertEqual('正确识别零点', naiOff.resolveLangbaiBalance({ balance: 0, creditUnit: 'points' }), 0);
+assertEqual('兼容字段合计', naiOff.resolveLangbaiBalance({ subscription: {
+    trainingStepsLeft: { fixedTrainingStepsLeft: 10, purchasedTrainingSteps: '25' }
+} }), 35);
+assertEqual('余额未知不能写成零', naiOff.resolveLangbaiBalance({ balance: null }), null);
+const walletPaths = [];
+const lbMock = async (url, { method, headers, body }) => {
+    walletPaths.push([url, method]);
+    assertEqual('授权头独立', headers.Authorization, 'Bearer lb_nai_mock');
+    if (body) {
+        assertEqual('报价使用生效参数', dims(JSON.parse(body).parameters), [512, 768, 14]);
+        assertTrue('询价不发用户提示词', !body.includes('secret-text'));
+    }
+    return { ok: true, json: async () => body ? { price: 20 }
+        : url.endsWith('/subscription') ? { points: 42 } : { creditUnit: 'points' } };
+};
+const lbAuth = { token: 'lb_nai_mock', fetchImpl: lbMock };
+assertEqual('余额字段缺失时读取兼容接口', await naiOff.fetchLangbaiInfo(lbAuth), 42);
+assertEqual('实时询价', await naiOff.fetchLangbaiInfo({ ...lbAuth, settings: {
+    ...langbaiSettings, sdPromptPrefix: 'secret-text', naiOfficialNegativePrompt: 'secret-text'
+} }), 20);
+assertEqual('查询只使用读接口，不发起付费生图', walletPaths, [
+    ['https://nai.langbai.cc/user/data', 'GET'], ['https://nai.langbai.cc/user/subscription', 'GET'],
+    ['https://nai.langbai.cc/ai/generate-image/request-price', 'POST']
+]);
+let badTokenError = '';
+try {
+    await naiOff.fetchLangbaiInfo({ token: 'pst-using-wrong-provider', fetchImpl: lbMock });
+} catch (error) { badTokenError = error.message; }
+assertTrue('官方 token 不发送给 Langbai', badTokenError.includes('lb_nai_') && walletPaths.length === 3);
+
+const officialAfterSwitch = naiOff.buildNaiOfficialPayload({ settings: { ...langbaiSettings, imageProvider: 'novelai-official' } });
+assertEqual('切回官方模型和步数不变', [officialAfterSwitch.model, officialAfterSwitch.parameters.steps], ['nai-diffusion-4-5-full', 28]);
+assertTrue('LangbaiAPI 密钥不进参数预设', !('langbaiToken' in imageUtils.captureImageProfile(langbaiSettings)));
+assertTrue('LangbaiAPI 模型可随预设恢复', imageUtils.captureImageProfile(langbaiSettings).langbaiModel === medium.model);
+
 assertEqual('ComfyUI 预设标签仍是 ComfyUI', imageUtils.imageEndpointProviderTag('comfyui'), 'ComfyUI');
 assertEqual('未知方式兜底为 Nai2API', imageUtils.imageEndpointProviderTag(''), 'Nai2API');
 assertEqual('旧标签 (NAI) 不再出现在预设标签函数里', /'NAI'/.test(String(imageUtils.imageEndpointProviderTag)), false);
@@ -1210,15 +1282,15 @@ assertTrue('官方 token 不随生图预设保存（避免切预设换密钥）'
 assertTrue('官方出图参数随预设保存',
     ['naiOfficialModel', 'naiOfficialResolution', 'naiOfficialSteps', 'naiOfficialScale']
         .every(f => imageUtils.IMAGE_PROFILE_FIELDS.includes(f)));
-assertTrue('index.html 暴露官方面板', comfyIndexSource.includes('settings.naiOfficialModel'));
+assertTrue('index.html 暴露官方面板', comfyIndexSource.includes('v-model="nativeNaiModel"'));
 assertTrue('index.html 暴露官方分辨率档位', comfyIndexSource.includes('naiOfficialResolutionOptions'));
 assertTrue('index.html 暴露免费额度标记', comfyIndexSource.includes('naiOfficialIsFree'));
-assertTrue('index.html 暴露官方自定义分辨率', comfyIndexSource.includes('settings.naiOfficialCustomSizeEnabled'));
+assertTrue('index.html 暴露官方自定义分辨率', comfyIndexSource.includes('v-model="nativeCustomSizeEnabled"') && appSource.includes("nativeImageSetting('CustomSizeEnabled')"));
 assertTrue('index.html 暴露 UC 预设', comfyIndexSource.includes('naiOfficialUcPresetOptions'));
 assertTrue('免费判定走纯函数（不在模板里重算）',
     appSource.includes('naiOfficialUtils.isNaiOfficialFreeTier'));
 // 归档 model 要区分官方 API
-assertTrue('归档 model 区分官方 API', /isNaiOfficialProvider\.value[\s\S]{0,120}naiOfficialModel/.test(appSource));
+assertTrue('归档 model 区分官方 API', /isNaiOfficialProvider\.value[\s\S]{0,120}nativeNaiModel/.test(appSource));
 
 section('12h) 官方 API：账户额度（订阅等级 / 试用张数 / 训练步数 / V5 充能）');
 // 前提事实：官方公开 API 不返回 Anlas。断言我们确实没有去请求一个不存在的端点/字段，
@@ -1734,7 +1806,8 @@ assertTrue('角色卡生成器同步时也传预设列表',
         readFileSync(join(root, 'character/index.html'), 'utf8')));
 // V5 只过滤内置的少数风格，不能把自定义预设一起打回内置风格，且保留 2.5D唯美风 / 2.5D唯美风（萝）
 assertTrue('V5 模型过滤不误伤自定义预设',
-    /nai-diffusion-5-full'[\s\S]{0,150}!isCustomImageStyle\.value[\s\S]{0,150}v5UnsupportedImageStyles\.has/.test(appJs));
+    appJs.includes("nativeNaiModel.value.startsWith('nai-diffusion-5')") &&
+    /watch\(\[usesV5Style[\s\S]{0,150}!isCustomImageStyle\.value[\s\S]{0,150}v5UnsupportedImageStyles\.has/.test(appJs));
 assertTrue('V5 模型保留 2.5D唯美风（r18）与 2.5D唯美风（萝）（lolita25d）',
     !/v5UnsupportedImageStyles\s*=\s*new Set\(\[[^\]]*['"](?:r18|lolita25d)['"]/.test(appJs));
 
@@ -1985,6 +2058,79 @@ assertEqual('V3：提示词原样下发（不解析 |）', v3Payload.input, '2gi
 
 // 22c. 世界书按模型切换（V4.5 / V5 的硬差别必须写进去）
 const builtinPrompts = sandbox.window.RPHubBuiltinContent.prompts;
+
+section('单张生图：所有服务、世界书与每轮提示');
+assertEqual('张数选项为 1–8 张', config.uiOptions.imageCounts.map(item => item.value), [1,2,3,4,5,6,7,8]);
+assertEqual('单张存档与原有张数均保留', [undefined, 0, '1', 2, 5, 8, 9].map(builtinPrompts.normalizeImageGenCount),
+    [1, 1, 1, 2, 5, 8, 8]);
+for (const { value: provider } of config.uiOptions.imageProviders) {
+    const model = provider === 'stable-diffusion' ? 'anima' : 'nai-diffusion-5-full';
+    for (const version of ['modified', 'original', 'plus']) {
+        const book = builtinPrompts.buildAutoImageGenPrompt({ provider, model, count: 1, version });
+        const tail = builtinPrompts.buildNextResponsePrompt({ autoImageGenEnabled: true, imageProvider: provider,
+            imageModel: model, imageGenCount: 1, imageWorldbookVersion: version });
+        assertTrue(provider + ' / ' + version + ' 每轮只要求 1 张', book.includes('只插入1张图片')
+            && tail.includes('只插入 1 张') && ![book, tail].some(t => t.includes('分散插入')));
+    }
+}
+const liveTags = new Set();
+const registerTags = vm.runInNewContext('(' + appJs.match(/const markLiveImageTagsByText = ([\s\S]+?\n        \});/)[1] + ')', {
+    settings: { imageGenCount: 1 }, liveImageTagKeys: liveTags,
+    getImageTagRegex: sandbox.window.RPHubUtils.getImageTagRegex, normalizeImageTagKey: value => value.trim()
+});
+registerTags('image###first###');
+registerTags('image###first###\nimage###extra###');
+registerTags('image###next###\nimage###extra2###');
+assertEqual('期望 1 张时流式和完整回复仍登记所有不同标签', [...liveTags], ['first', 'extra', 'next', 'extra2']);
+registerTags('image###intro1###\nimage###intro2###');
+assertTrue('保留角色开场白已有的多张插图', liveTags.has('intro1') && liveTags.has('intro2'));
+
+section('NovelAI 原生接口：模型、参数、自动生图世界书与 Tag 词典一致');
+for (const provider of ['langbai', 'novelai-official']) {
+    const models = provider === 'langbai' ? sandbox.window.RPHubBuiltinContent.naiSharedModels : config.uiOptions.novelaiOfficialModels;
+    const modelKey = provider === 'langbai' ? 'langbaiModel' : 'naiOfficialModel';
+    for (const [model, label] of [
+        ['nai-diffusion-4-5-full', 'NovelAI V4.5 Full'],
+        ['nai-diffusion-5-full', 'NovelAI V5 Full'],
+        ['nai-diffusion-5-full-medium', 'NovelAI V5 Full Medium']
+    ]) {
+        const title = provider + ' / ' + label;
+        const fixed = model.endsWith('-medium');
+        assertEqual(title + ' 选项', models.filter(item => item.value === model).map(item => item.label), [label]);
+        const settings = {
+            imageProvider: provider, [modelKey]: model, naiOfficialSteps: 35, langbaiSteps: 35, naiOfficialScale: 4,
+            naiOfficialSampler: 'k_euler', naiOfficialCfgRescale: 0.4, naiOfficialUcPreset: 4,
+            naiOfficialNegativePrompt: 'blur', naiOfficialResolution: '832x1216'
+        };
+        const payload = naiOff.buildNaiOfficialPayload({ settings, prompt: 'a tree', negativePrompt: 'blur' });
+        const p = payload.parameters;
+        assertEqual(title + ' 请求参数', [payload.model, p.steps, p.sampler, p.cfg_rescale, p.scale, p.negative_prompt,
+            p.v4_negative_prompt.caption.base_caption, p.v4_negative_prompt.caption.char_captions],
+            fixed ? [model, 14, 'k_euler_ancestral', 0, 4, '', '', []] : [model, provider === 'langbai' ? 28 : 35, 'k_euler', 0.4, 4, 'blur', 'blur', []]);
+        assertEqual(title + ' 预设不被改写', [settings.naiOfficialSteps, settings.naiOfficialNegativePrompt], [35, 'blur']);
+        const changed = { ...settings, naiOfficialSteps: 25, langbaiSteps: 25, naiOfficialUcPreset: 1, naiOfficialNegativePrompt: 'other' };
+        const changedParams = naiOff.buildNaiOfficialPayload({ settings: changed, negativePrompt: 'other' }).parameters;
+        assertEqual(title + ' 负面预设是否固定', changedParams.ucPresetId === p.ucPresetId, fixed);
+        assertEqual(title + ' 缓存只反映有效设置', imageUtils.resolveImageCacheFingerprint({ settings }) ===
+            imageUtils.resolveImageCacheFingerprint({ settings: changed }), fixed);
+        if (provider === 'novelai-official') assertEqual(title + ' 按生效步数计算额度', naiOff.isNaiOfficialFreeTier(settings), fixed);
+        const lexicon = builtinPrompts.buildImageTagLexicon({ provider, model });
+        assertTrue(title + ' 词典匹配', lexicon.includes(label) && lexicon.includes('depthness') === model.startsWith('nai-diffusion-5'));
+        const imageTagBudget = builtinPrompts.buildImageTagBudget({ provider, model, prefix: 'night', negative: 'blur' });
+        assertEqual(title + ' 负面词统计', imageTagBudget.negative, fixed ? 0 : 1);
+        for (const version of ['original', 'modified', 'plus']) {
+            const book = builtinPrompts.buildAutoImageGenPrompt({ provider, model, version, count: 2, imageTagBudget });
+            const tail = builtinPrompts.buildNextResponsePrompt({ autoImageGenEnabled: true, imageProvider: provider,
+                imageModel: model, imageWorldbookVersion: version, imageTagBudget });
+            assertTrue(title + ' 世界书 ' + version, book.includes(label) && book.includes('@0.'));
+            assertTrue(title + ' 排除其他型号的规则 ' + version, !book.includes('Curated') && !book.includes('703 token')
+                && (!model.startsWith('nai-diffusion-5') || !book.includes('5×5')));
+            assertTrue(title + ' 自定义负面规则 ' + version, [book, tail].every(t =>
+                fixed ? t.includes('不接受自定义负面词') && !/负面词单独计算|交给系统的负面提示词/.test(t) : !t.includes('不接受自定义负面词')));
+        }
+    }
+}
+
 const v45Rules = builtinPrompts.buildImageModelPromptRules({ provider: 'novelai-official', model: 'nai-diffusion-4-5-full' });
 const v5Rules = builtinPrompts.buildImageModelPromptRules({ provider: 'novelai', model: 'nai-diffusion-5-full' });
 const v3Rules = builtinPrompts.buildImageModelPromptRules({ provider: 'novelai', model: 'nai-diffusion-3' });
@@ -1994,9 +2140,11 @@ assertTrue('V4.5：禁止中文与 emoji（T5 词表）', v45Rules.includes('不
 assertTrue('V4.5：多角色上限 6', v45Rules.includes('最多 6 个'));
 assertTrue('V4.5：定位是 5×5 网格', v45Rules.includes('5×5'));
 assertTrue('V4.5：文字只支持英文且 ≤118 字符', v45Rules.includes('118'));
-assertTrue('V5：给出 703 / 1471 预算', v5Rules.includes('703') && v5Rules.includes('1471'));
+const curatedRules = builtinPrompts.buildImageModelPromptRules({ provider: 'langbai', model: 'nai-diffusion-5-curated' });
+assertTrue('V5 只提示当前型号的预算', v5Rules.includes('1471') && !v5Rules.includes('703')
+    && curatedRules.includes('703') && !curatedRules.includes('1471'));
 assertTrue('V5：多角色上限 22', v5Rules.includes('22'));
-assertTrue('V5：文字额度独立且能写中日文', v5Rules.includes('374') && v5Rules.includes('750') && v5Rules.includes('日文'));
+assertTrue('V5：文字额度独立且能写中日文', curatedRules.includes('374') && !v5Rules.includes('374') && v5Rules.includes('750') && v5Rules.includes('日文'));
 assertTrue('V5：Text: 必须放在最后', v5Rules.includes('Text:'));
 assertTrue('V3：明确不要用 | 分段', v3Rules.includes('不要用 | 分段'));
 assertTrue('网关（Nai2API）不教 @位置（网关不解析它，会原样进提示词）',
@@ -2006,7 +2154,7 @@ assertTrue('官方 API 才教 @位置',
 assertEqual('SD/ComfyUI 不套 NAI 的模型规则', sdRules, '');
 const v5RulesOfficial = builtinPrompts.buildImageModelPromptRules({ provider: 'novelai-official', model: 'nai-diffusion-5-full' });
 assertTrue('网关与官方共用同一份预算 / 多角色规则',
-    v5Rules.includes('703') && v5RulesOfficial.includes('703') && v5Rules.includes('22') && v5RulesOfficial.includes('22'));
+    v5Rules.includes('1471') && v5RulesOfficial.includes('1471') && v5Rules.includes('22') && v5RulesOfficial.includes('22'));
 assertTrue('两者唯一的差别是「只有官方教 @位置」',
     !v5Rules.includes('定位可选') && v5RulesOfficial.includes('定位可选'));
 const worldbookV45 = builtinPrompts.buildAutoImageGenPrompt({ count: 3, provider: 'novelai', model: 'nai-diffusion-4-5-full' });
@@ -2229,7 +2377,7 @@ assertTrue('该安全分支里不含任何 URL 拼装（不生成远程生图链
     !/if \(!hasImageTarget\) \{[\s\S]{0,500}data-image-request/.test(enforceSpecialRulesBody));
 // 24c. 官方分支拼 URL 用 naiOfficialBaseUrl()，其余三条仍只用 baseUrl（空地址时不会拼出坏 URL）
 assertTrue('官方分支用 naiOfficialBaseUrl() 拼 URL（本身不依赖 baseUrl）',
-    /isNaiOfficialProvider\.value\s*\n?\s*\? `\$\{naiOfficialBaseUrl\(\)\}\/ai\/generate-image\?tag=\$1&provider=novelai-official/.test(appJs));
+    /isNaiOfficialProvider\.value\s*\n?\s*\? `\$\{naiOfficialBaseUrl\(\)\}\/ai\/generate-image\?tag=\$1&provider=\$\{settings\.imageProvider\}/.test(appJs));
 assertTrue('ComfyUI 分支用 baseUrl 拼 /view（空地址时不会被走到）',
     appJs.includes('? `${baseUrl}/view?tag=$1&provider=comfyui'));
 assertTrue('SD 分支用 baseUrl 拼 /sdapi/v1/txt2img（空地址时不会被走到）',
@@ -2341,7 +2489,7 @@ assertTrue('SD 下「生图模型」取的是 sdUiPreset（架构档位）',
 assertTrue('sdUiPreset 进入重建世界书的 watch 依赖',
     /settings\.sdUiPreset,[\s\S]{0,900}enforceSpecialRules\(\)/.test(appJs));
 assertTrue('NAI 两条链路仍各取自己的模型（官方 naiOfficialModel / 网关 imageModel）',
-    /isNaiOfficialProvider\.value[\s\S]{0,120}settings\.naiOfficialModel[\s\S]{0,120}settings\.imageModel/.test(appJs));
+    /isNaiOfficialProvider\.value[\s\S]{0,120}nativeNaiModel\.value[\s\S]{0,120}settings\.imageModel/.test(appJs));
 assertTrue('词典也按同一档位分流（与自动生图世界书同源）',
     /const tagLexiconContent = BUILTIN_PROMPTS\.buildImageTagLexicon\(\{[\s\S]{0,160}model: autoImageGenModel/.test(appJs));
 

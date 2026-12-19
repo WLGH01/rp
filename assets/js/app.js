@@ -328,6 +328,7 @@ const app = createApp({
         const quotaError = ref(false);
 
         const fetchQuota = async () => {
+            if (isLangbaiProvider.value) return;
             quotaLoading.value = true;
             quotaError.value = false;
             try {
@@ -706,12 +707,19 @@ const app = createApp({
             imageGenKey: '',
             // 生图接口由用户自填；留空即不发起任何生图请求。
             imageGenBaseUrl: '',
-            // 生图方式：novelai（RP Hub 网关）| novelai-official | stable-diffusion | comfyui
+            // 生图方式：novelai（RP Hub 网关）| novelai-official | langbai | stable-diffusion | comfyui
             imageProvider: 'novelai',
             // --- NovelAI 官方 API（image.novelai.net）专用 ---
             // 官方 access token（pst 开头），走 Authorization: Bearer。
             // 与通用 imageGenKey 分开存：两套 NAI 方式各用各的密钥，互不覆盖。
             naiOfficialToken: '',
+            langbaiToken: '',
+            langbaiModel: 'nai-diffusion-5-full',
+            langbaiSteps: 28,
+            langbaiResolution: '512x768',
+            langbaiCustomSizeEnabled: false,
+            langbaiCustomWidth: 512,
+            langbaiCustomHeight: 768,
             naiOfficialModel: 'nai-diffusion-5-full',
             // 分辨率档位：默认选竖图 832×1216（1MP 以内，Opus 免费）。
             naiOfficialResolution: '832x1216',
@@ -769,7 +777,7 @@ const app = createApp({
             // 分别贴到「NAI 网关负面提示词」和官方面板的「附加负面提示词」。
             // 默认与内置默认负面词一致（网关与官方共用同一份，保证两边发出去的文本相同）。
             naiGatewayNegativePrompt: window.RPHubConfig?.uiOptions?.naiDefaultNegative || '',
-            imageGenCount: 2,
+            imageGenCount: 1,
             // 生图世界书版本：modified / original / plus
             imageWorldbookVersion: 'modified',
             // 是否启用「生图Tag词典」世界书（开启时随「自动生图」一并生效，关闭后不再注入词典）
@@ -888,8 +896,21 @@ const app = createApp({
         // 后者在新增第三个生图方式时会把它一起显示出来（NAI 版本串到 ComfyUI 的 bug 就是这么来的）。
         const isNaiProvider = computed(() => (settings.imageProvider || 'novelai') === 'novelai');
         // NovelAI 官方 API：与 RP Hub 网关那套协议完全不同（Bearer + /ai/generate-image + ZIP 响应）。
-        const isNaiOfficialProvider = computed(() => settings.imageProvider === 'novelai-official');
+        const isLangbaiProvider = computed(() => settings.imageProvider === 'langbai');
+        const langbaiBaseUrl = window.RPHubConfig.uiOptions.langbaiBaseUrl;
+        const imageEndpointUrl = () => isLangbaiProvider.value ? langbaiBaseUrl : settings.imageGenBaseUrl;
+        // 两个服务共用 NovelAI 原生协议，地址、密钥和计费独立。
+        const isNaiOfficialProvider = computed(() => settings.imageProvider === 'novelai-official' || isLangbaiProvider.value);
         const naiOfficialUtils = window.RPHubNaiOfficialUtils;
+        const nativeNaiModel = computed({
+            get: () => naiOfficialUtils.resolveNativeNaiModel(settings),
+            set: value => {
+                if (isLangbaiProvider.value) settings.langbaiModel = value;
+                else settings.naiOfficialModel = value;
+            }
+        });
+        const isNaiMedium = computed(() => isNaiOfficialProvider.value
+            && window.RPHubBuiltinContent.isNaiMedium(nativeNaiModel.value));
 
         // ===== 生图风格预设（自定义画师串的命名保存）=====
         // 这一份列表是**全局**的：四个生图方式（NAI 网关 / 官方 API / SD / ComfyUI）共用它，
@@ -919,18 +940,38 @@ const app = createApp({
             });
             return list;
         });
-        const availableImageStyleOptions = computed(() => settings.imageModel === 'nai-diffusion-5-full'
+        const usesV5Style = computed(() => isNaiOfficialProvider.value
+            ? nativeNaiModel.value.startsWith('nai-diffusion-5') : isNaiProvider.value && settings.imageModel === 'nai-diffusion-5-full');
+        const availableImageStyleOptions = computed(() => usesV5Style.value
             ? imageStyleOptionsWithPresets.value.filter(option => !v5UnsupportedImageStyles.has(option.value))
             : imageStyleOptionsWithPresets.value);
         // --- NovelAI 官方 API 的下拉选项（全部来自 core-utils 的官方常量，不在这里手写）---
-        const naiOfficialModelOptions = computed(() => (window.RPHubConfig?.uiOptions?.novelaiOfficialModels || []).map(item => ({
-            value: item.value,
-            label: item.label
-        })));
-        const naiOfficialResolutionOptions = computed(() => (window.RPHubConfig?.uiOptions?.novelaiOfficialResolutions || []).map(item => ({
-            value: item.value,
-            label: item.label
-        })));
+        const naiOfficialModelOptions = computed(() => isLangbaiProvider.value
+            ? window.RPHubBuiltinContent.naiSharedModels.map(({ value, label }) => ({
+                value, label: label + ' · ' + naiOfficialUtils.LANGBAI_BASE_POINTS[value] + ' 点/张'
+            }))
+            : window.RPHubConfig.uiOptions.novelaiOfficialModels);
+        const naiOfficialResolutionOptions = computed(() => isLangbaiProvider.value
+            ? naiOfficialUtils.LANGBAI_RESOLUTIONS : window.RPHubConfig.uiOptions.novelaiOfficialResolutions);
+        const nativeImageSetting = suffix => {
+            const field = () => (isLangbaiProvider.value ? 'langbai' : 'naiOfficial') + suffix;
+            return computed({
+                get: () => settings[field()],
+                set: value => { settings[field()] = value; }
+            });
+        };
+        const nativeResolution = nativeImageSetting('Resolution');
+        const nativeCustomSizeEnabled = nativeImageSetting('CustomSizeEnabled');
+        const nativeCustomWidth = nativeImageSetting('CustomWidth');
+        const nativeCustomHeight = nativeImageSetting('CustomHeight');
+        const normalizeLangbaiSettings = () => {
+            settings.langbaiSteps = naiOfficialUtils.normalizeLangbaiSteps(settings.langbaiSteps);
+            if (!naiOfficialUtils.LANGBAI_RESOLUTIONS.some(item => item.value === settings.langbaiResolution)) {
+                settings.langbaiResolution = '512x768';
+            }
+            settings.langbaiCustomWidth = naiOfficialUtils.normalizeLangbaiDimension(settings.langbaiCustomWidth, 512);
+            settings.langbaiCustomHeight = naiOfficialUtils.normalizeLangbaiDimension(settings.langbaiCustomHeight, 768);
+        };
         const naiOfficialSamplerOptions = computed(() => (window.RPHubConfig?.uiOptions?.novelaiOfficialSamplers || []).map(name => ({
             value: name,
             label: name
@@ -952,8 +993,8 @@ const app = createApp({
             value: name,
             label: name
         })));
-        const naiOfficialSizeLimits = window.RPHubConfig?.uiOptions?.novelaiOfficialSizeLimits
-            || { min: 64, max: 2048, step: 64 };
+        const naiOfficialSizeLimits = computed(() => isLangbaiProvider.value
+            ? naiOfficialUtils.LANGBAI_SIZE_LIMITS : window.RPHubConfig.uiOptions.novelaiOfficialSizeLimits);
         const naiOfficialFreeSteps = window.RPHubConfig?.uiOptions?.novelaiOfficialFreeSteps || 28;
         const getImageModelName = (value) => (imageModelOptions.find(option => option.value === value)?.label
             || imageModelOptions[0].label).replace(/（[^）]*）$/, '');
@@ -4068,6 +4109,7 @@ let removedProviderConfigCleared = false;
         const phoneFields = reactive({ image: false, tts: false, voices: false });
         const hasServiceSettings = (key) => {
             if (key === 'image') {
+                if (isLangbaiProvider.value) return !!settings.langbaiToken.trim();
                 if (isNaiOfficialProvider.value) return !!(settings.naiOfficialToken || settings.imageGenKey);
                 return !!settings.imageGenBaseUrl && (!isNaiProvider.value || !!settings.imageGenKey);
             }
@@ -4805,7 +4847,7 @@ let removedProviderConfigCleared = false;
                     if (!hasSavedActive) {
                         const matched = endpoints.find(ep => (
                             ep
-                            && String(ep.url || '') === String(settings.imageGenBaseUrl || '')
+                            && String(ep.url || '') === String(imageEndpointUrl() || '')
                             && String(ep.provider || 'novelai') === String(settings.imageProvider || 'novelai')
                         ));
                         settings.activeImageEndpointId = matched ? matched.id : '';
@@ -4930,13 +4972,15 @@ let removedProviderConfigCleared = false;
                 settings.naiOfficialCustomSizeEnabled = settings.naiOfficialCustomSizeEnabled === true;
                 settings.naiOfficialSeed = String(settings.naiOfficialSeed ?? '');
                 // 官方专属的密钥：老存档没有这个键，收敛成字符串即可。
+                settings.langbaiToken = String(settings.langbaiToken ?? '');
+                normalizeLangbaiSettings();
                 settings.naiOfficialToken = String(settings.naiOfficialToken ?? '');
                 // 早期版本曾有一个「官方专属地址」字段，现已合并到通用 imageGenBaseUrl；清掉残留。
                 delete settings.naiOfficialBaseUrl;
                 if (!(window.RPHubConfig?.uiOptions?.novelaiOfficialResolutions || []).some(item => item.value === settings.naiOfficialResolution)) {
                     settings.naiOfficialResolution = '832x1216';
                 }
-                settings.imageGenCount = Math.min(8, Math.max(2, Math.round(Number(settings.imageGenCount) || 2)));
+                settings.imageGenCount = BUILTIN_PROMPTS.normalizeImageGenCount(settings.imageGenCount);
                 if (!['modified', 'original', 'plus'].includes(settings.imageWorldbookVersion)) settings.imageWorldbookVersion = 'modified';
                 settings.imageTagLexiconEnabled = settings.imageTagLexiconEnabled !== false;
                 // Fonts are chosen per context now; drop the retired global font setting.
@@ -5151,7 +5195,11 @@ let removedProviderConfigCleared = false;
                 return 'Stable Diffusion（通用）';
             }
             if (isComfyProvider.value) return 'ComfyUI（通用）';
-            const model = String(isNaiOfficialProvider.value ? settings.naiOfficialModel : settings.imageModel || '').trim().toLowerCase();
+            const model = String(isNaiOfficialProvider.value ? nativeNaiModel.value : settings.imageModel || '').trim().toLowerCase();
+            if (isNaiOfficialProvider.value) {
+                const option = window.RPHubConfig.uiOptions.novelaiOfficialModels.find(item => item.value === model);
+                if (option) return option.label;
+            }
             if (model.startsWith('nai-diffusion-5')) return 'NovelAI V5';
             if (model.startsWith('nai-diffusion-4')) return 'NovelAI V4.5';
             if (model.startsWith('nai-diffusion-3') || model.startsWith('nai-diffusion-furry-3')) return 'NovelAI V3';
@@ -6351,7 +6399,7 @@ let removedProviderConfigCleared = false;
                 const archiveModel = isNaiProvider.value
                     ? settings.imageModel
                     : (isNaiOfficialProvider.value
-                        ? String(settings.naiOfficialModel || 'novelai-official')
+                        ? String(nativeNaiModel.value || 'novelai-official')
                         : isComfyProvider.value
                         ? (String(settings.comfyCheckpoint || '').trim() || comfyCheckpointFromWorkflow() || 'comfyui')
                         : (String(settings.sdModel || '').trim() || 'stable-diffusion'));
@@ -6641,25 +6689,30 @@ let removedProviderConfigCleared = false;
             writeActiveImageProfile();
             activeImageEndpointId.value = found.id;
             settings.activeImageEndpointId = found.id;
-            settings.imageGenBaseUrl = found.url || '';
             settings.imageProvider = found.provider || 'novelai';
-            if (found.key !== undefined) settings.imageGenKey = found.key || '';
+            if (isLangbaiProvider.value) {
+                settings.langbaiToken = found.key || '';
+            } else {
+                settings.imageGenBaseUrl = found.url || '';
+                if (found.key !== undefined) settings.imageGenKey = found.key || '';
+            }
             // 没有 profile 的老预设：保留当前参数（与旧行为一致），并补一份基线。
             if (!applyImageProfile(found.profile)) {
                 found.profile = captureImageProfile();
             }
+            if (isLangbaiProvider.value) normalizeLangbaiSettings();
             saveData();
             showToast(`已切换至生图配置「${found.name}」（接口与出图参数一并载入）`, 'info');
         };
 
         const saveCurrentImageEndpoint = () => {
-            const currentUrl = String(settings.imageGenBaseUrl || '').trim();
+            const currentUrl = String(imageEndpointUrl() || '').trim();
             if (!currentUrl) {
                 showToast('请先填写生图接口地址再保存预设', 'warning');
                 return;
             }
             const active = getActiveImageEndpoint();
-            const defaultName = active?.name || (isComfyProvider.value ? '本地 ComfyUI 节点' : isSdProvider.value ? '本地 Forge 节点' : 'NovelAI 节点');
+            const defaultName = active?.name || (isLangbaiProvider.value ? 'LangbaiAPI' : isComfyProvider.value ? '本地 ComfyUI 节点' : isSdProvider.value ? '本地 Forge 节点' : 'NovelAI 节点');
             const name = window.prompt('请输入此生图配置的名称：', defaultName);
             if (!name || !name.trim()) return;
 
@@ -6674,7 +6727,7 @@ let removedProviderConfigCleared = false;
                 name: cleanName,
                 url: currentUrl,
                 provider: settings.imageProvider || 'novelai',
-                key: settings.imageGenKey || '',
+                key: isLangbaiProvider.value ? settings.langbaiToken : settings.imageGenKey || '',
                 // 出图参数随预设一起保存，切回来即恢复。
                 profile: captureImageProfile()
             };
@@ -6719,7 +6772,7 @@ let removedProviderConfigCleared = false;
         watch(() => [settings.imageGenBaseUrl, settings.imageProvider], () => {
             if (!_initComplete) return;
             const active = (settings.savedImageEndpoints || []).find(e => e.id === activeImageEndpointId.value);
-            if (active && (active.url !== settings.imageGenBaseUrl || active.provider !== settings.imageProvider)) {
+            if (active && (active.url !== imageEndpointUrl() || active.provider !== settings.imageProvider)) {
                 activeImageEndpointId.value = '';
                 settings.activeImageEndpointId = '';
             }
@@ -7595,13 +7648,14 @@ let removedProviderConfigCleared = false;
         // 官方接口地址：与其余生图方式共用「生图接口地址」这一个字段（不再单独设一个，
         // 两个框功能完全一样，且只有通用字段会被预设保存）。留空即用官方默认。
         const naiOfficialBaseUrl = () => {
+            if (isLangbaiProvider.value) return langbaiBaseUrl;
             const configured = normalizeServiceBaseUrl(settings.imageGenBaseUrl);
             return configured || (window.RPHubConfig?.uiOptions?.novelaiOfficialBaseUrl || 'https://image.novelai.net');
         };
 
         // 官方 token：专属字段优先，留空才回落到通用生图密钥（方便只想填一处的人）。
         // 两者独立保存，切到网关方式时不会把官方 token 顶掉。
-        const naiOfficialToken = () => String(
+        const naiOfficialToken = () => isLangbaiProvider.value ? settings.langbaiToken.trim() : String(
             settings.naiOfficialToken || settings.imageGenKey || ''
         ).trim();
 
@@ -7617,7 +7671,7 @@ let removedProviderConfigCleared = false;
         // 负面提示词：官方是 ucPresetId 档位 + 附加文本，这里给的是附加文本。
         // 留空 = 用内置默认（与网关同一份），这样两条链路默认发出去的就是同一段负面词。
         const resolveImageNegative = imageUtils.resolveNaiNegativePrompt;
-        const buildNaiOfficialNegative = () => resolveImageNegative(settings.naiOfficialNegativePrompt);
+        const buildNaiOfficialNegative = () => isNaiMedium.value ? '' : resolveImageNegative(settings.naiOfficialNegativePrompt);
 
         // 正向提示词：风格画师串 → 额外前缀 → 角色标签（与其余链路同一套拼装口径）。
         const buildNaiOfficialPrompt = (tags) => {
@@ -7675,7 +7729,7 @@ let removedProviderConfigCleared = false;
             const autoImageGenModel = isSdProvider.value
                 ? String(settings.sdUiPreset || '')
                 : isNaiOfficialProvider.value
-                ? String(settings.naiOfficialModel || '')
+                ? String(nativeNaiModel.value || '')
                 : String(settings.imageModel || '');
             return autoImageGenModel;
         });
@@ -7696,6 +7750,7 @@ let removedProviderConfigCleared = false;
         // 「一张一张来」的并发闸门见 naiOfficialImageQueue。
         const generateWithNaiOfficial = async ({ tags, onProgress }) => {
             const token = naiOfficialToken();
+            if (isLangbaiProvider.value && !token.startsWith('lb_nai_')) throw new Error('请填写 lb_nai_ 开头的 LangbaiAPI 密钥');
             if (!token) throw new Error('未填写 NovelAI 官方 API token（pst 开头）');
             const baseUrl = naiOfficialBaseUrl();
             const prompt = buildNaiOfficialPrompt(tags);
@@ -7717,7 +7772,7 @@ let removedProviderConfigCleared = false;
                 onRetry: ({ attempt, retryMax, delayMs, status, timedOut }) => {
                     const seconds = Math.max(1, Math.round(delayMs / 1000));
                     const why = status
-                        ? `官方接口繁忙（${status}）`
+                        ? `${baseUrl === langbaiBaseUrl ? 'LangbaiAPI' : '官方接口'}繁忙（${status}）`
                         : (timedOut ? '请求超时' : '网络异常');
                     return onProgress?.({
                         status: 'queued',
@@ -7728,6 +7783,8 @@ let removedProviderConfigCleared = false;
 
             onProgress?.({ status: 'running', generationProgress: { percent: 78 } });
             const image = await naiOfficialUtils.extractNaiOfficialImage(arrayBuffer, contentType);
+            if (baseUrl === langbaiBaseUrl && isLangbaiProvider.value && token === naiOfficialToken()
+                && langbaiWallet.points !== null) void queryLangbai();
             onProgress?.({ status: 'running', generationProgress: { percent: 92 } });
 
             // 直接转成 data URL：官方这是单张图，交给现有渲染/归档链路（与 SD 的 base64 同型）。
@@ -7739,6 +7796,74 @@ let removedProviderConfigCleared = false;
                 seed: payload.parameters.seed
             };
         };
+
+        // 余额与报价只驻留在当前页面。切换账户或模型时丢弃过期响应。
+        const langbaiWallet = reactive({ points: null, loading: false, error: '' });
+        const langbaiQuote = reactive({ points: null, loading: false, error: '' });
+        let balanceRequest, quoteRequest;
+        const clearLangbaiResult = state => Object.assign(state, { points: null, loading: false, error: '' });
+        const queryLangbai = async (quote = false) => {
+            if (!isLangbaiProvider.value) return;
+            const state = quote ? langbaiQuote : langbaiWallet;
+            const token = naiOfficialToken();
+            if (!token.startsWith('lb_nai_')) {
+                state.error = '请先填写 lb_nai_ 开头的密钥';
+                return;
+            }
+            const controller = new AbortController();
+            if (quote) {
+                quoteRequest?.abort();
+                quoteRequest = controller;
+            } else {
+                balanceRequest?.abort();
+                balanceRequest = controller;
+                imageGenStatus.value = 'checking';
+                imageGenLatency.value = null;
+            }
+            const isCurrent = () => (quote ? quoteRequest : balanceRequest) === controller;
+            const timeout = setTimeout(() => controller.abort(), 10000);
+            const start = performance.now();
+            state.loading = true;
+            state.error = '';
+            try {
+                const points = await naiOfficialUtils.fetchLangbaiInfo({
+                    token, settings: quote ? settings : null, signal: controller.signal
+                });
+                if (!isCurrent()) return;
+                state.points = points;
+                if (!quote) {
+                    imageGenStatus.value = 'connected';
+                    imageGenLatency.value = Math.round(performance.now() - start);
+                }
+            } catch (error) {
+                if (!isCurrent()) return;
+                state.points = null;
+                state.error = controller.signal.aborted ? '查询超时，请重试' : error.message || '查询失败';
+                if (!quote) imageGenStatus.value = 'error';
+            } finally {
+                clearTimeout(timeout);
+                if (isCurrent()) state.loading = false;
+            }
+        };
+        watch([isLangbaiProvider, () => settings.langbaiToken], ([active], [wasActive]) => {
+            balanceRequest?.abort();
+            balanceRequest = null;
+            clearLangbaiResult(langbaiWallet);
+            if (active || wasActive) {
+                imageGenStatus.value = 'idle';
+                imageGenLatency.value = null;
+            }
+        });
+        watch([isLangbaiProvider, () => settings.langbaiToken, () => settings.langbaiModel,
+            () => settings.langbaiSteps, () => settings.langbaiResolution, () => settings.langbaiCustomSizeEnabled,
+            () => settings.langbaiCustomWidth, () => settings.langbaiCustomHeight], () => {
+            quoteRequest?.abort();
+            quoteRequest = null;
+            clearLangbaiResult(langbaiQuote);
+        });
+        const langbaiPrice = computed(() => langbaiQuote.points ?? naiOfficialUtils.LANGBAI_BASE_POINTS[settings.langbaiModel]);
+        const langbaiWalletLabel = computed(() => langbaiWallet.loading ? '查询中…'
+            : langbaiWallet.error || (langbaiWallet.points === null ? '未查询' : langbaiWallet.points.toLocaleString('zh-CN') + ' 点'));
 
         // 官方账户/额度查询。
         // 注意：官方公开 API 不返回 Anlas 余额（详见 core-utils 的说明），
@@ -7752,7 +7877,7 @@ let removedProviderConfigCleared = false;
         });
 
         const fetchNaiOfficialAccount = async (isManual = false) => {
-            if (!isNaiOfficialProvider.value) {
+            if (!isNaiOfficialProvider.value || isLangbaiProvider.value) {
                 if (isManual) showToast('请先切换到「NovelAI 官方 API」', 'warning');
                 return { ok: false };
             }
@@ -7863,8 +7988,9 @@ let removedProviderConfigCleared = false;
 
         const startGeneratedImageTask = (requestUrl, fresh = false, sourceMessage = null) => {
             const request = new URL(requestUrl, window.location.href);
-            const token = request.searchParams.get('token') || settings.imageGenKey.trim();
-            request.searchParams.set('token', token);
+            const token = isLangbaiProvider.value ? '' : request.searchParams.get('token') || settings.imageGenKey.trim();
+            if (isLangbaiProvider.value) request.searchParams.delete('token');
+            else request.searchParams.set('token', token);
             const key = fresh ? `${request.href}#${Date.now()}-${Math.random()}` : request.href;
             if (generatedImageTasks.has(key)) return generatedImageTasks.get(key);
             const requestTagKey = normalizeImageTagKey(request.searchParams.get('tag') || '');
@@ -7888,8 +8014,12 @@ let removedProviderConfigCleared = false;
                 // 但官方账号侧并发是 1，所以这里必须过一遍本地队列（同账号一张一张跑）。
                 if (isNaiOfficialProvider.value) {
                     const tags = backendTag;
+                    const provider = settings.imageProvider;
                     const job = await naiOfficialImageQueue.run(
-                        () => generateWithNaiOfficial({ tags, onProgress: publish }),
+                        () => {
+                            if (settings.imageProvider !== provider) throw new Error('排队期间已切换生图服务，请重新生成');
+                            return generateWithNaiOfficial({ tags, onProgress: publish });
+                        },
                         {
                             // 排队时也发一条 job，卡片上就能显示「排队中 · 第 N / M 个」。
                             onWait: (position, total) => publish({
@@ -8380,14 +8510,14 @@ let removedProviderConfigCleared = false;
             }
         }, { deep: true });
 
-        watch(() => settings.imageModel, (imageModel) => {
-            // V5 不认那几项内置风格，但自定义预设（'custom:<id>'）与裸「自定义」不在限制内：
-            // 用 startsWith 判定而不是 Set.has，避免把用户刚存的预设一起打回内置风格。
-            if (imageModel === 'nai-diffusion-5-full'
-                && !isCustomImageStyle.value
-                && v5UnsupportedImageStyles.has(settings.imageStyle)) {
+        // 两个原生服务和网关共用 V5 风格兼容规则，保留用户的自定义预设。
+        watch([usesV5Style, () => settings.imageStyle], ([v5, style]) => {
+            if (v5 && !isCustomImageStyle.value && v5UnsupportedImageStyles.has(style)) {
                 settings.imageStyle = 'vertical';
             }
+        });
+
+        watch(() => settings.imageModel, (imageModel) => {
             const messages = updateImageGenRegexState({ enableRegex: isAutoImageGenEnabled.value });
             if (isAutoImageGenEnabled.value && messages && messages.length > 0) {
                 showToast(`生图版本已切换：${getImageModelName(imageModel)}`, 'success');
@@ -10174,7 +10304,16 @@ let removedProviderConfigCleared = false;
         };
 
         const checkImageGenStatus = async () => {
-            const baseUrl = normalizeServiceBaseUrl(settings.imageGenBaseUrl);
+            if (isLangbaiProvider.value) {
+                const token = naiOfficialToken();
+                if (!token.startsWith('lb_nai_')) {
+                    imageGenStatus.value = token ? 'error' : 'idle';
+                    imageGenLatency.value = null;
+                    return;
+                }
+                return queryLangbai();
+            }
+            const baseUrl = isNaiOfficialProvider.value ? naiOfficialBaseUrl() : normalizeServiceBaseUrl(settings.imageGenBaseUrl);
             if (!baseUrl) {
                 imageGenStatus.value = 'idle';
                 imageGenLatency.value = null;
@@ -10214,7 +10353,7 @@ let removedProviderConfigCleared = false;
             checkImageGenStatus();
             fetchQuota();
             // 官方方式顺带把账户额度一起刷新（同一个 token、同一台服务）。
-            if (isNaiOfficialProvider.value) fetchNaiOfficialAccount(false);
+            if (isNaiOfficialProvider.value && !isLangbaiProvider.value) fetchNaiOfficialAccount(false);
         };
 
         const createAbortReason = (message = 'Operation aborted') => {
@@ -14266,7 +14405,7 @@ let removedProviderConfigCleared = false;
             const imageRequestUrl = isComfyProvider.value
                 ? `${baseUrl}/view?tag=$1&provider=comfyui&size=${settings.imageSize}&w=${sdSize.width}&h=${sdSize.height}`
                 : isNaiOfficialProvider.value
-                ? `${naiOfficialBaseUrl()}/ai/generate-image?tag=$1&provider=novelai-official&size=${settings.imageSize}&w=${naiOfficialSize.value.width}&h=${naiOfficialSize.value.height}`
+                ? `${naiOfficialBaseUrl()}/ai/generate-image?tag=$1&provider=${settings.imageProvider}&size=${settings.imageSize}&w=${naiOfficialSize.value.width}&h=${naiOfficialSize.value.height}`
                 : isSdProvider.value
                 ? `${baseUrl}/sdapi/v1/txt2img?tag=$1&provider=stable-diffusion&size=${settings.imageSize}&w=${sdSize.width}&h=${sdSize.height}`
                 : `${baseUrl}/generate?tag=$1&token=${encodeURIComponent(imageGenToken)}&model=${settings.imageModel}&artist=${encodedTargetArtists}&size=${settings.imageSize}&steps=${naiGatewayParam('steps')}&scale=${naiGatewayParam('scale')}&cfg=${naiGatewayParam('cfg')}&sampler=${naiGatewayParam('sampler')}&negative=${encodeURIComponent(naiGatewayNegative())}&nocache=0&noise_schedule=${naiGatewayParam('noiseSchedule')}`;
@@ -14294,13 +14433,13 @@ let removedProviderConfigCleared = false;
 
             // 2. 自动生图世界书
             // 模型相关的硬约束（token 预算 / 多角色写法 / 画面文字）随**当前生图模型**走：
-            // 网关用 imageModel，官方 API 用 naiOfficialModel，切模型就重建这一条（见下方 watch）。
+            // 网关用 imageModel，两条原生接口用 nativeNaiModel，切模型就重建这一条（见下方 watch）。
             //
             // SD（Forge）这一支的「模型」其实是**架构档位**（sdUiPreset）：
             // SDXL 与 Anima 的提示词语法、预算、用词策略完全不同（前者 CLIP 认标签、
             // 后者 Qwen3+T5 懂自然语言），所以这里按档位分流到两套世界书。
             const autoImageGenWIName = '自动生图';
-            const imageGenCount = Math.min(8, Math.max(2, Number(settings.imageGenCount) || 2));
+            const imageGenCount = BUILTIN_PROMPTS.normalizeImageGenCount(settings.imageGenCount);
             const autoImageGenModel = activeImagePromptModel.value;
             const autoImageGenWIContent = {
                 comment: autoImageGenWIName,
@@ -14544,6 +14683,7 @@ let removedProviderConfigCleared = false;
             // 官方 API 的模型换了 → 「自动生图」世界书也要跟着换（V4.5 的 512 T5 token、
             // 5×5 定位与「只能写英文文字」跟 V5 的 703/1471、22 角色、多语言完全不同）。
             settings.naiOfficialModel,
+            settings.langbaiModel,
             settings.imageStyle,
             settings.customImageArtists,
             settings.imageSize,
@@ -14554,6 +14694,10 @@ let removedProviderConfigCleared = false;
             settings.naiOfficialCustomSizeEnabled,
             settings.naiOfficialCustomWidth,
             settings.naiOfficialCustomHeight,
+            settings.langbaiResolution,
+            settings.langbaiCustomSizeEnabled,
+            settings.langbaiCustomWidth,
+            settings.langbaiCustomHeight,
             // ComfyUI 的尺寸覆盖 / 比例变更同样要重建正则 URL 里的 w/h。
             settings.comfyOverrideSize,
             settings.comfyWidth,
@@ -18109,7 +18253,7 @@ let removedProviderConfigCleared = false;
             toggleSdTextEncoder, isSdTextEncoderSelected, applySdPresetFromServer,
             sdSizePresetOptions, sdSizePresetModel, sdSizeLimits: sdSizeLimitConfig, markSdSizeCustom, sdEffectiveSizeLabel, sdSizeOverBudget,
             // 生图方式与 ComfyUI 专用
-            isComfyProvider, isNaiProvider, isNaiOfficialProvider, activeVoiceBindings,
+            isComfyProvider, isNaiProvider, isNaiOfficialProvider, isLangbaiProvider, isNaiMedium, nativeNaiModel, langbaiBaseUrl, activeVoiceBindings,
             imageTagBudget,
             naiOfficialSize, naiOfficialSizeLabel, naiOfficialIsFree, naiOfficialFreeHint,
             naiOfficialAccount, naiOfficialAccountLabel, fetchNaiOfficialAccount,
@@ -18120,6 +18264,9 @@ let removedProviderConfigCleared = false;
             naiGatewaySamplerOptions, naiGatewayNoiseScheduleOptions,
             naiOfficialNoiseScheduleOptions, naiOfficialUcPresetOptions,
             naiOfficialSizeLimits, naiOfficialFreeSteps,
+            nativeResolution, nativeCustomSizeEnabled, nativeCustomWidth, nativeCustomHeight,
+            normalizeLangbaiSettings, langbaiMaxSteps: naiOfficialUtils.LANGBAI_MAX_STEPS,
+            langbaiWallet, langbaiWalletLabel, queryLangbai, langbaiPrice, langbaiQuote,
             comfyWorkflowState, comfyCapabilities, refreshComfyCapabilities, comfyRoles,
             comfyModelOptions, comfyVaeOptions, comfySamplerOptions, comfySchedulerOptions,
             comfyWorkflowFileInput, importComfyWorkflowFile, handleComfyWorkflowFile,

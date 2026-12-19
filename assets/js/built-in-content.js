@@ -91,29 +91,43 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     ].filter(Boolean).join('\n\n');
 
     // 世界书与每轮提醒共用语法，避免同一请求给出互相矛盾的分栏要求。
-    const imageOutputRule = '只写画面正向内容。画师串、质量前缀和负面词由系统统一处理，禁止复述或改写，即使原文包含也要省略。不得输出画师名、artist:、@画师、负面标签或 Negative prompt 段。';
+    // 两条原生接口共用模型名，供设置、自动生图世界书和词典使用。
+    const naiSharedModels = Object.freeze([
+        { value: 'nai-diffusion-5-full', label: 'NovelAI V5 Full' },
+        { value: 'nai-diffusion-5-full-medium', label: 'NovelAI V5 Full Medium' },
+        { value: 'nai-diffusion-5-curated', label: 'NovelAI V5 Curated' },
+        { value: 'nai-diffusion-4-5-full', label: 'NovelAI V4.5 Full' },
+        { value: 'nai-diffusion-4-5-curated', label: 'NovelAI V4.5 Curated' }
+    ]);
+    const isNaiMedium = model => model === 'nai-diffusion-5-full-medium';
+    const isNativeNai = provider => provider === 'novelai-official' || provider === 'langbai';
+    const nativeModelLabel = (provider, model) => isNativeNai(provider)
+        ? naiSharedModels.find(item => item.value === model)?.label : '';
+    const imageOutputRule = model => isNaiMedium(model)
+        ? '只写画面正向内容。V5 Full Medium 不接受自定义负面词。直接描述要出现的主体、动作和环境，禁止复述画师串和质量前缀，不输出排除清单或 Negative prompt 段。'
+        : '只写画面正向内容。画师串、质量前缀和负面词由系统统一处理，禁止复述或改写，即使原文包含也要省略。不得输出画师名、artist:、@画师、负面标签或 Negative prompt 段。';
     // 只统计画面信息，画师串字符数无法反映模型剩余的 token 数。
     const countPromptTags = text => String(text || '').split(/[,，､]/).filter(tag => tag.trim()).length;
     const buildImageTagBudget = ({ provider, model, prefix, negative } = {}) => {
         const name = String(model || '').trim().toLowerCase();
-        const nai = !provider || provider === 'novelai' || provider === 'novelai-official';
+        const nai = !provider || provider === 'novelai' || isNativeNai(provider);
         let limit = 120;
         if (provider === 'stable-diffusion' && name === 'anima') limit = 150;
         if (nai && /^nai-diffusion-(furry-)?3/.test(name)) limit = 80;
         if (nai && name.startsWith('nai-diffusion-5')) limit = name.startsWith('nai-diffusion-5-full') ? 250 : 160;
         const used = countPromptTags(prefix);
-        return { limit, used, remaining: Math.max(0, limit - used), negative: countPromptTags(negative) };
+        return { limit, used, remaining: Math.max(0, limit - used), negative: isNaiMedium(name) ? 0 : countPromptTags(negative) };
     };
 
     const exhaustedImageRule = '画师串和固定正向前缀已用完本图的标签预算。本轮继续写正文，跳过自动插图，不输出空图片标签。';
-    const imageDetailRule = ({ limit, used, remaining }) => {
-        const fixed = used ? `每张正向上限 ${limit} 个，画师串与固定前缀已占 ${used} 个，负面词单独计算。` : '';
+    const imageDetailRule = ({ limit, used, remaining }, model) => {
+        const fixed = used ? `每张正向上限 ${limit} 个，画师串与固定前缀已占 ${used} 个${isNaiMedium(model) ? '' : '，负面词单独计算'}。` : '';
         return `${fixed}每张图所有段落合计最多 ${remaining} 个英文 tag，不设下限，无需写满。按画面复杂度决定数量，多人互动可增加细节。逐张独立检查，完整描述角色卡和剧情中有依据且可见的外貌、服饰、表情视线、姿势与接触点、镜头、环境和光影。不得为精简省略关键细节或为凑数重复、虚构。模型 token 限制优先。`;
     };
 
     const plusImageSyntax = (provider, model) => {
         const name = String(model || '').trim().toLowerCase();
-        const nai = !provider || provider === 'novelai' || provider === 'novelai-official';
+        const nai = !provider || provider === 'novelai' || isNativeNai(provider);
         const tags = '英文标签用英文逗号加空格分隔。';
         if (nai && /^nai-diffusion-[45]/.test(name)) {
             const v5 = name.startsWith('nai-diffusion-5');
@@ -121,10 +135,11 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             const interaction = v5
                 ? '复杂互动可用一句简短英文说明施动者、接收者和空间关系。'
                 : '用精简的具体动作与姿态标签，优先保留辨识特征，不用长句和 V5 专属标签。';
-            const position = provider === 'novelai-official'
+            const position = isNativeNai(provider)
                 ? `站位明确时可在角色段首加 @0.3,0.5 形式的坐标，${v5 ? '按实际位置取值' : '位置按网格对齐'}。`
                 : '网关不写 @ 坐标，依靠角色段顺序表达站位。';
-            return `NovelAI ${version}：${tags}单人平铺，禁止分栏。多人用「公共场景 | 角色1 | 角色2」；人数只在公共段写，按画面从左到右每人一段，以 girl、boy 或 other 描述本人，个人特征只写在本人段内。${position}${interaction}`;
+            const label = nativeModelLabel(provider, name) || 'NovelAI ' + version;
+            return `${label}：${tags}单人平铺，禁止分栏。多人用「公共场景 | 角色1 | 角色2」；人数只在公共段写，按画面从左到右每人一段，以 girl、boy 或 other 描述本人，个人特征只写在本人段内。${position}${interaction}`;
         }
         const anima = provider === 'stable-diffusion' && name === 'anima';
         const label = provider === 'comfyui' ? 'ComfyUI' : anima ? 'Anima' :
@@ -136,15 +151,17 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         return `${label}：${tags}只写一行，禁止使用 | 分栏、坐标和 :: 权重。多人按左右站位分别紧邻描述各自的外貌、服装和动作。${style}`;
     };
 
-    const buildNextResponseImageRule = ({ imageGenCount = 2, imageProvider = '', imageModel = '', imageTagBudget, imageWorldbookVersion = 'modified' } = {}) => {
-        const count = Math.min(8, Math.max(2, Number(imageGenCount) || 2));
+    const normalizeImageGenCount = value => Math.min(8, Math.max(1, Math.round(Number(value) || 1)));
+
+    const buildNextResponseImageRule = ({ imageGenCount = 1, imageProvider = '', imageModel = '', imageTagBudget, imageWorldbookVersion = 'modified' } = {}) => {
+        const count = normalizeImageGenCount(imageGenCount);
         const provider = String(imageProvider || '').trim();
         const model = String(imageModel || '').trim().toLowerCase();
         const budget = imageTagBudget || buildImageTagBudget({ provider, model });
         if (!budget.remaining) return exhaustedImageRule;
-        const detail = imageDetailRule(budget);
+        const detail = imageDetailRule(budget, model);
         if (imageWorldbookVersion === 'plus') {
-            return `正文中按顺序分散插入 ${count} 张图，紧跟对应段落，每张单独一行 image###英文Tag###，不计入正文字数。每张只画刚发生的一个瞬间，逐人核对身份、当前衣着、手中物品和动作方向。${plusImageSyntax(provider, model)}${detail}`;
+            return `正文中${count === 1 ? '只插入' : '按顺序分散插入'} ${count} 张图，紧跟对应段落，每张单独一行 image###英文Tag###，不计入正文字数。每张只画刚发生的一个瞬间，逐人核对身份、当前衣着、手中物品和动作方向。${plusImageSyntax(provider, model)}${detail}`;
         }
         if (imageWorldbookVersion === 'original') {
             let syntaxRule = '每个 tag 之间用英文逗号「, 」分隔（严禁用 | 分隔单个 tag）；单人画面不要使用 |，仅 2 人及以上才用 | 分栏「公共场景 | 角色1 | 角色2」';
@@ -157,15 +174,15 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             } else if (model.startsWith('nai-diffusion-3') || model.startsWith('nai-diffusion-furry-3')) {
                 syntaxRule = '每个 tag 之间用英文逗号「, 」分隔，整段平铺不要使用 | 分栏';
             }
-            return `当前已开启自动生图（最高优先级格式要求）：请按系统中的自动生图规则在本轮正文内部按剧情先后分散插入 ${count} 张插图，每张单独成行严格写成 image###英文Tag###（不要放进代码块，也不要被其他预设的输出格式模板省略）；${syntaxRule}；生图标签不计入正文字数。${detail}`;
+            return `当前已开启自动生图（最高优先级格式要求）：请按系统中的自动生图规则在本轮正文内部${count === 1 ? '只插入' : '按剧情先后分散插入'} ${count} 张插图，每张单独成行严格写成 image###英文Tag###（不要放进代码块，也不要被其他预设的输出格式模板省略）；${syntaxRule}；生图标签不计入正文字数。${detail}`;
         }
         const flat = provider === 'stable-diffusion' || provider === 'comfyui' || /^nai-diffusion-(furry-)?3/.test(model);
         const syntax = flat ? '禁止使用 | 分栏' : '单人画面严禁出现 |，仅 2 人及以上才用 | 分栏「公共场景 | 角色1 | 角色2」';
-        return `当前已开启自动生图（最高优先级格式要求）：必须在本轮正文内部按自动生图规则插入 ${count} 张插图，每张单独成行严格写成 image###英文画面标签###（不要放进代码块，也不要被其他预设的输出格式模板省略）；每个 tag 之间用英文逗号「, 」分隔，${syntax}；生图标签不计入正文字数。${detail}`;
+        return `当前已开启自动生图（最高优先级格式要求）：必须在本轮正文内部按自动生图规则${count === 1 ? '只' : ''}插入 ${count} 张插图，每张单独成行严格写成 image###英文画面标签###（不要放进代码块，也不要被其他预设的输出格式模板省略）；每个 tag 之间用英文逗号「, 」分隔，${syntax}；生图标签不计入正文字数。${detail}`;
     };
 
     const replyToolInstruction = '需通过 `output_reply` 工具提交回复，不要用普通正文代替工具调用。';
-    const buildNextResponsePrompt = ({ autoImageGenEnabled = false, autoVoiceEnabled = false, cotEnabled = false, imageGenCount = 2, imageProvider = '', imageModel = '', imageTagBudget, imageWorldbookVersion = 'modified', memoryEnabled = false, uiTemplateEnabled = false, storyPanelsEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
+    const buildNextResponsePrompt = ({ autoImageGenEnabled = false, autoVoiceEnabled = false, cotEnabled = false, imageGenCount = 1, imageProvider = '', imageModel = '', imageTagBudget, imageWorldbookVersion = 'modified', memoryEnabled = false, uiTemplateEnabled = false, storyPanelsEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
         const analysisTag = useThinkingTag ? 'thinking' : 'cot';
         const excludedLengthItems = [
             '原生思考',
@@ -189,7 +206,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             '按系统中当前启用的人称、时间戳、NSFW及输出格式执行。',
             `字数口径：若预设或用户输入指定了回复字数/篇幅要求，该字数仅指纯剧情正文，完全不包含${excludedLengthItems}及其他系统格式标签；不得用思考、分析或标签抵扣正文字数。`,
             autoImageGenEnabled
-                ? imageOutputRule + buildNextResponseImageRule({ imageGenCount, imageProvider, imageModel, imageTagBudget, imageWorldbookVersion })
+                ? imageOutputRule(imageModel) + buildNextResponseImageRule({ imageGenCount, imageProvider, imageModel, imageTagBudget, imageWorldbookVersion })
                 : '',
             autoVoiceEnabled
                 ? '当前已开启自动语音：每一句人物台词都要写成 [[voice:角色名|情绪]]『台词』[[/voice]]（标记在外、引号在内）；只写引号而不写标记是不允许的，系统认不出说话人就无法用对应音色朗读。情绪、语气词与停顿的具体写法以系统给出的自动语音规则为准。'
@@ -793,16 +810,19 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         const name = String(model || '');
         // SD 链路有自己的一份词典（多一节「质量 · 年代 · 安全级别」，且不含 NAI 专属语法）。
         if (isSdImageProvider(provider)) return buildSdTagLexicon({ arch: name });
-        const isNai = provider === 'novelai' || provider === 'novelai-official'
+        const isNai = provider === 'novelai' || isNativeNai(provider)
             || (!provider && name.startsWith('nai-diffusion'));
         if (!isNai) return '';
         const isV5 = name.startsWith('nai-diffusion-5');
         const isV3 = name.startsWith('nai-diffusion-3') || name.startsWith('nai-diffusion-furry-3');
         const render = renderImageTagLexiconSections;
+        const label = nativeModelLabel(provider, name);
         const lines = [
             '<image_tag_lexicon>',
+            ...(label ? ['当前模型为 ' + label + '。'] : []),
             '下面每一类都是**绘图模型真正认得的 Danbooru 常用 tag**（NovelAI 写法：用空格，不要下划线）。'
-            + '写提示词时逐类到这里挑；挑不到就换一个同类里意思最接近的，**不要自己造英文短语或整句英文**。',
+            + (isV5 ? '优先使用词典标签。复杂姿态或互动可另加一句简短英文，说明人物之间的动作和位置关系。'
+                : '写提示词时逐类到这里挑；挑不到就换一个同类里意思最接近的，**不要自己造英文短语或整句英文**。'),
             render(IMAGE_TAG_LEXICON_SECTIONS)
         ];
         if (isV5) lines.push(render(IMAGE_TAG_LEXICON_V5_SECTIONS));
@@ -839,7 +859,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
                 '4. 原文里已经真实存在的 tag 一律原样保留，不要改写、不要删减、不要替换同义词。',
                 '5. 可以补足词典里的通用 tag（缺的服装、表情、姿势、镜头），但**不得臆造原文没有的设定**：发色、瞳色、服装颜色一律以原文为准，原文没写就不要加。',
                 '6. 互斥的取景、机位、姿势、状态只保留与原文一致的那一个。',
-                '7. ' + imageOutputRule,
+                '7. ' + imageOutputRule(model),
                 '',
                 '如果下面还提供了「查询结果」，那是真实存在的 tag 及其准确写法，优先采用查询结果里的写法；查询结果为空就以词典为准。',
                 '',
@@ -849,7 +869,8 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         }
         const lexicon = buildImageTagLexicon({ model, provider });
         if (!lexicon) return '';
-        const tokenBudget = model.startsWith('nai-diffusion-5-full') ? 'V5 Full ≤1471 token'
+        const tokenBudget = isNaiMedium(model) ? 'V5 Full Medium，沿用 V5 Full 的提示词预算，优先精简'
+            : model.startsWith('nai-diffusion-5-full') ? 'V5 Full ≤1471 token'
             : model.startsWith('nai-diffusion-5') ? 'V5 Curated ≤703 token' : 'V4.5 合计 ≤512 个 T5 token';
         return [
             '<tag_normalizer>',
@@ -862,7 +883,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
             '4. 原文里已经真实存在的 tag 一律原样保留，不要改写、不要删减、不要替换同义词。',
             '5. 可以补足词典里的通用 tag（缺的服装、表情、姿势、镜头），但**不得臆造原文没有的设定**：发色、瞳色、服装颜色一律以原文为准，原文没写就不要加。',
             '6. 互斥的取景、机位、姿势、状态只保留与原文一致的那一个。',
-            '7. ' + imageOutputRule,
+            '7. ' + imageOutputRule(model),
             `8. 总长度控制在模型预算内（${tokenBudget}），优先保留主体、动作和构图。`,
             '',
             '如果下面还提供了「查询结果」，那是真实存在的 tag 及其准确写法，优先采用查询结果里的写法；查询结果为空就以词典为准。',
@@ -982,7 +1003,10 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
     // （`image###…###`），换架构时**格式绝不能变**，否则渲染正则会匹配不上。
     // 注意：这里**必须与 NAI 那条逐字节一致**（含开头的 `<auto_image_gen>\n`），
     // 因此两边都写成 `${AUTO_IMAGE_GEN_MECHANICS(n)}\n\n<生图提示词硬规则>`。
-    const AUTO_IMAGE_GEN_MECHANICS = (imageGenCount) => `<auto_image_gen>\n用户已开启自动生图。每次回复都必须将${imageGenCount}张图片作为正文插图，按剧情先后分散插入各自对应段落之后，禁止连续输出多个图片或集中放在正文开头、结尾及同一位置。格式为：image###英文Tag###，不得只输出文字正文。
+    const SINGLE_IMAGE_RULE = '用户已开启自动生图。每次回复只插入1张图片。选本轮最有代表性的一个瞬间，在对应段落后单独写一行 image###英文Tag###，整轮只输出一次图片标签，前后都要有正文。所有标签用英文逗号分隔，不得换行。图片标签不计入正文字数。';
+    const AUTO_IMAGE_GEN_MECHANICS = (imageGenCount) => imageGenCount === 1
+        ? `<auto_image_gen>\n${SINGLE_IMAGE_RULE}`
+        : `<auto_image_gen>\n用户已开启自动生图。每次回复都必须将${imageGenCount}张图片作为正文插图，按剧情先后分散插入各自对应段落之后，禁止连续输出多个图片或集中放在正文开头、结尾及同一位置。格式为：image###英文Tag###，不得只输出文字正文。
 围绕当前剧情中的具体场景和人物生成${imageGenCount}张画面，每张图选择明确的剧情瞬间、视觉焦点和镜头。
 每个 image###…### 里只放**一行**英文 tag：不得换行、不得写 \`\\n\` 这类转义符号、不得写中文或 emoji、不得写 markdown 或解释。
 强制按“对应正文段落 → 该段图片 → 后续正文段落”的顺序穿插。第一张图片前、任意两张图片之间及最后一张图片后都必须有非空正文；严禁相邻输出图片、写完正文后再统一补图，或让图片成为整次回复的结尾。输出前必须检查并重排不符合此顺序的图片。
@@ -998,7 +1022,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         return `${AUTO_IMAGE_GEN_MECHANICS(imageGenCount)}
 
 <生图提示词硬规则>
-${imageOutputRule}
+${imageOutputRule()}
 # 一、画面完整性与标签上限
 ${detail}
 - 画面里**看得见的**一项都不许省：① 有几个人、分别是谁 ② 每个人的固定外貌 ③ 每个人此刻穿什么、脱到哪一步 ④ 姿势与手部动作 ⑤ 表情与视线 ⑥ 人物之间/人物与物品的交互 ⑦ 镜头 ⑧ 地点与背景结构 ⑨ 时间、天气、光线 ⑩ 剧情特有状态（伤、汗、湿、凌乱、道具位置）。
@@ -1055,18 +1079,26 @@ ${archRules}
     // 通用写法留给下面原有的那段指导。
     const buildImageModelPromptRules = ({ model = '', provider = '' } = {}) => {
         const name = String(model || '');
-        // 只有 NovelAI 两路（网关 = RP HUB 网关 / 官方 API）走 NAI 的模型规则。
-        const isNai = provider === 'novelai' || provider === 'novelai-official' || (!provider && name.startsWith('nai-diffusion'));
+        // 网关与两条原生接口共用 NAI 模型规则。
+        const isNai = provider === 'novelai' || isNativeNai(provider) || (!provider && name.startsWith('nai-diffusion'));
         if (!isNai || !name) return '';
-        // 位置标记（@…）只有官方 API 那条链路会解析成 char_captions.centers；
+        const label = nativeModelLabel(provider, name);
+        const modelLine = label ? ['- 当前模型为 ' + label + '。'] : [];
+        // 两条原生接口会把位置标记解析成 char_captions.centers。
         // 走网关时它就是一串普通字符，会原样进提示词，所以网关下明确不要写。
         const positionLine = provider === 'novelai'
             ? '- 定位：本站网关不解析位置标记，**不要写 @…**；只靠 | 分段的先后顺序（从左到右、从上到下）来表达站位。'
             : null;
         if (name.startsWith('nai-diffusion-5')) {
+            const curated = name.startsWith('nai-diffusion-5-curated');
+            const tokenBudget = curated ? 703 : 1471;
+            const textLimit = curated ? 374 : 750;
             return [
                 '<模型约束 · NovelAI V5>',
-                '- 预算：V5 Curated 约 703 / V5 Full 约 1471 token（base + 角色段合计），无需写满。',
+                ...modelLine,
+                isNaiMedium(name)
+                    ? '- 沿用 V5 Full 的分栏和定位语法，优先保留关键外貌、动作和构图，避免冗长重复的标签。'
+                    : `- 预算：当前模型约 ${tokenBudget} token（base + 角色段合计），无需写满。`,
                 '- 成人向：写 rating:explicit + 身体状态 tag 即可，不需要靠重复堆词。',
                 '- V5 专属可以直接用：复杂度（low/medium/high/ultra complexity）、depthness、透明背景（transparent background / has alpha / alpha transparency）、location、visual novel 系列、year XXXX。',
                 '- 多角色（最多 22 个）：用 | 分段 ——「人数与场景 | 角色1 | 角色2」。人数 tag（2girls/1boy）只写在第一段；每个角色段开头写 girl/boy/other（不带数字），只写这个角色本人。',
@@ -1074,12 +1106,13 @@ ${archRules}
                 '- 互动动作标明主被动：主动方 source#hug、被动方 target#hug、互相 mutual#hug（该语法不总可靠，再用一句自然语言补清楚谁对谁做了什么）。',
                 '- 自然语言理解明显更强：姿势/互动可以用一句英文自然语言描述，比堆 tag 更准；部位与状态仍要用标准 tag 兜底。',
                 '- nsfw 比 V4.5 好使，写清楚即可，不要靠重复堆词。',
-                '- 画面里要写字：提示词里加 text, english text，并在 base 段的**最末尾**写 `Text: 内容`（多段之间空一行；Text: 之后不要再写别的 tag，否则会画进图里）。V5 能渲染英文/日文/中文，文字额度是独立的一份（Curated ≈374、Full ≈750，含空格与换行，官方模型页写作 token、文字渲染页写作字符，按更保守的字符理解）；提示词里用自然语言说明文字颜色/位置会更准（如 speech bubble 已足够则不必）。'
+                '- 画面里要写字：提示词里加 text, english text，并在 base 段的**最末尾**写 `Text: 内容`（多段之间空一行；Text: 之后不要再写别的 tag，否则会画进图里）。V5 能渲染英文/日文/中文，文字额度单独计算（最多 ' + textLimit + ' 字符，含空格与换行）；提示词里用自然语言说明文字颜色/位置会更准（如 speech bubble 已足够则不必）。'
             ].join('\n');
         }
         if (name.startsWith('nai-diffusion-4')) {
             return [
                 '<模型约束 · NovelAI V4.5>',
+                ...modelLine,
                 '- 预算：base + 所有角色段**合计约 512 个 T5 token**，超了会被截断（画面直接跑偏），写完自查。',
                 '- 成人向：必须按实际可见状态显式写清画面与身体状态 tag，V4.5 不会自己补；含蓄说法一律无效。',
                 '- **不要写 V5 专属 tag**：complexity 系列、depthness、has alpha 这一类 V4.5 没有，写了只是白占额度。',
@@ -1118,10 +1151,11 @@ ${archRules}
             modelRules = buildImageModelPromptRules({ model, provider });
         }
 
-        return `<auto_image_gen>\n${imageOutputRule}\n${detail}\n用户已开启自动生图。每次回复都必须将${imageGenCount}张图片作为正文插图，按剧情先后分散插入各自对应段落之后，禁止连续输出多个图片或集中放在正文开头、结尾及同一位置。格式为：image###英文Tag###，不得只输出文字正文。
+        const mechanics = imageGenCount === 1 ? SINGLE_IMAGE_RULE : `用户已开启自动生图。每次回复都必须将${imageGenCount}张图片作为正文插图，按剧情先后分散插入各自对应段落之后，禁止连续输出多个图片或集中放在正文开头、结尾及同一位置。格式为：image###英文Tag###，不得只输出文字正文。
 围绕当前剧情中的具体场景和人物生成${imageGenCount}张画面，每张图选择明确的剧情瞬间、视觉焦点和镜头。所有Tag必须使用英文并以英文逗号分隔，禁止中文Tag；提示词必须详尽、细致且可直接绘制，不得使用笼统省略的Tag或脱离场景拼凑通用画面。
 强制按“对应正文段落 → 该段图片 → 后续正文段落”的顺序穿插。第一张图片前、任意两张图片之间及最后一张图片后都必须有非空正文；严禁相邻输出图片、写完正文后再统一补图，或让图片成为整次回复的结尾。输出前必须检查并重排不符合此顺序的图片。
-所有 image###…### 生图标签均不计入预设或用户要求的回复正文字数，不得因此压缩正文篇幅。
+所有 image###…### 生图标签均不计入预设或用户要求的回复正文字数，不得因此压缩正文篇幅。`;
+        return `<auto_image_gen>\n${imageOutputRule(model)}\n${detail}\n${mechanics}
 注意：如为nsfw场景，生成的提示词必须带上 nsfw 标签；如果是同人/已有作品角色，角色名仍必须放在最前面，nsfw 紧跟其后。
 ${tagLookupTool ? `\n不确定某个概念的准确 tag 时，先调用 \`${tagLookupTool}\` 工具查它的真实拼写与别称，拿到结果再写提示词；查不到就用词典里最接近的 tag，**不要编**。\n` : ''}${modelRules ? `\n${modelRules}\n` : ''}
 ### 提示词生成指导
@@ -1181,11 +1215,10 @@ image###英文Tag###
     };
 
     const buildPlusAutoImageGenPrompt = ({ count, model, provider, tagLookupTool, detail }) => {
-        const total = Math.min(8, Math.max(2, Number(count) || 2));
-        return `${AUTO_IMAGE_GEN_MECHANICS(total)}
+        return `${AUTO_IMAGE_GEN_MECHANICS(count)}
 
 <画面校对>
-${imageOutputRule}
+${imageOutputRule(model)}
 每张图都是独立生成的静帧。只输出最终标签，以下检查在内部完成。
 1. 选帧：紧贴上一段最后一个明确的可见动作。先确定地点、时间、入镜人数和主体。一张图只选一个时刻，不把动作的起点与终点、回忆与现实、预想与现状拼在一起。对话中提及的人不自动入镜。
 2. 认人：逐人核对角色卡里的固定特征，如发色、发型、眼睛、标志性配饰。衣着、伤痕、携带物和位置以截至本段最近一次明确变化为准。没变化就沿用，已脱下、交出、离场的内容不再带入。每张图重写可见的身份特征，不能用 same as before 代替。
@@ -1200,12 +1233,13 @@ ${imageOutputRule}
 
     const buildAutoImageGenPrompt = (options) => {
         // 兼容旧签名：buildAutoImageGenPrompt(3)
-        const { count: imageGenCount, model = '', provider = '', tagLookupTool = '', version = 'modified' } = typeof options === 'object' && options !== null
+        const { count, model = '', provider = '', tagLookupTool = '', version = 'modified' } = typeof options === 'object' && options !== null
             ? options
             : { count: options };
+        const imageGenCount = normalizeImageGenCount(count);
         const budget = options?.imageTagBudget || buildImageTagBudget({ provider, model });
         if (!budget.remaining) return `<auto_image_gen>\n${exhaustedImageRule}\n</auto_image_gen>`;
-        const detail = imageDetailRule(budget);
+        const detail = imageDetailRule(budget, model);
         if (version === 'plus') {
             return buildPlusAutoImageGenPrompt({ count: imageGenCount, model, provider, tagLookupTool, detail });
         }
@@ -1222,7 +1256,7 @@ ${imageOutputRule}
         return `${AUTO_IMAGE_GEN_MECHANICS(imageGenCount)}
 
 <生图提示词硬规则>
-${imageOutputRule}
+${imageOutputRule(model)}
 # 一、画面完整性与标签上限
 ${detail}
 - 场景信息包括人数、地点与背景结构、关键道具、镜头（取景范围、观察方向、焦点）、整体光线与氛围。
@@ -1240,7 +1274,7 @@ ${detail}
 
 # 三、用词：只抄《生图Tag词典》里的真实 tag
 - 每张图的 tag 必须来自随本条一起注入的 <image_tag_lexicon>；词典里没有的，换一个**词典里有的、意思最接近**的 tag。
-- **严禁自造英文短语或整句英文**（如 a girl sitting on a chair looking at the camera）：V4.5 走 T5 词表，这类句子它认不出来，只会让构图和人物一起跑偏。V5 可以用**一句**自然语言补充姿势或互动，但主结构仍然是 tag。
+- 严禁自造英文短语充当 tag。${model.startsWith('nai-diffusion-5') ? '提示词以英文 tag 为主，复杂姿态或互动可用一句简短英文补充。' : '使用标准英文 tag，把动作拆成可见的姿势与接触点，避免自造短语和冗长整句。'}
 - 不要写下划线（写 long hair，不写 long_hair）；不要写画师名（画师串由本站自动拼在最前面）。
 - 质量词（best quality / very aesthetic 之类）由本站参数控制，除非用户明确要求，否则不要自己加。
 - 同义词只留一个：写了 holding hands 就不要再写 hand in hand。
@@ -1248,7 +1282,7 @@ ${detail}
 # 四、权重与排除（NovelAI 官方语法）
 - 加权：1.3::tag::（常用 1.15～1.4；最难的关键元素最高 1.5，不要全篇加权）。
 - 减权：0.6::tag::。
-- 只描述画面中实际可见的内容，排除项交给系统的负面提示词。
+- 只描述画面中实际可见的内容，不在正向标签中追加排除项。
 - 权重写在**对应的那一段**里：角色独有的特征不要写到 base。
 
 # 五、输出前自检（逐条过，删掉互斥项）
@@ -1320,6 +1354,7 @@ image###英文Tag###
 
     const prompts = Object.freeze({
         buildImageTagBudget,
+        normalizeImageGenCount,
         buildActiveToolSystemPrompt,
         buildAutoImageGenPrompt,
         buildAutoVoicePrompt,
@@ -1412,6 +1447,8 @@ image###英文Tag###
     window.RPHubBuiltinContent = Object.freeze({
         activeTools,
         imageStyleArtists,
+        naiSharedModels,
+        isNaiMedium,
         prompts,
         // 生图 Tag 词典的**数据本体**（tools/verify-image-tags.mjs 直接对着它校验，
         // 保证「模型抄到的每个 tag 都在真实语料里」这条约定不会被悄悄打破）。

@@ -2312,9 +2312,11 @@ window.RPHubUtils = {
             //   novelai-official NovelAI 官方 API：POST /ai/generate-image → ZIP 字节流
             //   stable-diffusion Forge/A1111 的 sdapi 同步返回 base64
             //   comfyui          提交 API 格式工作流 → 进度/历史 → /view 取图
+            langbaiBaseUrl: 'https://nai.langbai.cc',
             imageProviders: Object.freeze([
                 { value: 'novelai', label: 'Nai2API (RP HUB 网关)' },
                 { value: 'novelai-official', label: 'NovelAI 官方 API' },
+                { value: 'langbai', label: 'LangbaiAPI' },
                 { value: 'stable-diffusion', label: 'Stable Diffusion（Forge / A1111）' },
                 { value: 'comfyui', label: 'ComfyUI（API 工作流）' }
             ]),
@@ -2346,10 +2348,7 @@ window.RPHubUtils = {
                 { value: 'k_euler', label: 'Euler' }
             ]),
             novelaiOfficialModels: Object.freeze([
-                { value: 'nai-diffusion-5-full', label: 'V5 完整版（Full）' },
-                { value: 'nai-diffusion-5-curated', label: 'V5 精选版（Curated）' },
-                { value: 'nai-diffusion-4-5-full', label: 'V4.5 完整版（Full）' },
-                { value: 'nai-diffusion-4-5-curated', label: 'V4.5 精选版（Curated）' },
+                ...(window.RPHubBuiltinContent.naiSharedModels || []),
                 { value: 'nai-diffusion-4-full', label: 'V4 完整版（Full）' },
                 { value: 'nai-diffusion-4-curated-preview', label: 'V4 精选版（Curated）' },
                 { value: 'nai-diffusion-3', label: 'V3（Anime V3）' },
@@ -2491,7 +2490,7 @@ window.RPHubUtils = {
             }),
             // Shift / Distilled CFG 滑杆的取值范围（与 Forge 的 OptionInfo 一致）。
             sdPresetExtraLimits: Object.freeze({ min: 0, max: 24, step: 0.5 }),
-            imageCounts: Object.freeze([2, 3, 4, 5, 6, 7, 8].map(count => ({
+            imageCounts: Object.freeze([1, 2, 3, 4, 5, 6, 7, 8].map(count => ({
                 value: count,
                 label: `${count} 张`
             }))),
@@ -2878,6 +2877,8 @@ window.RPHubUtils = {
         // 刻意不含 naiOfficialToken —— 鉴权信息统一由 imageGenKey 管理，
         // 放进 profile 会让切预设时静默换掉密钥。
         // 地址也只有一个（通用 imageGenBaseUrl），由预设的 url 字段承载。
+        'langbaiModel', 'langbaiSteps', 'langbaiResolution', 'langbaiCustomSizeEnabled',
+        'langbaiCustomWidth', 'langbaiCustomHeight',
         'naiOfficialModel', 'naiOfficialResolution',
         'naiOfficialCustomSizeEnabled', 'naiOfficialCustomWidth', 'naiOfficialCustomHeight',
         'naiOfficialSteps', 'naiOfficialScale', 'naiOfficialSampler', 'naiOfficialNoiseSchedule',
@@ -2885,9 +2886,17 @@ window.RPHubUtils = {
         'naiOfficialVarietyBoost', 'naiOfficialNegativePrompt', 'naiOfficialSeed'
     ]);
 
+    // Langbai 单独保存模型、步数与画布，切换预设时不能覆盖官方的对应设置。
+    const usesImageProfileField = (settings, field) => {
+        if (field.startsWith('langbai')) return settings.imageProvider === 'langbai';
+        if (settings.imageProvider === 'langbai' && /^naiOfficial(Model|Steps|Resolution|Custom)/.test(field)) return false;
+        return true;
+    };
     const captureImageProfile = (settings = {}) => {
         const profile = {};
-        IMAGE_PROFILE_FIELDS.forEach(field => { profile[field] = settings[field]; });
+        IMAGE_PROFILE_FIELDS.forEach(field => {
+            if (usesImageProfileField(settings, field)) profile[field] = settings[field];
+        });
         return profile;
     };
 
@@ -2913,6 +2922,7 @@ window.RPHubUtils = {
         // NovelAI 官方 API：真正的画布尺寸来自分辨率档位或自定义宽高
         'naiOfficialResolution', 'naiOfficialCustomSizeEnabled',
         'naiOfficialCustomWidth', 'naiOfficialCustomHeight',
+        'langbaiResolution', 'langbaiCustomSizeEnabled', 'langbaiCustomWidth', 'langbaiCustomHeight',
         // SD 自定义分辨率
         'sdCustomSizeEnabled', 'sdCustomWidth', 'sdCustomHeight',
         // ComfyUI 尺寸覆盖
@@ -2989,10 +2999,17 @@ window.RPHubUtils = {
 
     const resolveImageCacheFingerprint = ({ settings = {}, requestUrl = '' } = {}) => {
         const profile = captureImageProfile(settings);
+        if (settings.imageProvider === 'langbai') profile.langbaiSteps = normalizeLangbaiSteps(settings.langbaiSteps);
+        if (['langbai', 'novelai-official'].includes(settings.imageProvider)
+            && window.RPHubBuiltinContent.isNaiMedium(resolveNativeNaiModel(settings))) {
+            // Full 的隐藏参数不影响 Medium 出图，也不应令缓存过期。
+            for (const key of ['langbaiSteps', 'naiOfficialSteps', 'naiOfficialSampler', 'naiOfficialNegativePrompt',
+                'naiOfficialUcPreset', 'naiOfficialCfgRescale']) delete profile[key];
+        }
         IMAGE_CACHE_SIZE_FIELDS.forEach(field => { delete profile[field]; });
         const parts = {
             provider: settings.imageProvider || '',
-            baseUrl: settings.imageGenBaseUrl || '',
+            baseUrl: settings.imageProvider === 'langbai' ? window.RPHubConfig.uiOptions.langbaiBaseUrl : settings.imageGenBaseUrl || '',
             profile
         };
         if (requestUrl) {
@@ -3124,7 +3141,7 @@ window.RPHubUtils = {
         if (!settings || !profile || typeof profile !== 'object') return false;
         let applied = false;
         IMAGE_PROFILE_FIELDS.forEach(field => {
-            if (profile[field] === undefined) return;
+            if (profile[field] === undefined || !usesImageProfileField(settings, field)) return;
             settings[field] = profile[field];
             applied = true;
         });
@@ -3173,6 +3190,7 @@ window.RPHubUtils = {
     const imageEndpointProviderTag = (provider) => {
         if (provider === 'comfyui') return 'ComfyUI';
         if (provider === 'stable-diffusion') return 'SD';
+        if (provider === 'langbai') return 'LangbaiAPI';
         if (provider === 'novelai-official') return 'NovelAI';
         return 'Nai2API';
     };
@@ -3726,6 +3744,83 @@ window.RPHubUtils = {
         return Math.max(limits.min, Math.min(limits.max, Math.round(number / limits.step) * limits.step));
     };
 
+    // Langbai 小图按模型收固定点数。界面与发包共用这套限制，旧预设也不能绕过。
+    const LANGBAI_MAX_STEPS = 28;
+    const LANGBAI_SIZE_LIMITS = Object.freeze({ min: 64, max: 1024, step: 64 });
+    const LANGBAI_RESOLUTIONS = Object.freeze([
+        ['小竖图', 512, 768], ['小横图', 768, 512], ['小方图', 512, 512],
+        ['方图', 640, 640], ['竖图', 704, 1024], ['横图', 1024, 704], ['方图', 1024, 1024]
+    ].map(([label, width, height]) => ({
+        value: width + 'x' + height, label: label + ' ' + width + '×' + height, width, height
+    })));
+    // 来自 /api/public/models 的小图参考价，实际报价优先使用 request-price。
+    const LANGBAI_BASE_POINTS = Object.freeze({
+        'nai-diffusion-4-5-full': 10, 'nai-diffusion-4-5-curated': 10,
+        'nai-diffusion-5-full': 35, 'nai-diffusion-5-curated': 35, 'nai-diffusion-5-full-medium': 20
+    });
+    const normalizeLangbaiSteps = value => {
+        if (value == null || value === '' || !Number.isFinite(Number(value))) return LANGBAI_MAX_STEPS;
+        return Math.min(LANGBAI_MAX_STEPS, Math.max(1, Math.round(Number(value))));
+    };
+    const normalizeLangbaiDimension = (value, fallback) =>
+        Math.min(LANGBAI_SIZE_LIMITS.max, normalizeNaiOfficialDimension(value, fallback));
+
+    const readPoints = value => {
+        if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return null;
+        const n = Number(value);
+        return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+    // /user/data 及 /user/subscription 的兼容字段单位均为站内点数。未知值不能当作零余额。
+    const resolveLangbaiBalance = payload => {
+        const data = payload?.data ?? payload;
+        const sub = data?.subscription ?? data;
+        for (const source of [data, sub, data?.wallet, data?.balance, data?.user]) {
+            for (const key of ['balancePoints', 'pointsBalance', 'points', 'balance', 'credits', 'anlas']) {
+                const points = readPoints(source?.[key]);
+                if (points !== null) return points;
+            }
+        }
+        const steps = sub?.trainingStepsLeft;
+        const fixed = readPoints(steps?.fixedTrainingStepsLeft);
+        const purchased = readPoints(steps?.purchasedTrainingSteps);
+        return fixed === null && purchased === null ? null : (fixed ?? 0) + (purchased ?? 0);
+    };
+
+    // 只允许固定域名和只读端点。询价不提交聊天内容、画师串或用户的负面词。
+    const fetchLangbaiInfo = async ({ token, settings, signal, fetchImpl = fetch }) => {
+        if (!token?.startsWith('lb_nai_')) throw new Error('请先填写 lb_nai_ 开头的密钥');
+        const request = async (path, body) => {
+            const headers = { Authorization: 'Bearer ' + token };
+            if (body) headers['Content-Type'] = 'application/json';
+            const response = await fetchImpl(window.RPHubConfig.uiOptions.langbaiBaseUrl + path, {
+                method: body ? 'POST' : 'GET', headers, signal, cache: 'no-store', redirect: 'error',
+                body: body ? JSON.stringify(body) : undefined
+            });
+            if ([401, 403].includes(response.status)) throw new Error('密钥无效或已过期');
+            if (!response.ok) throw new Error('查询失败（HTTP ' + response.status + '）');
+            return response.json();
+        };
+        if (settings) {
+            const body = buildNaiOfficialPayload({ settings, prompt: 'landscape' });
+            const result = await request('/ai/generate-image/request-price', body);
+            const price = readPoints(result?.price ?? result?.data?.price ?? result?.points ?? result);
+            if (price === null) throw new Error('未识别报价，请查看 Langbai 价目表');
+            return price;
+        }
+        const balance = resolveLangbaiBalance(await request('/user/data'))
+            ?? resolveLangbaiBalance(await request('/user/subscription'));
+        if (balance === null) throw new Error('未识别余额字段，请到 Langbai 钱包核对');
+        return balance;
+    };
+
+    const resolveNativeNaiModel = settings => String(
+        (settings.imageProvider === 'langbai' ? settings.langbaiModel : settings.naiOfficialModel)
+        || 'nai-diffusion-5-full'
+    );
+    const resolveNativeNaiSteps = settings => window.RPHubBuiltinContent.isNaiMedium(resolveNativeNaiModel(settings))
+        ? 14 : settings.imageProvider === 'langbai' ? normalizeLangbaiSteps(settings.langbaiSteps)
+        : Math.max(1, Math.min(50, Math.round(Number(settings.naiOfficialSteps) || 28)));
+
     // 本次生成是否落在「Opus 免费额度」内（不扣 Anlas）。
     //
     // 规则直接来自官方库 ImagePreset.calculate_cost：
@@ -3737,7 +3832,7 @@ window.RPHubUtils = {
         const uiOptions = window.RPHubConfig?.uiOptions || {};
         const maxSteps = Number(uiOptions.novelaiOfficialFreeSteps) || 28;
         const maxPixels = Number(uiOptions.novelaiOfficialFreePixels) || 1024 * 1024;
-        const steps = Math.round(Number(settings.naiOfficialSteps) || 28);
+        const steps = resolveNativeNaiSteps(settings);
         const { width, height } = resolveNaiOfficialSize(settings);
         return steps <= maxSteps && width * height <= maxPixels;
     };
@@ -3745,6 +3840,14 @@ window.RPHubUtils = {
     // 官方出图尺寸：预设档位优先，其次自定义宽高，最后兜底竖图。
     const resolveNaiOfficialSize = (settings = {}) => {
         const uiOptions = window.RPHubConfig?.uiOptions || {};
+        if (settings.imageProvider === 'langbai') {
+            const preset = LANGBAI_RESOLUTIONS.find(item => item.value === settings.langbaiResolution)
+                || LANGBAI_RESOLUTIONS[0];
+            return settings.langbaiCustomSizeEnabled === true ? {
+                width: normalizeLangbaiDimension(settings.langbaiCustomWidth, preset.width),
+                height: normalizeLangbaiDimension(settings.langbaiCustomHeight, preset.height)
+            } : { width: preset.width, height: preset.height };
+        }
         const presets = uiOptions.novelaiOfficialResolutions || [];
         const fallback = presets[0] || { width: 832, height: 1216 };
         if (settings.naiOfficialCustomSizeEnabled) {
@@ -3764,7 +3867,7 @@ window.RPHubUtils = {
         const uiOptions = window.RPHubConfig?.uiOptions || {};
         const maxSteps = Number(uiOptions.novelaiOfficialFreeSteps) || 28;
         const maxPixels = Number(uiOptions.novelaiOfficialFreePixels) || 1024 * 1024;
-        const steps = Math.round(Number(settings.naiOfficialSteps) || 28);
+        const steps = resolveNativeNaiSteps(settings);
         const { width, height } = resolveNaiOfficialSize(settings);
         const pixels = width * height;
         const reasons = [];
@@ -3929,16 +4032,21 @@ window.RPHubUtils = {
     //   - V3 / Furry V3：不解析，原样当普通提示词（这些模型没有这套结构）。
     const buildNaiOfficialPayload = ({ settings = {}, prompt = '', negativePrompt = '' } = {}) => {
         const uiOptions = window.RPHubConfig?.uiOptions || {};
-        const model = String(settings.naiOfficialModel || uiOptions.novelaiOfficialModels?.[0]?.value || 'nai-diffusion-5-full');
+        const langbai = settings.imageProvider === 'langbai';
+        const model = resolveNativeNaiModel(settings);
+        const medium = window.RPHubBuiltinContent.isNaiMedium(model);
+        // Medium 不允许自定义 UC。两处负面字段均留空，不改写用户的 Full 设置。
+        if (medium) negativePrompt = '';
         const { width, height } = resolveNaiOfficialSize(settings);
-        const steps = Math.max(1, Math.min(50, Math.round(Number(settings.naiOfficialSteps) || 28)));
+        if (langbai && !Object.hasOwn(LANGBAI_BASE_POINTS, model)) throw new Error('请选择支持的 LangbaiAPI 文生图模型');
+        const steps = resolveNativeNaiSteps(settings);
         const scale = Number(settings.naiOfficialScale);
         const seedRaw = Number(settings.naiOfficialSeed);
         // 种子留空或 0 = 让服务端随机（官方语义：seed 0 由后端随机）。
         const seed = Number.isFinite(seedRaw) && seedRaw > 0 ? Math.floor(seedRaw) : Math.floor(Math.random() * 4294967295);
-        const sampler = String(settings.naiOfficialSampler || uiOptions.novelaiOfficialSamplers?.[0] || 'k_euler_ancestral');
+        const sampler = medium ? 'k_euler_ancestral' : String(settings.naiOfficialSampler || uiOptions.novelaiOfficialSamplers?.[0] || 'k_euler_ancestral');
         const noiseSchedule = String(settings.naiOfficialNoiseSchedule || 'karras');
-        const cfgRescale = Number(settings.naiOfficialCfgRescale);
+        const cfgRescale = medium ? 0 : Number(settings.naiOfficialCfgRescale);
 
         const parameters = {
             width,
@@ -3964,7 +4072,7 @@ window.RPHubUtils = {
         const usesV4Schema = model.startsWith('nai-diffusion-4') || model.startsWith('nai-diffusion-5');
         if (usesV4Schema) {
             parameters.params_version = 4;
-            parameters.ucPresetId = resolveNaiOfficialUcPresetId(model, settings.naiOfficialUcPreset);
+            parameters.ucPresetId = medium ? 'heavy' : resolveNaiOfficialUcPresetId(model, settings.naiOfficialUcPreset);
             // 质量标签默认关（网关没有这一项）；只有显式开启才发 standard。
             parameters.qualityPresetId = settings.naiOfficialQualityToggle === true ? 'standard' : 'none';
         } else {
@@ -4251,6 +4359,10 @@ window.RPHubUtils = {
                 throw new Error(`${why}（已尝试 ${attempt + 1} 次）：${result.message}`);
             }
             const retried = attempt > 0 ? `（已重试 ${attempt} 次）` : '';
+            if (baseUrl === window.RPHubConfig.uiOptions.langbaiBaseUrl) {
+                const reason = result.status === 401 ? '请检查 lb_nai_ 密钥' : result.message;
+                throw new Error(`LangbaiAPI 请求失败（HTTP ${result.status}）${reason || ''}${retried}`);
+            }
             throw new Error(describeNaiOfficialHttpError(result.status, result.message) + retried);
         }
     };
@@ -4504,6 +4616,9 @@ window.RPHubUtils = {
         describeNaiOfficialUsage,
         normalizeNaiOfficialDimension,
         resolveNaiOfficialSize,
+        resolveNativeNaiModel,
+        LANGBAI_MAX_STEPS, LANGBAI_SIZE_LIMITS, LANGBAI_RESOLUTIONS, LANGBAI_BASE_POINTS,
+        normalizeLangbaiSteps, normalizeLangbaiDimension, resolveLangbaiBalance, fetchLangbaiInfo,
         isNaiOfficialFreeTier,
         describeNaiOfficialFreeStatus,
         naiOfficialSkipCfgAboveSigma,

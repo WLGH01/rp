@@ -95,15 +95,15 @@ check('sdUiPreset 也是生图预设 profile 字段（切预设能带过去）',
 console.log('\n7) NAI 链路逐字节不变（对照钉死的黄金摘要）');
 // 这里**不能**拿 git HEAD 当基线：改动一旦提交，HEAD 就等于工作区，比较退化成「自己等于自己」，
 // 把 NAI 世界书改坏也照样通过（反向验证实测过这种退化）。
-// 因此把a797c1f 无前缀时的 sha256 直接钉在脚本里 —— 谁动了 NAI 链路，这里立刻变红。
+// 基线包含按型号区分的提示词预算和 V5 词典。单图与多图行为另由 test-image-pipeline.mjs 覆盖。
 const GOLDEN_NAI = {
-    'NAI V4.5 世界书': { sha: '485aaed59e0bef922d61bba29619f8e577c24517c51ae8c6ccc85d5ae4af257f', len: 5799 },
-    'NAI V5 官方世界书': { sha: 'ada51b856bda107bb1b33602061772d8008406e56e0f51be297838fdd2aeb6fb', len: 5912 },
-    'NAI 旧签名世界书': { sha: '3a8d6a230b4949177989f0553df0de894dcc2ff401d87edb14a638a70298358e', len: 5028 },
-    'NAI V5 词典': { sha: 'a119725da48fa258085eda6e69973b1fb50ff20a0a9fb96dfe62d77883edab0c', len: 9267 },
+    'NAI V4.5 世界书': { sha: '20ed6637bc3189bff6cb20e316f7fed1ed2980737765cc1b8a45c661e17b4ba8', len: 5710 },
+    'NAI V5 官方世界书': { sha: 'cc48a5383341250371c0e593e0fb01e58da89ef787c49ef9b962ffbe263d8231', len: 5770 },
+    'NAI 旧签名世界书': { sha: '7d6c68632aa5c305a6428b1ffb2f4494129d151bc62117cdf0424ca7b7887708', len: 4939 },
+    'NAI V5 词典': { sha: '04e6e3a78e6c9acbdaefe753462d784a5c24ff6669ba2bfd26075356f8ffd31c', len: 9260 },
     'NAI V4.5 词典': { sha: 'df698657edd67f57139ce421859e2acfd9d20fe6c29f2c3f4b0f512297d38212', len: 8949 },
     'NAI V4.5 模型约束': { sha: '34f9d664f7b3ce0fe95bbf1b39fcae0a47839b93f706e8636753ffa79171cab5', len: 769 },
-    'NAI V5 模型约束': { sha: '50d437ecf53945790c71a6e15032c6b5762f44592472ecfccf3365ce2eb7de4a', len: 875 },
+    'NAI V5 模型约束': { sha: '4182d16e91ab0a081ee2f19b715ec43b13bf711a8e1b64420e9f6fe9c86f0a5d', len: 803 },
     'NAI tag 规范器': { sha: 'ec9f2501cadfb4946c8244e5a4e3df44b5e3b814b55d27be6f77bfdf45c89a93', len: 9576 }
 };
 const sha = (t) => createHash('sha256').update(t, 'utf8').digest('hex');

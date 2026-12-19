@@ -103,6 +103,26 @@ try {
 
     console.log(`mock NovelAI 官方服务已启动: ${base}\n`);
 
+    section('LangbaiAPI 原生协议：模拟中转站收包并解图');
+    const langbai = await nai.fetchNaiOfficialImageBytes({
+        baseUrl: sandbox.window.RPHubConfig.uiOptions.langbaiBaseUrl,
+        token: 'lb_nai_mock',
+        payload: nai.buildNaiOfficialPayload({
+            settings: { imageProvider: 'langbai', langbaiModel: 'nai-diffusion-5-full-medium', naiOfficialSteps: 28, naiOfficialSampler: 'k_euler' },
+            prompt: 'a lighthouse', negativePrompt: 'blurry'
+        }),
+        fetchImpl: (url, options) => {
+            assertEqual('Langbai 原生 URL 不含密钥', url, 'https://nai.langbai.cc/ai/generate-image');
+            return fetch(base + new URL(url).pathname, options);
+        }
+    });
+    const langbaiImage = await nai.extractNaiOfficialImage(langbai.arrayBuffer, langbai.contentType);
+    assertEqual('中转 ZIP 解图', langbaiImage.kind, 'zip');
+    const relay = (await (await fetch(base + '/__requests')).json()).find(r => r.kind === 'generate');
+    assertEqual('中转鉴权、模型和步数', [relay.token, relay.model, relay.steps], ['lb_nai_mock', 'nai-diffusion-5-full-medium', 14]);
+
+    assertEqual('中转收到固定采样器及空负面词', [relay.sampler, relay.negativePrompt, relay.v4NegBase], ['k_euler_ancestral', '', '']);
+
     section('1) 端到端：Bearer 提交 → ZIP → PNG');
     const run = await runChain({
         naiOfficialModel: 'nai-diffusion-5-full',

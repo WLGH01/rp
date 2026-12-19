@@ -129,6 +129,7 @@ export const isMaskedPlaceholder = (value) => typeof value === 'string' && value
 export const CLIENT_DIRECT_SECRET_KEYS = [
     'imageGenKey',
     'naiOfficialToken',
+    'langbaiToken',
     'ttsMinimaxKey',
     'ttsNovelKey',
     'ttsNovelToken',
