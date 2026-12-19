@@ -147,6 +147,31 @@ await checkAsync('useTokenUsage 支持按模型筛选与按模型分组统计（
         saveStoredValue: async () => {},
         toast: () => {}
     });
+    const ds = {
+        apiUrl: 'https://api.deepseek.com/v1', model: 'deepseek-v4-flash',
+        timestamp: Date.parse('2026-12-21T09:00:00+08:00'),
+        inputTokens: 1000000, cacheReadTokens: 500000, outputTokens: 1000000
+    };
+    const google = {
+        apiUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        model: 'models/gemini-3.1-pro-preview', timestamp: ds.timestamp,
+        inputTokens: 200000, outputTokens: 1000000
+    };
+    const { estimateApiCost } = sandbox.window.RPHubUtils;
+    assert.equal(estimateApiCost(ds).amount, 9.02);
+    assert.equal(estimateApiCost({ ...ds, timestamp: ds.timestamp + 3 * 3600000 }).amount, 4.51);
+    assert.equal(estimateApiCost({ ...ds, timestamp: Date.parse('2026-10-01T09:00:00+08:00') }).amount, 4.51);
+    assert.equal(estimateApiCost({ ...ds, apiUrl: 'https://api.deepseek.com.example.net', providerId: 'deepseek' }), null);
+    assert.equal(estimateApiCost(google).amount, 12.4);
+    assert.equal(estimateApiCost({ ...google, inputTokens: 200001 }).amount, 18.800004);
+    assert.equal(normalizeApiUsage({ candidatesTokenCount: 7, thoughtsTokenCount: 3 }).outputTokens, 10);
+    assert.equal(normalizeApiUsage({ completion_tokens: 10, completion_tokens_details: { reasoning_tokens: 3 } }).outputTokens, 10);
+    const costs = usage.summarizeUsageRecords([ds, google, { ...google, model: 'unknown' },
+        { ...ds, outputTokens: null }, { ...google, providerKind: 'acp' }]).costs;
+    assert.deepEqual(JSON.parse(JSON.stringify(costs)), [
+        { currency: 'CNY', amount: 9.02, priced: 1, skipped: 1 },
+        { currency: 'USD', amount: 12.4, priced: 1, skipped: 1 }
+    ]);
     const now = Date.now();
     usage.tokenUsageHistory.value = [
         { id: '1', timestamp: now - 1000, type: 'chat', model: 'gemini-4', providerId: 'antigravity-acp', providerKind: 'acp', storyScopeId: 'char-1::main', chatLabel: '角色一', inputTokens: 1000, cacheReadTokens: 800, outputTokens: 200, ttftMs: 250, tokensPerSec: 40.5, turnMode: 'incremental' },

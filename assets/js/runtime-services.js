@@ -600,8 +600,20 @@
         };
         const summarizeUsageRecords = (records) => {
             const list = Array.isArray(records) ? records : [];
+            const costs = new Map();
             const stats = list.reduce((acc, record) => {
                 acc.requests++;
+                const quote = window.RPHubUtils?.estimateApiCost?.(record);
+                if (quote) {
+                    const { currency, amount } = quote;
+                    if (!costs.has(currency)) costs.set(currency, { currency, amount: 0, priced: 0, skipped: 0 });
+                    const cost = costs.get(currency);
+                    if (amount === null) cost.skipped++;
+                    else {
+                        cost.amount += amount;
+                        cost.priced++;
+                    }
+                }
                 const uncached = getUncachedInputTokens(record);
                 if (uncached !== null) {
                     acc.inputTokens += uncached;
@@ -661,6 +673,7 @@
                 acpCalls: 0,
                 acpReusedCalls: 0
             });
+            stats.costs = Array.from(costs.values());
             stats.totalTokens = stats.inputTokens + stats.cacheReadTokens + stats.outputTokens;
             // 若存在显式上报缓存字段的请求，按可统计缓存的总输入计算命中率；否则若总输入 > 0 且存在缓存，按总输入计算
             stats.cacheHitRate = stats.cacheEligiblePromptTokens > 0

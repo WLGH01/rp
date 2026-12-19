@@ -248,7 +248,7 @@ const normalizeApiUsage = (usage) => {
             : cacheMissTokens !== null
                 ? cacheMissTokens + (cacheReadTokens || 0)
                 : null;
-    const outputTokens = readUsageNumber(
+    let outputTokens = readUsageNumber(
         source.completion_tokens,
         source.output_tokens,
         source.candidatesTokenCount,
@@ -259,6 +259,10 @@ const normalizeApiUsage = (usage) => {
         source.reasoning_tokens,
         source.thoughtsTokenCount
     );
+    // Native Gemini separates thoughts. OpenAI completion_tokens already includes them.
+    if (source.thoughtsTokenCount != null && source.completion_tokens == null && source.output_tokens == null) {
+        outputTokens = (outputTokens ?? 0) + (reasoningTokens ?? 0);
+    }
     let totalTokens = readUsageNumber(source.total_tokens, source.totalTokenCount);
     if (totalTokens === null && (inputTokens !== null || outputTokens !== null)) {
         totalTokens = (inputTokens || 0) + (outputTokens || 0);
@@ -266,6 +270,67 @@ const normalizeApiUsage = (usage) => {
     const reported = [inputTokens, outputTokens, totalTokens, cacheReadTokens, reasoningTokens, reportedCacheWriteTokens]
         .some(value => value !== null);
     return { inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, reported };
+};
+
+// Standard text rates per million tokens [uncached, cached, output], 2026-12-19.
+// https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
+// https://ai.google.dev/gemini-api/docs/pricing
+const textRates = new Map([
+    ['deepseek-flash', [1, .02, 4]],
+    ['deepseek-v4-flash', [1, .02, 4]],
+    ['deepseek-v4-flash-vision-exp', [1, .02, 4]],
+    ['deepseek-v4-pro', [4.5, .15, 13.5]],
+    ['gemini-4-carbon', [4, .2, 20]],
+    ['gemini-4-neon', [3, .15, 15]],
+    ['gemini-helium', [1.5, .075, 7.5]],
+    ['gemini-4-hydrogen', [1.5, .075, 7.5]],
+    ['gemini-3.8-flash', [.75, .075, 3.75]],
+    ['gemini-3.6-flash', [.75, .075, 3.75]],
+    ['gemini-3.5-flash-lite', [.3, .03, 2.5]],
+    ['gemini-3.1-flash-lite', [.25, .025, 1.5]],
+    ['gemini-3.1-pro-preview', [2, .2, 12]],
+    ['gemini-3.1-pro-preview-customtools', [2, .2, 12]],
+    ['gemini-3-flash-preview', [.5, .05, 3]]
+]);
+const holidayRanges = [
+    [20260101, 20260103], [20260215, 20260223], [20260404, 20260406],
+    [20260501, 20260505], [20260619, 20260621], [20260925, 20260927], [20261001, 20261007],
+    [20270101, 20270103], [20270205, 20270213], [20270403, 20270405],
+    [20270501, 20270505], [20270609, 20270609], [20270915, 20270915], [20271001, 20271007]
+];
+const isDeepSeekPeak = timestamp => {
+    const date = new Date(timestamp + 8 * 3600000);
+    const hour = date.getUTCHours();
+    const day = date.getUTCFullYear() * 10000 + (date.getUTCMonth() + 1) * 100 + date.getUTCDate();
+    return date.getUTCDay() % 6 !== 0 && ((hour >= 9 && hour < 12) || (hour >= 14 && hour < 18))
+        && !holidayRanges.some(([start, end]) => day >= start && day <= end);
+};
+const estimateApiCost = record => {
+    if (!record || record.providerKind === 'acp' || record.providerId === 'antigravity-acp') return null;
+    const url = String(record.apiUrl || '').trim();
+    const ds = url ? /^https:\/\/api\.deepseek\.com(?::443)?(?:\/|$)/i.test(url) : record.providerId === 'deepseek';
+    const google = url ? /^https:\/\/generativelanguage\.googleapis\.com(?::443)?(?:\/|$)/i.test(url) : record.providerId === 'google-ai-studio';
+    if (!ds && !google) return null;
+    const currency = ds ? 'CNY' : 'USD';
+    const model = String(record.model || '').trim().toLowerCase().replace(/^models\//, '');
+    const { inputTokens: input, outputTokens: output, timestamp } = record;
+    const cached = record.cacheReadTokens ?? 0;
+    let rates = textRates.get(model);
+    if (!rates || ds !== model.startsWith('deepseek-') || cached > input ||
+        ![input, output, cached, timestamp].every(n => Number.isFinite(n) && n >= 0)) {
+        return { currency, amount: null };
+    }
+    if (model.startsWith('gemini-3.1-pro-') && input > 200000) rates = [4, .4, 18];
+    const double = ds ? isDeepSeekPeak(timestamp)
+        : /^gemini-3\.[68]-flash$/.test(model) && timestamp >= Date.UTC(2027, 0, 1);
+    const [miss, hit, generated] = rates;
+    const amount = ((input - cached) * miss + cached * hit + output * generated) * (double ? 2 : 1) / 1e6;
+    return { currency, amount };
+};
+const formatApiCost = ({ currency, amount }) => {
+    if (amount == null) return '未计价';
+    const symbol = currency === 'CNY' ? '¥' : '$';
+    return amount > 0 && amount < .000001 ? '<' + symbol + '0.000001' : symbol + amount.toFixed(6);
 };
 
 const classifyUsageProvider = (record) => {
@@ -426,6 +491,8 @@ window.RPHubUtils = {
     formatApiErrorMessage,
     generateUUID,
     getApiUsagePayload,
+    estimateApiCost,
+    formatApiCost,
     classifyUsageProvider,
     computeCacheHitRate,
     formatCacheHitRate,

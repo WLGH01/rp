@@ -2990,6 +2990,11 @@
                 formatLogCategoryLabel,
                 formatQuota: quota => `¥${(Math.trunc(quota / 500000 * 10000) / 10000).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`,
                 getCategoryProviderLabel,
+                formatApiCost: window.RPHubUtils.formatApiCost,
+                recordCost: record => {
+                    const quote = window.RPHubUtils.estimateApiCost(record);
+                    return quote ? window.RPHubUtils.formatApiCost(quote) : '';
+                },
                 getProviderBadgeLabel: (record) => getCategoryProviderLabel(props.classifyProvider(record)),
                 parts,
                 toggleModelBreakdownFilter,
@@ -3144,6 +3149,14 @@
                             <div><dt>请求</dt><dd>{{ filteredCount }}<small>次</small></dd></div>
                             <div><dt>缓存命中率</dt><dd>{{ formatCacheHitRate(stats.cacheHitRate) }}</dd></div>
                         </dl>
+                        <div v-if="stats.costs?.length" class="usage-kpi-row">
+                            <div v-for="cost in stats.costs" :key="cost.currency" class="usage-kpi-chip flex-wrap">
+                                <span class="usage-kpi-chip__label">{{ cost.currency === 'CNY' ? 'DeepSeek' : 'Google AI Studio' }} 预估</span>
+                                <strong class="usage-kpi-chip__val">{{ cost.priced ? formatApiCost(cost) : '—' }}</strong>
+                                <span class="usage-kpi-chip__label">{{ cost.priced }} 次已计价<span v-if="cost.skipped"> · {{ cost.skipped }} 次未计价</span></span>
+                            </div>
+                            <small class="usage-kpi-chip__label">按官方标准付费文本价估算（2026-12-19），历史记录按此价表重算。未报告缓存按未命中计，不含免费额度、工具及存储费。</small>
+                        </div>
                         <div class="usage-kpi-row">
                             <div class="usage-kpi-chip">
                                 <span class="usage-kpi-chip__label">平均首字</span>
@@ -3333,6 +3346,7 @@
                                     <span class="usage-model-card__total">{{ formatAggregate(item.stats.totalTokens, item.stats.requests) }}<small>tokens</small></span>
                                     <span class="usage-model-card__meta">
                                         {{ item.stats.requests }}次 · 命中 {{ formatCacheHitRate(item.stats.cacheHitRate) }}
+                                        <span v-for="cost in item.stats.costs" :key="cost.currency"> · {{ cost.priced ? formatApiCost(cost) : '未计价' }}</span>
                                         <template v-if="item.stats.avgTokensPerSec"> · {{ item.stats.avgTokensPerSec.toFixed(1) }} tok/s</template>
                                         <template v-if="item.stats.actualQuotaReports > 0"> · {{ formatQuota(item.stats.actualQuota) }}</template>
                                     </span>
@@ -3360,6 +3374,7 @@
                                     <span class="usage-model-card__total">{{ formatAggregate(item.stats.totalTokens, item.stats.requests) }}<small>tokens</small></span>
                                     <span class="usage-model-card__meta">
                                         {{ item.stats.requests }}次 · 命中 {{ formatCacheHitRate(item.stats.cacheHitRate) }}
+                                        <span v-for="cost in item.stats.costs" :key="cost.currency"> · {{ cost.priced ? formatApiCost(cost) : '未计价' }}</span>
                                         <template v-if="item.stats.avgTokensPerSec"> · {{ item.stats.avgTokensPerSec.toFixed(1) }} tok/s</template>
                                     </span>
                                 </div>
@@ -3411,6 +3426,7 @@
                                             <span v-if="Number.isFinite(item.record.ttftMs)">首字 {{ formatDuration(item.record.ttftMs) }}</span>
                                             <span v-if="formatDuration(item.record.durationMs)">耗时 {{ formatDuration(item.record.durationMs) }}</span>
                                             <span v-if="formatOutputSpeed(item.record)">{{ formatOutputSpeed(item.record) }}</span>
+                                            <span v-if="recordCost(item.record)">预估 {{ recordCost(item.record) }}</span>
                                         </div>
                                     </div>
                                     <dl class="usage-row__stats">
@@ -3419,7 +3435,7 @@
                                         <div v-if="item.record.bodyHan != null"><dt>正文字数</dt><dd>{{ formatCount(item.record.bodyHan) }} 汉字<span v-if="item.record.bodyTarget">（目标 {{ item.record.bodyTarget }}）</span></dd></div>
                                         <div><dt><i class="usage-swatch usage-tone--output"></i>输出</dt><dd>{{ formatCount(item.record.outputTokens) }}</dd></div>
                                         <div v-if="item.record.reasoningTokens > 0"><dt>思考</dt><dd>{{ formatCount(item.record.reasoningTokens) }}</dd></div>
-                                        <div v-else class="usage-row__stat-cost" :title="item.record.usageGroup ? '计费分组：' + item.record.usageGroup : ''">
+                                        <div v-else-if="!recordCost(item.record) || Number.isFinite(item.record.actualQuota)" class="usage-row__stat-cost" :title="item.record.usageGroup ? '计费分组：' + item.record.usageGroup : ''">
                                             <dt><i class="usage-swatch usage-tone--cost"></i>消耗</dt>
                                             <dd :class="{ 'is-empty': !Number.isFinite(item.record.actualQuota) }">{{ Number.isFinite(item.record.actualQuota) ? formatQuota(item.record.actualQuota) : '—' }}</dd>
                                         </div>
