@@ -622,13 +622,12 @@ const app = createApp({
 
         const MAX_CONTEXT_SIZE = 1000000;
 
-        // ===== API 地址与模型槽位（5 个）常量 =====
-        // 聊天模型槽位固定 5 个，**每个槽位自带地址绑定**：前三个沿用 quality / balanced / fast
-        // 的旧语义（角色卡工坊与老存档还在读这三个字段），后两个只在本站用。
-        // 老行为是「槽位只记模型名、请求一律走界面上选中的那个地址」，于是「槽位 3 的模型属于
-        // 自定义地址 2、界面却停在地址 1」时会拿错地址发请求；现在按槽位自己的 providerId 路由。
+        // 保留原来五个槽位及前三个旧字段，新增槽位的编号由存档长度决定。
         const CHAT_MODEL_SLOT_MODES = ['quality', 'balanced', 'fast', 'slot4', 'slot5'];
-        const CHAT_MODEL_SLOT_COUNT = CHAT_MODEL_SLOT_MODES.length;
+        const slotModesFor = slots => Array.from(
+            { length: Math.max(CHAT_MODEL_SLOT_MODES.length, slots.length) },
+            (_, index) => CHAT_MODEL_SLOT_MODES[index] || `slot${index + 1}`
+        );
         const CHAT_SLOT_TARGET_MODES = { qualityModel: 'quality', balancedModel: 'balanced', fastModel: 'fast' };
         // 自定义地址可增删改名；上限只是防手滑，不是产品限制。
         const CUSTOM_API_PROVIDER_LIMIT = 10;
@@ -2742,9 +2741,9 @@ let removedProviderConfigCleared = false;
             // 只读读取 computed chatModelSlots，绝不在 syncSettingsToGenerator 中写入 settings.chatModelSlots（否则触发 watch 死循环导致打开工坊卡死）
             const slots = chatModelSlots.value
                 .filter(slot => String(slot?.model || '').trim())
-                .map((slot, index) => ({
+                .map(slot => ({
                     mode: slot.mode,
-                    label: `槽位 ${index + 1}`,
+                    label: `槽位 ${slot.index + 1}`,
                     model: String(slot.model || '').trim(),
                     providerId: String(slot.providerId || '').trim(),
                     providerName: getApiProviderLabel(slot.providerId) || ''
@@ -3081,7 +3080,7 @@ let removedProviderConfigCleared = false;
         // 与设置页里正在编辑的地址（settings.apiProviderId）解耦。
         const chatModelSlots = computed(() => {
             const list = Array.isArray(settings.chatModelSlots) ? settings.chatModelSlots : [];
-            return CHAT_MODEL_SLOT_MODES.map((mode, index) => {
+            return slotModesFor(list).map((mode, index) => {
                 const slot = (list[index] && typeof list[index] === 'object') ? list[index] : {};
                 const model = String(slot.model || '');
                 const providerId = String(slot.providerId || '');
@@ -3100,7 +3099,7 @@ let removedProviderConfigCleared = false;
         const configuredChatModelSlotCount = computed(() => chatModelSlots.value.filter(slot => slot.model).length);
         const ensureChatModelSlots = () => {
             const source = Array.isArray(settings.chatModelSlots) ? settings.chatModelSlots : [];
-            const normalized = CHAT_MODEL_SLOT_MODES.map((mode, index) => {
+            const normalized = slotModesFor(source).map((mode, index) => {
                 const slot = (source[index] && typeof source[index] === 'object') ? source[index] : {};
                 return { model: String(slot.model || ''), providerId: String(slot.providerId || '') };
             });
@@ -3135,7 +3134,7 @@ let removedProviderConfigCleared = false;
         const normalizeChatModelSlots = () => {
             const legacyModels = [settings.qualityModel, settings.balancedModel, settings.fastModel];
             const source = Array.isArray(settings.chatModelSlots) ? settings.chatModelSlots : [];
-            settings.chatModelSlots = CHAT_MODEL_SLOT_MODES.map((mode, index) => {
+            settings.chatModelSlots = slotModesFor(source).map((mode, index) => {
                 const slot = (source[index] && typeof source[index] === 'object') ? source[index] : {};
                 let model = String(slot.model || '').trim();
                 if (!model && index < legacyModels.length) model = String(legacyModels[index] || '').trim();
@@ -3145,7 +3144,8 @@ let removedProviderConfigCleared = false;
             });
             syncLegacySlotMirrors();
             const current = String(settings.model || '').trim();
-            const matched = chatModelSlots.value.find(slot => slot.model && slot.model === current);
+            const matches = chatModelSlots.value.filter(slot => slot.model && slot.model === current);
+            const matched = matches.find(slot => slot.providerId === settings.modelProviderId) || matches[0];
             if (matched) {
                 currentModelMode.value = matched.mode;
                 if (matched.providerId) settings.modelProviderId = matched.providerId;
@@ -3207,7 +3207,7 @@ let removedProviderConfigCleared = false;
         };
         // 模型名被改动时（切槽位 / 选模型 / 换地址）回写进当前槽位，保持「槽位 = 真相」。
         watch(() => settings.model, (newModel) => {
-            const index = CHAT_MODEL_SLOT_MODES.indexOf(currentModelMode.value);
+            const index = chatModelSlots.value.findIndex(slot => slot.mode === currentModelMode.value);
             if (index < 0) return;
             const list = ensureChatModelSlots();
             const slot = list[index];
@@ -9972,6 +9972,10 @@ let removedProviderConfigCleared = false;
         const openModelSelector = (target) => {
             modelSelectionTarget.value = target;
             activeModelProvider.value = 'all';
+            if (target === 'quickModels') {
+                activeModelTag.value = 'all';
+                modelSearchQuery.value = '';
+            }
             if (target === 'memoryEmbeddingModel') {
                 modelSearchQuery.value = 'embedding';
                 activeModelTag.value = 'all';
@@ -9985,16 +9989,14 @@ let removedProviderConfigCleared = false;
             }
         };
 
-        // 槽位编辑器回传：[{ model, providerId }, ...]（5 个）。
+        // 编辑器每次回传完整槽位列表，包括新加的空槽位。
         const selectQuickModels = (drafts) => {
-            const previousModel = settings.model;
-            const list = ensureChatModelSlots();
-            (Array.isArray(drafts) ? drafts : []).forEach((draft, index) => {
-                if (index >= list.length) return;
-                const normalized = typeof draft === 'string' ? { model: draft, providerId: '' } : (draft || {});
-                list[index].model = String(normalized.model || '');
-                list[index].providerId = String(normalized.providerId || '');
-            });
+            if (!Array.isArray(drafts)) return;
+            const hadConfiguredSlots = configuredChatModelSlotCount.value > 0;
+            settings.chatModelSlots = drafts.map(draft => ({
+                model: String(typeof draft === 'string' ? draft : draft?.model || ''),
+                providerId: String(draft?.providerId || '')
+            }));
             syncLegacySlotMirrors();
             const activeSlot = chatModelSlots.value.find(slot => slot.mode === currentModelMode.value && slot.model)
                 || chatModelSlots.value.find(slot => slot.model);
@@ -10002,8 +10004,10 @@ let removedProviderConfigCleared = false;
                 currentModelMode.value = activeSlot.mode;
                 settings.model = activeSlot.model;
                 settings.modelProviderId = activeSlot.providerId || '';
-            } else {
-                settings.model = previousModel;
+            } else if (hadConfiguredSlots) {
+                currentModelMode.value = 'quality';
+                settings.model = '';
+                settings.modelProviderId = '';
             }
         };
 
@@ -10099,6 +10103,7 @@ let removedProviderConfigCleared = false;
         });
         const currentModelSelectionProviderId = computed(() => {
             const target = modelSelectionTarget.value;
+            if (target === 'quickModels') return settings.modelProviderId || '';
             if (target === 'memoryEmbeddingModel') return memorySettings.embeddingModelProviderId || '';
             if (target === 'memoryClassicModel') return memorySettings.classicModelProviderId || '';
             if (target === 'tagToolModel') return editingActiveTool.data.modelProviderId || '';
@@ -18096,7 +18101,7 @@ let removedProviderConfigCleared = false;
             hiddenChatMessageCount, loadEarlierChatMessages,
             firstUserMessageIndex, lastSelfMessageIndex,
             isGenerating, isRemoteGenerating, remoteEstimatedTime, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, isRecognizingImages, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, characterSortMode, filteredModels, filteredCharacters,
-            user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, saveAcpProxy, refreshAcpQuota, setAcpTrailingDedupMode, sanitizeAcpNumberSettings, acpRolloverBusy, showAcpRolloverModal, acpRolloverModalMode, acpRolloverDraft, acpRolloverPendingPlan, currentAcpRolloverState, currentAcpRolloverStats, DEFAULT_ACP_ROLLOVER_PROMPT, runManualAcpRollover, openAcpRolloverSummaryEditor, confirmAcpRolloverModal, clearAcpRolloverSummary, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, imageWorldbookVersionOptions, activeImageWorldbookRuleLabel, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
+            user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, saveAcpProxy, refreshAcpQuota, setAcpTrailingDedupMode, sanitizeAcpNumberSettings, acpRolloverBusy, showAcpRolloverModal, acpRolloverModalMode, acpRolloverDraft, acpRolloverPendingPlan, currentAcpRolloverState, currentAcpRolloverStats, DEFAULT_ACP_ROLLOVER_PROMPT, runManualAcpRollover, openAcpRolloverSummaryEditor, confirmAcpRolloverModal, clearAcpRolloverSummary, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, baseChatSlotCount: CHAT_MODEL_SLOT_MODES.length, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, imageWorldbookVersionOptions, activeImageWorldbookRuleLabel, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             // 生图方式与 SD 专用
             isSdProvider, imageProviderOptions, sdCapabilities, refreshSdCapabilities, sdModelOptions, sdVaeOptions, sdSamplerOptions, sdSchedulerOptions,
             // Forge 专属：UI Preset（架构档位）+ Text Encoder 多选 + Shift/Distilled CFG

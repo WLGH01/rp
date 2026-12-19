@@ -864,6 +864,8 @@
             activeProvider: { type: String, default: 'all' },
             // 槽位编辑器：draft 直接就是 [{ model, providerId }, ...]。
             slotModels: { type: Array, default: () => [] },
+            currentSlotMode: String,
+            baseSlotCount: Number,
             // 预设批量绑定模型：[{ model, providerId }, ...]。
             boundModels: { type: Array, default: () => [] }
         },
@@ -876,6 +878,32 @@
             };
         },
         methods: {
+            focusSlot(index) {
+                this.activeSlot = index;
+                this.$nextTick(() => {
+                    const rail = this.$refs.slotRail;
+                    const item = rail?.children[index];
+                    if (item) rail.scrollLeft = item.offsetLeft - (rail.clientWidth - item.offsetWidth) / 2;
+                });
+            },
+            publishSlots() {
+                this.$emit('select-slots', this.draftSlotModels.map(item => ({ ...item })));
+            },
+            addSlot() {
+                this.draftSlotModels.push({ model: '', providerId: '', providerName: '' });
+                this.focusSlot(this.draftSlotModels.length - 1);
+                this.publishSlots();
+            },
+            clearSlot() {
+                const slot = this.draftSlotModels[this.activeSlot];
+                if (slot.model) {
+                    this.draftSlotModels[this.activeSlot] = { model: '', providerId: '', providerName: '' };
+                } else if (this.activeSlot === this.draftSlotModels.length - 1 && this.activeSlot >= this.baseSlotCount) {
+                    this.draftSlotModels.pop();
+                    this.focusSlot(this.activeSlot - 1);
+                }
+                this.publishSlots();
+            },
             providerNameOf(model) {
                 return model?.providerName || '';
             },
@@ -921,8 +949,7 @@
                 this.draftSlotModels[this.activeSlot] = sameModel
                     ? { model: '', providerId: '', providerName: '' }
                     : { model: model.id, providerId: model.providerId || '', providerName: model.providerName || '' };
-                this.draftSlotModels = [...this.draftSlotModels];
-                this.$emit('select-slots', this.draftSlotModels.map(item => ({ ...item })));
+                this.publishSlots();
             },
             selectAllFilteredBoundModels() {
                 const seen = new Set(this.draftBoundModels.map(item => `${item.providerId || ''}::${item.model}`));
@@ -964,8 +991,6 @@
                     return;
                 }
                 if (this.target !== 'quickModels') return;
-                this.activeSlot = 0;
-                // 槽位数由父组件决定（现在是 5 个），不再写死 3 个。
                 const source = Array.isArray(this.slotModels) ? this.slotModels : [];
                 const count = Math.max(source.length, 1);
                 this.draftSlotModels = Array.from({ length: count }, (_, index) => {
@@ -976,10 +1001,11 @@
                         providerName: String(slot.providerName || '')
                     };
                 });
+                this.focusSlot(Math.max(0, source.findIndex(slot => slot.mode === this.currentSlotMode)));
             }
         },
         template: `
-            <modal-shell :show="show" overlay-class="z-[150] p-3 sm:p-4"
+            <modal-shell :show="show" overlay-class="model-selector-overlay z-[150] p-3 sm:p-4"
                     panel-class="model-selector-panel bg-white rounded-2xl border border-gray-200 w-full max-w-3xl flex flex-col shadow-2xl overflow-hidden">
                     <section class="flex min-h-0 flex-1 flex-col" role="dialog" aria-modal="true" aria-labelledby="model-selector-title"
                         @keydown.esc.stop="$emit('close')">
@@ -990,7 +1016,8 @@
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 3v2m6-2v2M9 19v2m6-2v2M3 9h2m-2 6h2m14-6h2m-2 6h2M7 5h10a2 2 0 012 2v10a2 2 0 01-2 2H7a2 2 0 01-2-2V7a2 2 0 012-2zM9 9h6v6H9z"></path>
                                     </svg>
                                 </div>
-                                <h3 id="model-selector-title" class="text-base font-bold text-gray-900 sm:text-lg">{{ target === 'quickModels' ? '聊天模型' : (target === 'presetBoundModel' ? '批量绑定预设模型' : '选择模型') }}</h3>
+                                <h3 id="model-selector-title" class="text-base font-bold text-gray-900 sm:text-lg">{{ target === 'quickModels' ? '配置聊天槽位' : (target === 'presetBoundModel' ? '批量绑定预设模型' : '选择模型') }}</h3>
+                                <span v-if="target === 'quickModels'" class="text-xs text-gray-500">{{ models.length }} 个模型</span>
                                 <span v-if="target === 'presetBoundModel'" class="rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-xs font-bold text-indigo-700">已选 {{ draftBoundModels.length }} 个</span>
                             </div>
                             <button type="button" @click="$emit('close')" aria-label="关闭模型选择" class="modal-close-button flex h-10 w-10 shrink-0 items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500">
@@ -999,24 +1026,44 @@
                                 </svg>
                             </button>
                         </div>
-                        <div v-if="target === 'quickModels'" class="grid grid-cols-2 sm:grid-cols-3 gap-2 p-4 pb-0">
-                            <button v-for="(slot, index) in draftSlotModels" :key="index" type="button"
-                                @click="activeSlot = index"
-                                :class="['min-w-0 rounded-xl border px-3 py-2.5 text-left transition-colors', activeSlot === index ? 'border-primary-300 bg-primary-50 text-primary-700' : 'border-gray-200 bg-white text-gray-500 hover:bg-gray-50']">
-                                <span class="block text-xs font-bold mb-1">槽位 {{ index + 1 }}</span>
-                                <span class="block truncate text-[11px] font-mono" :title="slotLabel(draftSlotModels[index])">{{ draftSlotModels[index].model || '未选择' }}</span>
-                                <span class="block truncate text-[10px] text-gray-400" :title="draftSlotModels[index].providerName || '按模型自动匹配地址'">{{ draftSlotModels[index].providerName || '未绑定地址' }}</span>
-                            </button>
+                        <div v-if="target === 'quickModels' && draftSlotModels.length" class="slot-editor">
+                            <div class="flex items-center gap-2">
+                                <div ref="slotRail" class="slot-rail" role="group" aria-label="选择要配置的槽位">
+                                    <button v-for="(slot, index) in draftSlotModels" :key="index" type="button"
+                                        @click="focusSlot(index)" :aria-pressed="activeSlot === index"
+                                        :title="slotLabel(slot)" :aria-label="'槽位 ' + (index + 1) + '，' + slotLabel(slot)">
+                                        <span :class="{ filled: slot.model }"></span>{{ index + 1 }}
+                                    </button>
+                                </div>
+                                <button type="button" class="slot-add" @click="addSlot">＋ 新增</button>
+                            </div>
+                            <div class="flex items-center gap-2 text-xs">
+                                <strong class="shrink-0">槽位 {{ activeSlot + 1 }}</strong>
+                                <span class="flex-1 truncate text-gray-500" :title="slotLabel(draftSlotModels[activeSlot])">
+                                    {{ draftSlotModels[activeSlot]?.model ? slotLabel(draftSlotModels[activeSlot]) : '从下方选择模型' }}
+                                </span>
+                                <button v-if="draftSlotModels[activeSlot]?.model || (activeSlot >= baseSlotCount && activeSlot === draftSlotModels.length - 1)"
+                                    type="button" class="shrink-0 text-gray-500 hover:text-red-500 py-2" @click="clearSlot">
+                                    {{ draftSlotModels[activeSlot]?.model ? '清空' : '移除空槽' }}
+                                </button>
+                            </div>
                         </div>
-                        <div class="p-4 border-b border-gray-100 flex flex-col gap-3">
+                        <div class="model-filters border-b border-gray-100">
                             <input :value="searchQuery" @input="$emit('update:search-query', $event.target.value)" type="text"
                                 :placeholder="target === 'memoryEmbeddingModel' ? '已锁定：embedding' : '检索模型...'"
                                 :readonly="target === 'memoryEmbeddingModel'"
                                 :title="target === 'memoryEmbeddingModel' ? '模型选择已锁定' : ''"
                                 :class="['w-full border rounded-lg px-4 py-2 focus:outline-none transition-all shadow-sm', target === 'memoryEmbeddingModel' ? 'bg-gray-100 border-gray-200 text-gray-400 placeholder-gray-400 cursor-not-allowed shadow-none select-none' : 'bg-gray-50/60 border-gray-300 text-gray-800 focus:ring-2 focus:ring-primary-500 focus:shadow-md']">
-                            <div v-if="providerTags.length > 1" class="flex flex-col gap-1.5">
-                                <span class="text-[11px] font-bold text-gray-400 uppercase tracking-wide">按 API 地址筛选</span>
-                                <div class="flex flex-wrap gap-2 items-center">
+                            <div class="model-filter-selects">
+                                <select v-if="providerTags.length > 1" aria-label="API 地址" :value="activeProvider" @change="$emit('update:active-provider', $event.target.value)">
+                                    <option value="all">全部地址 ({{ allProviderCount() }})</option>
+                                    <option v-for="p in providerTags" :key="p.id" :value="p.id">{{ p.name }} ({{ p.count }})</option>
+                                </select>
+                                <select v-if="tags.length" aria-label="模型系列" :value="activeTag" @change="$emit('update:active-tag', $event.target.value)">
+                                    <option v-for="tag in tags" :key="tag.name" :value="tag.name">{{ tag.name === 'all' ? '全部系列' : (tag.name === 'other' ? '其他' : tag.name.toUpperCase()) }} ({{ tag.count }})</option>
+                                </select>
+                            </div>
+                            <div v-if="providerTags.length > 1" class="model-filter-chips" aria-label="按 API 地址筛选">
                                     <button type="button" @click="$emit('update:active-provider', 'all')" :class="[
                                         'flex items-center px-3.5 py-1.5 text-xs font-bold rounded-full transition-all border outline-none active:scale-95 whitespace-nowrap',
                                         activeProvider === 'all'
@@ -1036,9 +1083,8 @@
                                         <span class="leading-none truncate max-w-[10rem]" :title="provider.name">{{ provider.name }}</span>
                                         <span class="ml-1.5 opacity-60 font-mono text-[11px] leading-none">{{ provider.count }}</span>
                                     </button>
-                                </div>
                             </div>
-                            <div class="flex flex-wrap gap-2 max-h-[160px] overflow-y-auto custom-scrollbar items-center py-1">
+                            <div class="model-filter-chips" aria-label="按模型系列筛选">
                                 <button v-for="tag in tags" :key="tag.name" @click="$emit('update:active-tag', tag.name)" :class="[
                                     'flex items-center px-3.5 py-1.5 text-xs font-bold rounded-full transition-all border outline-none active:scale-95 whitespace-nowrap',
                                     activeTag === tag.name
@@ -1070,7 +1116,7 @@
                                 完成 ({{ draftBoundModels.length }})
                             </button>
                         </div>
-                        <div class="flex-1 overflow-y-auto p-2 min-h-[300px]">
+                        <div class="model-selector-list flex-1 overflow-y-auto p-2 min-h-0">
                             <div v-if="models.length === 0" class="flex flex-col items-center justify-center py-12 text-gray-400">
                                 <svg class="w-12 h-12 mb-3 opacity-20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z"></path>
@@ -1079,9 +1125,10 @@
                             </div>
                             <div class="space-y-1">
                                 <button v-for="model in models" :key="model.providerId + '::' + model.id" @click="chooseModel(model)"
+                                    :class="{ 'model-row-selected': target === 'quickModels' && isSlotModel(model) }"
                                     class="w-full text-left px-4 py-3 rounded-xl hover:bg-gray-50 hover:shadow-[0_2px_4px_rgba(0,0,0,0.02)] transition-colors flex justify-between items-center group border border-transparent hover:border-gray-100 active:bg-gray-100">
                                     <span class="min-w-0 flex flex-col">
-                                        <span class="text-gray-700 font-mono font-medium group-hover:text-primary-600 transition-colors truncate">{{ model.id }}</span>
+                                        <span  :title="model.id" class="text-gray-700 font-mono font-medium group-hover:text-primary-600 transition-colors text-sm break-all">{{ model.id }}</span>
                                         <span class="text-[11px] text-gray-400 truncate">{{ providerNameOf(model) }}</span>
                                     </span>
                                     <span v-if="target === 'quickModels' ? isSlotModel(model) : (target === 'presetBoundModel' ? isBoundModel(model) : isCurrentModel(model))" class="text-primary-600 bg-primary-50 p-1 rounded-full shadow-sm shrink-0">
