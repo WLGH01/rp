@@ -4230,23 +4230,32 @@ dialog.style-manager[open] {
 .style-manager > header, .style-manager > footer { flex: none; }
 .style-manager > div { flex: 1; }
 .style-manager button { min-height: 40px; }
+.style-preview-grid { container-type: inline-size; }
 .style-gallery {
-    display: flex;
+    display: grid;
     gap: 8px;
-    width: min(100%, 328px);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: min(100%, 288px);
+}
+@container (min-width: 480px) {
+    .style-preview-grid .style-gallery {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        width: min(100%, 584px);
+    }
 }
 .style-gallery button {
-    width: calc((100% - 16px) / 3);
+    width: 100%;
+    min-width: 0;
     aspect-ratio: 3 / 4;
     border-radius: 8px;
     overflow: hidden;
     background: rgb(var(--gray-100));
     cursor: zoom-in;
 }
-.style-gallery img { width: 100%; height: 100%; object-fit: contain; }
+.style-gallery img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .style-gallery.single { margin: auto; width: min(100%, 180px); }
 .style-gallery.compact { width: 48px; flex: none; }
-.style-gallery:is(.single, .compact) button { width: 100%; }
+.style-gallery:is(.single, .compact) { grid-template-columns: 1fr; }
 dialog.style-viewer[open] {
     display: flex;
     flex-direction: column;

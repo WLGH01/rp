@@ -2796,11 +2796,8 @@
                                                         menu-class="text-sm">
                                                 </custom-select>
                                                 <image-style-manager v-if="styleManager" :draft="styleManager" @close="styleManager = null" @save="saveStyleManager"></image-style-manager>
-                                                <div v-if="activeStylePreviews.length" class="mt-3 flex flex-wrap items-center gap-2">
+                                                <div v-if="activeStylePreviews.length" class="style-preview-grid mt-3 min-w-0">
                                                     <style-gallery :images="activeStylePreviews"></style-gallery>
-                                                    <button type="button" @click="openStyleManager" class="py-2 text-xs text-teal-700">
-                                                        管理参考图（{{ activeStylePreviews.length }} 张）
-                                                    </button>
                                                 </div>
                                                 <textarea v-if="isCustomImageStyle"
                                                         v-model="settings.customImageArtists" rows="3"

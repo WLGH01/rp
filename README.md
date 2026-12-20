@@ -107,9 +107,9 @@ Open **设置 → 生图设置 → 画面设置** and select **批量管理** ne
 - **Edit presets.** Expand a card to change its name, artist tags and negative prompt. Built-in styles are shared across models and can be reset to their defaults. Select multiple cards to replace their negative prompts together. An empty replacement clears them. Only custom presets can be deleted.
 - **Reorder styles.** Drag the ⠿ handle or expand a card and use **上移** or **下移**. The dropdown follows the saved order for each model group. Clear the search field before reordering.
 - **Add reference images.** Use **添加参考图** to select multiple files, or drag them from Windows File Explorer onto a style card. JPG, PNG and WebP files up to 20 MB each are supported. Select a thumbnail and choose **设为封面** to make it the cover.
-- **View full-size previews.** Settings shows up to three images, with the cover first. Tap an image to enlarge it, then swipe on mobile or use the left and right arrow keys on desktop to browse the gallery.
+- **View originals.** Settings shows up to four thumbnails, with the cover first. Tap a thumbnail to load the original, then swipe on mobile or use the left and right arrow keys on desktop. Older versions saved only thumbnails. Reupload those images to view them at full resolution.
 
-Reference images are for visual comparison only. RP-Hub does not send them to the model during image generation.
+Reference images are for visual comparison only. RP-Hub does not send them to the model during image generation. Saving a preset stores originals separately in your account's media archive or in the current browser when offline. Removing a reference from a preset leaves its archived original intact.
 
 ## Reference
 

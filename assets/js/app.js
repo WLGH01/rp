@@ -6893,7 +6893,7 @@ let removedProviderConfigCleared = false;
         });
 
         const styleManager = ref(null);
-        const activeStylePreviews = computed(() => cardUtils.stylePreviews(
+        const activeStylePreviews = computed(() => cardUtils.styleImages(
             activeImageStylePreset.value || settings.imageStyleOverrides?.[settings.imageStyle]
         ));
         const openStyleManager = () => {

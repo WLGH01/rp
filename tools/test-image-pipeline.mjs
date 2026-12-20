@@ -1769,6 +1769,16 @@ section('17b) 生图风格预设：更新 / 去重 / 删除');
     assertEqual('取消编辑不改变原封面', edited.presets[0].previews[0], cover);
     const single = cardUtils.upsertImageStylePreset(edited.presets, { id: withImage.id, name: '单图', artists: 'c', previews: images });
     assertEqual('移除封面后回退至剩余图片', cardUtils.stylePreviews(single.presets[0]), [preview]);
+    const paired = cardUtils.upsertImageStylePreset([], {
+        name: '原图', artists: 'a', previews: [cover, 'invalid', preview],
+        originalIds: ['server:cover-id', 'server:invalid', 'local:second-id']
+    });
+    const updated = cardUtils.upsertImageStylePreset(paired.presets, { name: '原图', artists: 'b' });
+    assertEqual('清理无效缩略图和快捷保存后原图仍正确配对', cardUtils.styleImages(updated.presets[0]), [
+        { preview: cover, original: 'server:cover-id' }, { preview, original: 'local:second-id' }
+    ]);
+    assertEqual('单张旧图没有原图时保留缩略图', cardUtils.styleImages({ preview }), [{ preview, original: '' }]);
+    assertEqual('拒绝从预设载入任意原图路径', cardUtils.styleImages({ preview, originalIds: ['server:../other'] })[0].original, '');
     const fp = imageStyleOverrides => imageUtils.resolveImageCacheFingerprint({ settings: { imageStyle: 'vertical', imageStyleOverrides } });
     assertTrue('内置画师串改动更新生图缓存', fp({}) !== fp(overrides));
     assertEqual('只换参考图不影响缓存', fp({}), fp({ vertical: { preview } }));

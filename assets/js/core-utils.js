@@ -678,11 +678,22 @@ window.RPHubUtils = {
     const isStylePreview = value => typeof value === 'string' && value.length < 400000
         && value.startsWith('data:image/jpeg;base64,');
     // 第一张为封面，单图继续使用旧字段，避免重复存储图片。
-    const stylePreviews = item => (Array.isArray(item?.previews) ? item.previews : [item?.preview]).filter(isStylePreview);
+    // 编辑时把缩略图和原图编号绑在一起，设封面、移除时两者同时移动。
+    const styleImages = item => {
+        const previews = Array.isArray(item?.previews) ? item.previews : [item?.preview];
+        return previews.flatMap((preview, i) => {
+            if (!isStylePreview(preview)) return [];
+            const id = item?.originalIds?.[i];
+            const original = typeof id === 'string' && /^(server|local):[a-zA-Z0-9_-]{1,100}$/.test(id) ? id : '';
+            return [{ preview, original }];
+        });
+    };
+    const stylePreviews = item => styleImages(item).map(image => image.preview);
     const copyStylePreviews = (target, source) => {
-        const images = stylePreviews(source);
-        if (images.length === 1) target.preview = images[0];
-        else if (images.length) target.previews = images;
+        const images = styleImages(source);
+        if (images.length === 1) target.preview = images[0].preview;
+        else if (images.length) target.previews = images.map(image => image.preview);
+        if (images.some(image => image.original)) target.originalIds = images.map(image => image.original);
     };
     // 四个生图方式共用画师串解析。
     const getImageStyleArtists = (style, customArtists = '', stylePresets = [], overrides = {}) => {
@@ -1563,6 +1574,7 @@ window.RPHubUtils = {
         getImageStyleArtists,
         isStylePreview,
         stylePreviews,
+        styleImages,
         copyStylePreviews,
         imageStyleModel,
         imageNegativeField,
