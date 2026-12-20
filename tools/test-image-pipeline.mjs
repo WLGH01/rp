@@ -1750,6 +1750,17 @@ assertEqual('未知风格仍然回落内置竖图风格',
     sandbox.window.RPHubBuiltinContent.imageStyleArtists.vertical);
 
 section('17b) 生图风格预设：更新 / 去重 / 删除');
+{
+    const preview = 'data:image/jpeg;base64,abcd';
+    const overrides = { vertical: { name: '新风格', artists: 'artist:new', preview } };
+    assertEqual('内置风格覆盖实际画师串', cardUtils.getImageStyleArtists('vertical', '', [], overrides), 'artist:new');
+    const withImage = cardUtils.upsertImageStylePreset([], { name: '样图', artists: 'a', preview });
+    const renamed = cardUtils.upsertImageStylePreset(withImage.presets, { id: withImage.id, name: '新名称', artists: 'b' });
+    assertEqual('编辑预设保留绑定的参考图', renamed.presets[0].preview, preview);
+    const fp = imageStyleOverrides => imageUtils.resolveImageCacheFingerprint({ settings: { imageStyle: 'vertical', imageStyleOverrides } });
+    assertTrue('内置画师串改动更新生图缓存', fp({}) !== fp(overrides));
+    assertEqual('只换参考图不影响缓存', fp({}), fp({ vertical: { preview } }));
+}
 // 同名再存 = 更新那一条，不会出现两个「可爱风格(自定义)」
 const styleUpdated = cardUtils.upsertImageStylePreset(stylePreset.presets, { name: '可爱风格', artists: 'artist:cute-v2' });
 assertEqual('同名不新增', styleUpdated.presets.length, 1);
@@ -1918,12 +1929,12 @@ assertTrue('风格预设随 SYNC_SETTINGS 同步进角色卡生成器',
     /settings\.imageStylePresets,[\s\S]{0,400}syncSettingsToGenerator/.test(appJs));
 // 取画师串的地方都要带上预设列表，漏一处就会出现「某条链路不认自定义风格」。
 // 断言写成「调用总数 == 带预设列表的调用数」，这样以后增删调用点都不会误报。
-const styleArtistCalls = appJs.match(/getImageStyleArtists\(settings\.imageStyle, settings\.customImageArtists, settings\.imageStylePresets\)/g) || [];
+const styleArtistCalls = appJs.match(/getImageStyleArtists\(settings\.imageStyle, settings\.customImageArtists, settings\.imageStylePresets, settings\.imageStyleOverrides\)/g) || [];
 const styleArtistTotal = (appJs.match(/getImageStyleArtists\(/g) || []).length;
 assertEqual('app.js 取画师串的地方一律带上预设列表', styleArtistCalls.length, styleArtistTotal);
 assertTrue('四条链路（网关 / 官方 / SD / ComfyUI）都还在取画师串', styleArtistTotal >= 4);
 assertTrue('角色卡生成器同步时也传预设列表',
-    /getImageStyleArtists\(\s*mainSettings\.imageStyle,\s*mainSettings\.customImageArtists,\s*mainSettings\.imageStylePresets\s*\)/.test(
+    /getImageStyleArtists\(\s*mainSettings\.imageStyle,\s*mainSettings\.customImageArtists,\s*mainSettings\.imageStylePresets,\s*mainSettings\.imageStyleOverrides\s*\)/.test(
         readFileSync(join(root, 'character/index.html'), 'utf8')));
 // V5 只过滤内置的少数风格，不能把自定义预设一起打回内置风格，且保留 2.5D唯美风 / 2.5D唯美风（萝）
 assertTrue('V5 模型过滤不误伤自定义预设',

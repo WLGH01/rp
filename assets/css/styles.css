@@ -4215,3 +4215,38 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
 .sortable-list-item {
     contain: layout style;
 }
+
+dialog.style-manager[open] {
+    display: flex;
+    flex-direction: column;
+    margin: auto;
+    padding: 0;
+    width: min(760px, 96vw);
+    height: 90vh;
+    height: 90dvh;
+    overflow: hidden;
+}
+.style-manager::backdrop { background: rgba(15, 23, 42, .48); }
+.style-manager > header, .style-manager > footer { flex: none; }
+.style-manager > div { flex: 1; }
+.style-manager button { min-height: 40px; }
+.style-manager input[type=checkbox] { width: 20px; height: 20px; accent-color: #0d9488; }
+.style-manager :is(input[type=text], input[type=search], input:not([type]), textarea) {
+    border: 1px solid var(--c-border-strong);
+    border-radius: 8px;
+    background: transparent;
+    padding: 8px 10px;
+    font-size: 14px;
+}
+@media (max-width: 639px) {
+    dialog.style-manager[open] {
+        width: 100vw;
+        max-width: none;
+        height: 100vh;
+        height: 100dvh;
+        max-height: none;
+        border-radius: 0;
+        padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
+    }
+    .style-manager article :is(input[type=text], textarea) { font-size: 16px; }
+}

@@ -167,7 +167,8 @@ const shrinkAvatarBlob = async (blob, options = {}) => {
                 element.onerror = () => reject(new Error('头像解码失败'));
                 element.src = objectUrl;
             });
-            const scale = Math.min(1, maxWidth / Math.max(1, image.width));
+            const scale = Math.min(1, maxWidth / Math.max(1, image.width),
+                options.maxHeight > 0 ? options.maxHeight / image.height : 1);
             const canvas = document.createElement('canvas');
             canvas.width = Math.max(1, Math.round(image.width * scale));
             canvas.height = Math.max(1, Math.round(image.height * scale));
@@ -620,6 +621,7 @@ window.RPHubUtils = {
             while (seen.has(id)) id = `${id}-1`;
             seen.add(id);
             const record = { id, name, artists };
+            if (isStylePreview(item.preview)) record.preview = item.preview;
             if (item.model) record.model = String(item.model).trim();
             if (typeof item.negative === 'string') record.negative = item.negative.trim();
             out.push(record);
@@ -659,6 +661,8 @@ window.RPHubUtils = {
             artists
         };
         if (model) record.model = model;
+        const preview = entry.preview ?? list[useIndex]?.preview;
+        if (isStylePreview(preview)) record.preview = preview;
         if (typeof entry.negative === 'string') record.negative = entry.negative.trim();
         if (useIndex !== -1) list[useIndex] = record;
         else list.push(record);
@@ -674,7 +678,9 @@ window.RPHubUtils = {
 
     // 四个生图方式（NAI 网关 / 官方 API / SD / ComfyUI）都走这一个取值函数，
     // 所以「存下来的风格全局有效」这件事只有这一处需要保证。
-    const getImageStyleArtists = (style, customArtists = '', stylePresets = []) => {
+    const isStylePreview = value => typeof value === 'string' && value.length < 400000
+        && value.startsWith('data:image/jpeg;base64,');
+    const getImageStyleArtists = (style, customArtists = '', stylePresets = [], overrides = {}) => {
         const rawStyle = String(style ?? '');
         if (isImageStylePresetValue(rawStyle)) {
             const preset = findImageStylePreset(stylePresets, parseImageStylePresetValue(rawStyle));
@@ -684,7 +690,7 @@ window.RPHubUtils = {
         }
         if (rawStyle === 'custom') return customArtists || '';
         const normalizedStyle = rawStyle === 'default' ? 'vertical' : rawStyle === 'hentai' ? 'r18' : rawStyle;
-        return imageStyleArtists[normalizedStyle] || imageStyleArtists.vertical;
+        return overrides?.[normalizedStyle]?.artists || imageStyleArtists[normalizedStyle] || imageStyleArtists.vertical;
     };
 
     const normalizeNativeReasoningPart = (value) => {
@@ -1550,6 +1556,7 @@ window.RPHubUtils = {
         findUnprotectedMatches,
         isNativeReasoningPart,
         getImageStyleArtists,
+        isStylePreview,
         imageStyleModel,
         imageNegativeField,
         isImageStylePresetValue,
@@ -3229,6 +3236,8 @@ window.RPHubUtils = {
 
     const resolveImageCacheFingerprint = ({ settings = {}, requestUrl = '' } = {}) => {
         const profile = captureImageProfile(settings);
+        const override = settings.imageStyleOverrides?.[settings.imageStyle]?.artists;
+        if (override) profile.styleArtists = override;
         // 仅在实际使用模型默认值时计入缓存，修改其他模型不影响这张图。
         const field = window.RPHubCardUtils.imageNegativeField(settings);
         const fallback = settings.imageNegativeDefaults?.[window.RPHubCardUtils.imageStyleModel(settings)];

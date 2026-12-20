@@ -197,6 +197,7 @@ const RollingText = {
 
 const app = createApp({
     components: {
+        ImageStyleManager: window.RPHubImageStyleManager,
         ActionConfirmModal,
         ActiveToolEditorModal,
         AddCharacterModal,
@@ -759,6 +760,7 @@ const app = createApp({
             customImageArtists: '',
             // 风格库和默认负面词按模型共享，不随接口配置复制。
             imageStylePresets: [],
+            imageStyleOverrides: {},
             imageNegativeDefaults: {},
             comfyStyleModel: '',
             imageModel: 'nai-diffusion-4-5-full',
@@ -949,7 +951,9 @@ const app = createApp({
         // 风格下拉 = 内置风格 + 用户保存的自定义预设（带「(自定义)」后缀）。
         // V5 不支持的那几项在下面按模型过滤，自定义预设不受影响。
         const imageStyleOptionsWithPresets = computed(() => {
-            const list = [...imageStyleOptions];
+            const list = imageStyleOptions.map(option => ({
+                ...option, label: settings.imageStyleOverrides?.[option.value]?.name || option.label
+            }));
             // 「自定义」内置项保留：它是「临时手填一段画师串」的入口，
             // 与「保存下来的命名预设」并存，用户想临时试一段不必先存一条。
             imageStylePresets.value.forEach(item => {
@@ -3135,7 +3139,7 @@ let removedProviderConfigCleared = false;
         }, { deep: true });
 
         // Watch image gen and model settings for sync
-        watch(() => [settings.imageGenKey, settings.imageGenBaseUrl, settings.imageModel, settings.imageStyle, settings.customImageArtists, settings.imageStylePresets, settings.imageGenCount, settings.qualityModel, settings.balancedModel, settings.fastModel, settings.uiTemplateModel], () => {
+        watch(() => [settings.imageGenKey, settings.imageGenBaseUrl, settings.imageModel, settings.imageStyle, settings.customImageArtists, settings.imageStylePresets, settings.imageStyleOverrides, settings.imageGenCount, settings.qualityModel, settings.balancedModel, settings.fastModel, settings.uiTemplateModel], () => {
             syncSettingsToGenerator();
         });
 
@@ -6536,7 +6540,7 @@ let removedProviderConfigCleared = false;
         // 组装 SD 的正向提示词：风格画师串 + 自定义前缀 + LoRA + 角色标签
         const buildSdPrompt = (tags) => {
             const parts = [];
-            const styleArtists = cardUtils.getImageStyleArtists(settings.imageStyle, settings.customImageArtists, settings.imageStylePresets);
+            const styleArtists = cardUtils.getImageStyleArtists(settings.imageStyle, settings.customImageArtists, settings.imageStylePresets, settings.imageStyleOverrides);
             if (styleArtists) parts.push(styleArtists);
             const prefix = String(settings.sdPromptPrefix || '').trim();
             if (prefix) parts.push(prefix);
@@ -6668,14 +6672,16 @@ let removedProviderConfigCleared = false;
 
         // 显式选择时载入整对提示词，恢复配置时保留上次的微调。
         const selectImageStyle = style => {
+            const previousNegative = settings.imageStyleOverrides?.[settings.imageStyle]?.negative;
             const previous = activeImageStylePreset.value;
             settings.imageStyle = style;
             const preset = activeImageStylePreset.value;
             if (preset) {
                 settings.customImageArtists = preset.artists;
                 styleNegative.value = preset.negative ?? '';
-            } else if (previous && style !== 'custom') {
-                styleNegative.value = '';
+            } else if (style !== 'custom') {
+                const negative = settings.imageStyleOverrides?.[style]?.negative;
+                if (negative || previous || previousNegative) styleNegative.value = negative || '';
             }
         };
 
@@ -6877,6 +6883,45 @@ let removedProviderConfigCleared = false;
             if (!_initComplete) return;
             saveData({ saveMemories: false, saveCharacters: false });
         });
+
+        const styleManager = ref(null);
+        const activeStylePreview = computed(() => {
+            const src = activeImageStylePreset.value?.preview || settings.imageStyleOverrides?.[settings.imageStyle]?.preview;
+            return cardUtils.isStylePreview(src) ? src : '';
+        });
+        const openStyleManager = () => {
+            const defaults = imageStyleOptions.filter(option => option.value !== 'custom'
+                && (!usesV5Style.value || !v5UnsupportedImageStyles.has(option.value)));
+            styleManager.value = {
+                model: styleModel.value,
+                label: styleModelLabel.value,
+                active: settings.imageStyle,
+                presets: cardUtils.normalizeImageStylePresets(settings.imageStylePresets),
+                overrides: settings.imageStyleOverrides || {},
+                defaults: defaults.map(({ value, label }) => ({
+                    id: value, name: label, artists: window.RPHubBuiltinContent.imageStyleArtists[value]
+                }))
+            };
+        };
+        const saveStyleManager = ({ presets, overrides, apply }) => {
+            const before = activeImageStylePreset.value || settings.imageStyleOverrides?.[settings.imageStyle];
+            settings.imageStylePresets = presets;
+            settings.imageStyleOverrides = overrides;
+            const after = activeImageStylePreset.value || overrides[settings.imageStyle];
+            if (apply) {
+                selectImageStyle(apply);
+                if (!activeImageStylePreset.value) styleNegative.value = overrides[apply]?.negative || '';
+            } else if (activeImageStylePresetId.value && !after) {
+                settings.imageStyle = 'custom';
+            } else {
+                // 仅同步改过的字段，换样图或改名时保留输入框里的临时微调。
+                if (activeImageStylePreset.value && before?.artists !== after.artists) settings.customImageArtists = after.artists;
+                if ((before?.negative || '') !== (after?.negative || '')) styleNegative.value = after?.negative || '';
+            }
+            styleManager.value = null;
+            saveData();
+            showToast('生图风格已保存', 'success');
+        };
 
         // ===== 生图风格预设：保存 / 删除 =====
         // 保存画师串和此时生效的负面词，后续改默认值不会重写已有预设。
@@ -7251,7 +7296,7 @@ let removedProviderConfigCleared = false;
         // 正向提示词拼装：沿用 SD 那套（风格画师串 → 自定义前缀 → LoRA → 角色标签）。
         const buildComfyPositivePrompt = (tags) => {
             const parts = [];
-            const styleArtists = cardUtils.getImageStyleArtists(settings.imageStyle, settings.customImageArtists, settings.imageStylePresets);
+            const styleArtists = cardUtils.getImageStyleArtists(settings.imageStyle, settings.customImageArtists, settings.imageStylePresets, settings.imageStyleOverrides);
             if (styleArtists) parts.push(styleArtists);
             const extra = String(settings.comfyPrompt || '').trim();
             if (extra) parts.push(extra);
@@ -7742,7 +7787,7 @@ let removedProviderConfigCleared = false;
         // 正向提示词：风格画师串 → 额外前缀 → 角色标签（与其余链路同一套拼装口径）。
         const buildNaiOfficialPrompt = (tags) => {
             const parts = [];
-            const styleArtists = cardUtils.getImageStyleArtists(settings.imageStyle, settings.customImageArtists, settings.imageStylePresets);
+            const styleArtists = cardUtils.getImageStyleArtists(settings.imageStyle, settings.customImageArtists, settings.imageStylePresets, settings.imageStyleOverrides);
             if (styleArtists) parts.push(styleArtists);
             const prefix = String(settings.sdPromptPrefix || '').trim();
             if (prefix) parts.push(prefix);
@@ -7758,7 +7803,7 @@ let removedProviderConfigCleared = false;
         // （第 82 条：以前这个输入框只在 SD 面板里显示，官方/网关的用户既看不到也改不了，
         //   于是「同一个 tag 在网关与官方出的提示词不一样」。）
         const imageArtistsWithPrefix = () => {
-            const artists = cardUtils.getImageStyleArtists(settings.imageStyle, settings.customImageArtists, settings.imageStylePresets);
+            const artists = cardUtils.getImageStyleArtists(settings.imageStyle, settings.customImageArtists, settings.imageStylePresets, settings.imageStyleOverrides);
             const prefix = String(settings.sdPromptPrefix || '').trim();
             // 归一化在**拼装处**做：换行 / 重复逗号 / 全角逗号统一清掉，
             // 否则网关（原样转发）与官方（走 \s*,\s* 清理）拿到的文本不一样（第 83 条）。
@@ -8575,10 +8620,8 @@ let removedProviderConfigCleared = false;
 
         // 新增/删除/改名风格预设后，正则里内嵌的艺术家串也要跟着更新
         // （否则同一条正则还会继续用上一份画师串出图）。
-        watch(() => settings.imageStylePresets, () => {
-            if (isCustomImageStyle.value) {
-                updateImageGenRegexState({ enableRegex: isAutoImageGenEnabled.value });
-            }
+        watch([() => settings.imageStylePresets, () => settings.imageStyleOverrides], () => {
+            updateImageGenRegexState({ enableRegex: isAutoImageGenEnabled.value });
         }, { deep: true });
 
         // 两个原生服务和网关共用 V5 风格兼容规则，保留用户的自定义预设。
@@ -18415,6 +18458,7 @@ let removedProviderConfigCleared = false;
             // 生图风格：自定义画师串的命名预设（保存 / 删除）
             imageStylePresets, activeImageStylePreset, activeImageStylePresetId, isCustomImageStyle,
             saveImageStylePreset, deleteImageStylePreset, selectImageStyle,
+            styleManager, openStyleManager, saveStyleManager, activeStylePreview,
             styleModelLabel, styleNegative, modelNegative, builtinNegative, sdUiPresetFallbackOptions,
             updateReplyLength,
             activeTools, editingActiveTool, normalizeActiveTools, isWebActiveTool, isTagActiveTool, isAuxTagLookupTool, getActiveToolDisplayDescription, getActiveToolResultCountMin, getActiveToolResultCountMax,
