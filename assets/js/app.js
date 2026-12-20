@@ -6182,6 +6182,11 @@ let removedProviderConfigCleared = false;
         // 防止切换生图地址、服务节点或重新渲染时，历史已生成的图片全部重新发起网络请求浪费算力与额度。
         // 服务端按需加载索引，热缓存与历史记录共用上限。待上传原图单独存放在 IndexedDB。
         const completedImageJobsByTag = new Map();
+        // 下载中的原图还不能从服务器恢复，重连时保留它们。
+        const unarchivedImageJobs = new WeakSet();
+        const compareImageVersions = window.RPHubImageArchiveQueue.compareVersions;
+        // 查询失败后，即使流式回复重建卡片，也只能由用户明确点击生成。
+        const manualImageTagKeys = new Set();
         let localImageCacheReady = null;
         const imageCacheLimit = () => Math.max(100, Math.min(200000,
             Math.round(Number(settings.imageCacheMaxEntries) || 20000)));
@@ -6199,8 +6204,9 @@ let removedProviderConfigCleared = false;
             && typeof serverClient.lookupImageCache === 'function'
             && typeof serverClient.upsertImageCacheEntry === 'function'
         );
-        const setLocalImageCacheEntry = (cacheKey, entry) => {
+        const setLocalImageCacheEntry = (cacheKey, entry, unarchived = false) => {
             if (!cacheKey || !entry) return;
+            if (unarchived) unarchivedImageJobs.add(entry);
             missingServerImageTagKeys.delete(cacheKey);
             if (completedImageJobsByTag.has(cacheKey)) completedImageJobsByTag.delete(cacheKey);
             completedImageJobsByTag.set(cacheKey, entry);
@@ -6208,31 +6214,34 @@ let removedProviderConfigCleared = false;
         };
 
         // 合并同一帧内多张图片卡片的服务端缓存查询，减少网络往返
+        const imageLookupWaiters = new Map();
         let pendingImageLookupBatch = new Map();
         let pendingImageLookupTimer = null;
+        // 命中返回图片，确认缺图返回 null。请求失败或账号已切换返回 undefined，不能据此发起生图。
         const lookupServerImageCacheEntry = (tagKey) => {
-            if (!tagKey || !isServerImageCacheEnabled()) return Promise.resolve(null);
+            if (!tagKey || !isServerImageCacheEnabled()) return Promise.resolve(undefined);
             if (completedImageJobsByTag.has(tagKey)) return Promise.resolve(completedImageJobsByTag.get(tagKey));
             if (missingServerImageTagKeys.get(tagKey) > Date.now()) return Promise.resolve(null);
             missingServerImageTagKeys.delete(tagKey);
             return new Promise((resolve) => {
-                let waiters = pendingImageLookupBatch.get(tagKey);
+                let waiters = pendingImageLookupBatch.get(tagKey) || imageLookupWaiters.get(tagKey);
                 if (!waiters) {
                     waiters = [];
                     pendingImageLookupBatch.set(tagKey, waiters);
                 }
                 waiters.push(resolve);
-                if (!pendingImageLookupTimer) {
+                if (!pendingImageLookupTimer && pendingImageLookupBatch.size) {
                     const owner = serverAuth.user.id;
                     pendingImageLookupTimer = setTimeout(async () => {
                         const batch = pendingImageLookupBatch;
                         pendingImageLookupBatch = new Map();
                         pendingImageLookupTimer = null;
+                        for (const [key, waiters] of batch) imageLookupWaiters.set(key, waiters);
                         const keys = [...batch.keys()];
                         // 服务端每次最多返回 200 项。每批独立结算，网络错误不能当成缺图。
                         for (let offset = 0; offset < keys.length; offset += 200) {
                             const chunk = keys.slice(offset, offset + 200);
-                            let entries = null;
+                            let entries;
                             try {
                                 if (owner === serverAuth.user?.id) {
                                     entries = (await serverClient.lookupImageCache(chunk, owner))?.entries;
@@ -6241,23 +6250,32 @@ let removedProviderConfigCleared = false;
                                 console.warn('本批历史图查询失败:', error?.message);
                             }
                             for (const k of chunk) {
-                                let entry = null;
+                                let entry;
                                 if (owner === serverAuth.user?.id) {
                                     const pending = imageArchiveQueue?.has(k) ? await imageArchiveQueue.lookup(k) : null;
-                                    entry = completedImageJobsByTag.get(k) || pending;
-                                    if (!entry && entries && owner === serverAuth.user?.id) {
+                                    // 重连或收到更新后，旧请求即使晚到也不能写回失效的版本。
+                                    if (imageLookupWaiters.get(k) !== batch.get(k)) {
+                                        const retry = lookupServerImageCacheEntry(k);
+                                        batch.get(k).forEach(fn => fn(retry));
+                                        continue;
+                                    }
+                                    entry = completedImageJobsByTag.get(k) || pending || undefined;
+                                    if (!entry && entries && typeof entries === 'object' && !Array.isArray(entries)
+                                        && owner === serverAuth.user?.id) {
                                         const raw = Object.hasOwn(entries, k) && entries[k];
                                         if (raw && imageUtils.isRenderableImageJob(raw)) {
                                             entry = { ...raw };
                                             if (entry.resolvedUrl === entry.imageUrl) delete entry.resolvedUrl;
                                             setLocalImageCacheEntry(k, entry);
-                                        } else {
+                                        } else if (!Object.hasOwn(entries, k)) {
+                                            entry = null;
                                             missingServerImageTagKeys.set(k, Date.now() + 15000);
                                             trimImageIndex(missingServerImageTagKeys);
                                         }
                                     }
                                 }
-                                batch.get(k).forEach(fn => fn(owner === serverAuth.user?.id ? entry : null));
+                                if (imageLookupWaiters.get(k) === batch.get(k)) imageLookupWaiters.delete(k);
+                                batch.get(k).forEach(fn => fn(owner === serverAuth.user?.id ? entry : undefined));
                             }
                         }
                     }, 16);
@@ -6295,7 +6313,8 @@ let removedProviderConfigCleared = false;
             if (!tagKey || !entry) return;
             if (isServerImageCacheEnabled()) {
                 if (imageUtils.isLocalBase64ImageJob(entry) || imageArchiveQueue?.has(tagKey)) return;
-                serverClient.upsertImageCacheEntry(tagKey, entry, imageCacheLimit(), serverAuth.user.id).then((res) => {
+                serverClient.upsertImageCacheEntry(tagKey, entry, serverAuth.user.id).then((res) => {
+                    if (res?.ok && !res.skipped) unarchivedImageJobs.delete(entry);
                     if (res?.superseded && completedImageJobsByTag.get(tagKey) === entry) {
                         setLocalImageCacheEntry(tagKey, res.entry);
                     }
@@ -6357,13 +6376,14 @@ let removedProviderConfigCleared = false;
             const resolvedUrl = resolveGeneratedImageUrl(job, task);
             if (!resolvedUrl) return;
             const entry = { ...job, sizeLabel: request.searchParams.get('size') || '', lastUsedAt: Date.now(),
-                imageFingerprint: task.snapshot.fingerprint, generatedAt: task.snapshot.generatedAt };
+                imageFingerprint: task.snapshot.fingerprint, generatedAt: task.snapshot.generatedAt,
+                imageVersion: task.snapshot.imageVersion };
             // SD 的 imageUrl 本身就是 base64 data URL，resolvedUrl 与它完全一致，
             // 再存一遍等于把几十 MB 的图片在缓存里翻倍（同步体积就是这么被顶爆的）。
             if (resolvedUrl !== job.imageUrl) entry.resolvedUrl = resolvedUrl;
             const tagKey = normalizeImageTagKey(tags);
-            if ((completedImageJobsByTag.get(tagKey)?.generatedAt || 0) > entry.generatedAt) return;
-            setLocalImageCacheEntry(tagKey, entry);
+            if (compareImageVersions(completedImageJobsByTag.get(tagKey), entry) > 0) return;
+            setLocalImageCacheEntry(tagKey, entry, isServerImageCacheEnabled());
             if (!isServerImageCacheEnabled()) persistSingleImageCacheEntry(tagKey, entry);
             const archive = data => archiveGeneratedImage({ imageUrl: resolvedUrl, entry, data, tagKey,
                 snapshot: task.snapshot, userId: task.userId });
@@ -6481,10 +6501,10 @@ let removedProviderConfigCleared = false;
             const owner = serverAuth.user.id;
             const isCurrent = () => serverAuth.user?.id === owner && isServerImageCacheEnabled();
             const promoteCachedImageToServer = async ({ key, entry }, archive) => {
-                const newer = () => (completedImageJobsByTag.get(key)?.generatedAt || 0) > entry.generatedAt;
+                const newer = () => compareImageVersions(completedImageJobsByTag.get(key), entry) > 0;
                 if (!isCurrent() || newer()) return;
                 const promoted = imageUtils.promoteImageJobToServer(entry, archive);
-                const res = await serverClient.upsertImageCacheEntry(key, promoted, imageCacheLimit(), owner);
+                const res = await serverClient.upsertImageCacheEntry(key, promoted, owner);
                 if (!res?.ok || res.skipped) throw new Error('历史图索引未保存');
                 if (!isCurrent() || newer()) return;
                 setLocalImageCacheEntry(key, res.superseded ? res.entry : promoted);
@@ -6537,12 +6557,12 @@ let removedProviderConfigCleared = false;
                 const bytes = data || await serverClient.fetchAsDataUrl(imageUrl);
                 if (serverAuth.user?.id !== userId || queue !== imageArchiveQueue) return;
                 const current = completedImageJobsByTag.get(tagKey);
-                if (current && current !== entry && current.generatedAt >= entry.generatedAt) return;
+                if (current && current !== entry && compareImageVersions(current, entry) >= 0) return;
                 const { character, prompt, model, size, source } = snapshot;
                 // 队列元数据不携带网关 token 和 Base64，原图单独保存。
                 const index = { status: 'done', width: entry.width, height: entry.height,
                     sizeLabel: entry.sizeLabel, lastUsedAt: entry.lastUsedAt, generatedAt: entry.generatedAt || 0,
-                    imageFingerprint: entry.imageFingerprint };
+                    imageVersion: entry.imageVersion, imageFingerprint: entry.imageFingerprint };
                 await queue.enqueue({
                     key: tagKey, id: generateUUID(), entry: index,
                     meta: { character, prompt, model, source, jobId: String(entry.id || ''),
@@ -8212,6 +8232,15 @@ let removedProviderConfigCleared = false;
                 [...task.cards].forEach(card => renderGeneratedImageJob(card, task, job));
             };
             task.promise = (async () => {
+                if (serverAuth.enabled) {
+                    if (!task.userId) throw new Error('请先重新登录再生图');
+                    const { imageVersion } = await serverClient.reserveImageVersion(task.userId);
+                    if (serverAuth.user?.id !== task.userId || settings.imageProvider !== task.snapshot.source) {
+                        throw new Error('准备期间已切换账号或生图服务，请重新生成');
+                    }
+                    if (!Number.isSafeInteger(imageVersion) || imageVersion < 1) throw new Error('未能获取图片版本，请重试');
+                    task.snapshot.imageVersion = imageVersion;
+                }
                 // 生图 Tag 查询（无论主模型模式还是另配模型模式）均在正文生成前通过 tool_tag 按单词查询完成，
                 // 出图阶段不再拦截整行 tag 跑慢速规范化，直接发往出图后端。
                 const rawTag = request.searchParams.get('tag') || '';
@@ -8362,7 +8391,7 @@ let removedProviderConfigCleared = false;
         // 「这张图没有缓存，先不自动生成」的占位卡：
         // 用户看到的是一个框 + 一个明确的按钮，而不是一个悄悄开始的生成任务。
         // 两种情形文案不同：历史图缺缓存（当年没归档/条目被挤掉） vs 本会话新图但生成没成功。
-        const renderUncachedImageCard = (card, requestUrl, { attempted = false } = {}) => {
+        const renderUncachedImageCard = (card, requestUrl, { attempted = false, lookupFailed = false } = {}) => {
             card.dataset.imageRequest = requestUrl;
             card.dataset.imageJobState = 'uncached';
             card.classList.remove('is-generating', 'is-waiting', 'is-generation-error');
@@ -8378,10 +8407,13 @@ let removedProviderConfigCleared = false;
             if (!card.querySelector('.generated-image-uncached')) {
                 const box = document.createElement('div');
                 box.className = 'generated-image-uncached';
-                box.innerHTML = `<span class="generated-image-uncached-text">${attempted
-                    ? '这张图没生成成功<br><small>不会自动重试</small>'
-                    : '历史图未缓存<br><small>不会自动生成</small>'}</span>`
-                    + '<button type="button" class="generated-image-generate">生成这张图</button>';
+                const message = lookupFailed ? '历史图查询失败<br><small>重新查询不会生图</small>'
+                    : attempted ? '这张图没生成成功<br><small>不会自动重试</small>'
+                    : '历史图未缓存<br><small>不会自动生成</small>';
+                box.innerHTML = `<span class="generated-image-uncached-text">${message}</span>`
+                    + (lookupFailed
+                        ? '<button type="button" class="generated-image-generate" data-retry-lookup>重新查询</button>'
+                        : '<button type="button" class="generated-image-generate">生成这张图</button>');
                 card.appendChild(box);
             }
             // 框按当前 URL 的尺寸立起来，免得占位块高矮乱跳。
@@ -8405,7 +8437,7 @@ let removedProviderConfigCleared = false;
                     if (!card.isConnected || card.dataset.imageJobState) return { status: 'detached' };
                 }
                 let cachedJob = options.serverHit || completedImageJobsByTag.get(tagKey);
-                if (cachedJob && isServerImageCacheEnabled()) setLocalImageCacheEntry(tagKey, cachedJob);
+                if (cachedJob && !options.serverHit && isServerImageCacheEnabled()) setLocalImageCacheEntry(tagKey, cachedJob);
                 if (!cachedJob && imageArchiveQueue) {
                     const pending = await imageArchiveQueue.lookup(tagKey);
                     if (!card.isConnected || card.dataset.imageJobState) return { status: 'detached' };
@@ -8415,7 +8447,12 @@ let removedProviderConfigCleared = false;
                 if (!cachedJob && isServerImageCacheEnabled()) {
                     cachedJob = await lookupServerImageCacheEntry(tagKey);
                     fromServerLookup = Boolean(cachedJob);
+                    if (cachedJob === undefined) manualImageTagKeys.add(tagKey);
                     if (!card.isConnected || card.dataset.imageJobState) return cachedJob || { status: 'detached' };
+                    if (cachedJob === undefined && !pendingImageTasksByTag.has(tagKey)) {
+                        renderUncachedImageCard(card, requestUrl, { lookupFailed: true });
+                        return { status: 'lookup-failed' };
+                    }
                 }
                 if (cachedJob) {
                     // 老条目没有指纹，一律不算过期（升级兼容）。
@@ -8451,7 +8488,8 @@ let removedProviderConfigCleared = false;
             //   ② 本会话新回复里出现过的 tag → 自动出图（自动生图的本意）。
             //   ③ 其余（历史消息里缓存缺失的图）→ 只留占位框，等用户点：不花额度、不改画面。
             const inFlightTask = tagKey ? pendingImageTasksByTag.get(tagKey) : null;
-            const isLiveImage = !!tagKey && liveImageTagKeys.has(tagKey) && !attemptedImageTagKeys.has(tagKey);
+            const isLiveImage = !options.lookupOnly && !!tagKey && liveImageTagKeys.has(tagKey)
+                && !manualImageTagKeys.has(tagKey) && !attemptedImageTagKeys.has(tagKey);
             if (!options.fresh && !inFlightTask && !isLiveImage) {
                 // attempted=true 说明是本会话新图但那次生成没成功（失败/取消），文案区分开。
                 renderUncachedImageCard(card, requestUrl, { attempted: !!tagKey && attemptedImageTagKeys.has(tagKey) });
@@ -8507,31 +8545,42 @@ let removedProviderConfigCleared = false;
         };
 
         const refreshRemoteImageIndex = async (evt) => {
+            if (!isServerImageCacheEnabled()) return;
             const key = normalizeImageTagKey(evt.key);
+            const localOnly = tag => imageArchiveQueue?.has(tag) || pendingImageTasksByTag.has(tag)
+                || unarchivedImageJobs.has(completedImageJobsByTag.get(tag));
             if (!key) {
+                // 重连可能漏过任意更新。清理服务端索引，按需重查，保留尚未归档的本机图片。
                 missingServerImageTagKeys.clear();
-                return;
-            }
-            missingServerImageTagKeys.delete(key);
-            if (imageArchiveQueue?.has(key)) return;
-            const current = completedImageJobsByTag.get(key);
-            if (current && Number(evt.generatedAt) > (Number(current.generatedAt) || 0)) {
+                imageLookupWaiters.clear();
+                for (const tag of completedImageJobsByTag.keys()) {
+                    if (!localOnly(tag)) completedImageJobsByTag.delete(tag);
+                }
+            } else {
+                missingServerImageTagKeys.delete(key);
+                if (localOnly(key)) return;
+                const current = completedImageJobsByTag.get(key);
+                if (current && compareImageVersions(evt, current) <= 0) return;
+                imageLookupWaiters.delete(key);
                 completedImageJobsByTag.delete(key);
             }
-            // 仅用已查到的归档恢复占位卡，通知本身不能触发生图。
-            const cards = chatContainer.value?.querySelectorAll('.generated-image-card.is-image-uncached[data-image-request]') || [];
-            const matchesKey = card => normalizeImageTagKey(
-                new URL(card.dataset.imageRequest, window.location.href).searchParams.get('tag')) === key;
-            const matches = [...cards].filter(matchesKey);
-            if (!matches.length) return;
-            const hit = await lookupServerImageCacheEntry(key);
-            if (!hit) return;
-            for (const card of matches) {
-                if (!card.isConnected || card.dataset.imageJobState !== 'uncached' || !matchesKey(card)) continue;
+            // 只请求当前挂载的图片。没有查到新版时保留原画面，事件本身不能触发生图。
+            const cards = chatContainer.value?.querySelectorAll('.generated-image-card[data-image-request]') || [];
+            await Promise.all([...cards].map(async card => {
+                const { imageRequest, imageJobState } = card.dataset;
+                if (imageJobState !== 'done' && imageJobState !== 'uncached') return;
+                const tag = normalizeImageTagKey(new URL(imageRequest, window.location.href).searchParams.get('tag'));
+                if (!tag || (key && key !== tag) || localOnly(tag)) return;
+                const hit = await lookupServerImageCacheEntry(tag);
+                // 同一批的后续命中可能已经把这张图挤出热缓存。只有被新版替换才跳过。
+                const current = completedImageJobsByTag.get(tag);
+                if (!hit || !card.isConnected || card.dataset.imageJobState !== imageJobState
+                    || card.dataset.imageRequest !== imageRequest || localOnly(tag)
+                    || (current && current !== hit)) return;
                 card.classList.remove('is-image-uncached');
                 card.querySelector('.generated-image-uncached')?.remove();
-                await loadGeneratedImageCard(card, card.dataset.imageRequest, { serverHit: hit });
-            }
+                await loadGeneratedImageCard(card, imageRequest, { serverHit: hit, lookupOnly: true });
+            }));
         };
 
         watch(chatContainer, (container) => {
@@ -8547,6 +8596,18 @@ let removedProviderConfigCleared = false;
         });
 
         const handleGeneratedImageReroll = async (event, messageIndex) => {
+            const retryLookup = event.target.closest('[data-retry-lookup]');
+            if (retryLookup) {
+                event.preventDefault();
+                event.stopPropagation();
+                const card = retryLookup.closest('.generated-image-card');
+                if (card?.dataset.imageJobState !== 'uncached') return;
+                delete card.dataset.imageJobState;
+                card.classList.remove('is-image-uncached');
+                card.querySelector('.generated-image-uncached')?.remove();
+                await loadGeneratedImageCard(card, card.dataset.imageRequest, { lookupOnly: true });
+                return;
+            }
             // 占位卡上的「生成这张图」：按**原 tag + 当前参数**出图（不改写消息内容）。
             // 与 ↻ 的区别：↻ 会换 tag（重出一张不一样的），这里只是把缺的那张补出来。
             const generateButton = event.target.closest('.generated-image-generate');
@@ -15057,14 +15118,10 @@ let removedProviderConfigCleared = false;
                 settings.imageCacheMaxEntries = imageCacheLimit();
                 return;
             }
-            if (isServerImageCacheEnabled() && typeof serverClient.pruneImageCache === 'function') {
+            if (isServerImageCacheEnabled()) {
                 trimImageIndex(completedImageJobsByTag);
                 trimImageIndex(missingServerImageTagKeys);
-                serverClient.pruneImageCache(settings.imageCacheMaxEntries).then((res) => {
-                    if (typeof res?.count === 'number') imageCacheEntryCount.value = res.count;
-                }).catch((e) => {
-                    console.warn('裁剪服务端历史图缓存失败:', e);
-                });
+                // 服务端只在设置保存成功后裁剪，旧标签页不能单独下发上限。
                 return;
             }
             persistCompletedImageJob();
@@ -18235,9 +18292,13 @@ let removedProviderConfigCleared = false;
 
         const activateServerSessionAndLoad = async (initialMe = null) => {
             serverAuth.syncConflict = false;
+            const owner = initialMe?.user?.id || serverAuth.user?.id;
+            const onImageCacheCount = count => {
+                if (serverAuth.user?.id === owner && typeof count === 'number') imageCacheEntryCount.value = count;
+            };
             enableServerStorage(serverClient.createServerStorageAdapter(() => {
                 serverAuth.syncConflict = true;
-            }));
+            }, { owner, onImageCacheCount }));
             serverClient.invalidateBundleCache();
             if (initialMe?.user) {
                 serverAuth.user = initialMe.user;
@@ -18246,6 +18307,7 @@ let removedProviderConfigCleared = false;
                 serverAuth.allowRegistration = Boolean(initialMe.system?.allowRegistration);
             }
             serverClient.connectEvents(evt => {
+                if (evt?.entity === 'settings') onImageCacheCount(evt.imageCacheCount);
                 if (evt?.entity === 'image_cache' || evt?.entity === 'reconnect') {
                     refreshRemoteImageIndex(evt).catch(error => console.warn('刷新历史图失败:', error?.message));
                 }

@@ -113,7 +113,9 @@ Reference images are for visual comparison only. RP-Hub does not send them to th
 
 ## Image history and pending uploads
 
-In Advanced Settings, the image history limit applies to both the server index and the browser's on-demand cache of image records. The default is 20,000 entries. Lowering it can evict older records.
+In Advanced Settings, the image history limit applies to both the server index and the browser's on-demand cache of image records. The default is 20,000 entries. The server uses the limit saved for your account. Saving a lower limit evicts the least recently used records first.
+
+In server mode, the browser requests a version number before generating an image so that differences between device clocks cannot cause older images to replace newer ones. Update the frontend and server together and reload open tabs after upgrading. If an image lookup fails, retrying the lookup only checks for existing images. You can choose to generate an image if the lookup confirms it is missing.
 
 In server mode, the browser keeps downloaded images in IndexedDB for the current account until both the file and its index entry are saved. Network failures trigger retries after 10, 30 and 120 seconds. If you reach your quota, free up space or increase the quota, then retry the upload in the image history settings. Retrying does not generate another image. Check for pending uploads before clearing browser data.
 

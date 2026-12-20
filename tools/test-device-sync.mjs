@@ -22,7 +22,7 @@ try {
         body: JSON.stringify({ username: 'device_test', password: 'test-pass-123' })
     });
     assert.equal(reg.status, 200);
-    const { token } = await reg.json();
+    const { token, user } = await reg.json();
     const scripts = await Promise.all(['server-client', 'remote-sync'].map(async name => {
         const response = await fetch(base + '/assets/js/' + name + '.js');
         assert.equal(response.status, 200);
@@ -44,10 +44,24 @@ try {
         });
         scripts.forEach(src => vm.runInContext(src, context));
         const client = window.RPHubServer;
-        return { client, adapter: client.createServerStorageAdapter(), listeners, window };
+        return { client, adapter: client.createServerStorageAdapter(undefined, {
+            owner: user.id, onImageCacheCount: count => { window.imageCount = count; }
+        }), listeners, window };
     };
     const a = device(), b = device();
     assert.notEqual(a.client.clientId, b.client.clientId);
+    await Promise.all([a, b].map(d => d.adapter.getStoredValue('settings')));
+    const v1 = await a.client.reserveImageVersion(user.id);
+    const v2 = await b.client.reserveImageVersion(user.id);
+    const saveImage = (d, version, url) => d.client.upsertImageCacheEntry('shared', {
+        status: 'done', imageVersion: version, resolvedUrl: url
+    }, user.id);
+    await saveImage(b, v2.imageVersion, '/new');
+    assert.equal((await saveImage(a, v1.imageVersion, '/old')).superseded, true);
+    await b.adapter.setStoredValue('settings', { imageCacheMaxEntries: 150 });
+    assert.equal(b.window.imageCount, 1);
+    await assert.rejects(a.adapter.setStoredValue('settings', { imageCacheMaxEntries: 100 }), { status: 409 });
+    assert.equal((await a.client.lookupImageCache(['shared'], user.id)).entries.shared.resolvedUrl, '/new');
     await a.adapter.setStoredValue('characters', [{ uuid: 'a', name: 'Alice', description: 'full' }]);
     const old = await a.adapter.getStoredValue('characters');
     assert.equal(old[0]._summary, true);

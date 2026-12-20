@@ -55,12 +55,16 @@ const serverAuth = { user: { id: 'A' }, enabled: true };
 const currentCharacter = { value: { name: 'Alice' } };
 const png = 'data:image/png;base64,AAAA';
 const uploads = [], warnings = [], index = new Map();
-let response = { ok: true, url: '/api/v1/files/example' }, failIndex = false;
+let response = { ok: true, url: '/api/v1/files/example' }, failIndex = false, revision = 0;
 Object.assign(context, {
     settings, imageUtils, serverAuth, currentCharacter, imageCacheEntryCount: { value: 0 },
     serverClient: {
         lookupImageCache() {},
-        async upsertImageCacheEntry(key, entry, limit, owner) {
+        async reserveImageVersion(owner) {
+            assert.equal(owner, serverAuth.user.id);
+            return { imageVersion: ++revision };
+        },
+        async upsertImageCacheEntry(key, entry, owner) {
             assert.equal(owner, serverAuth.user.id);
             if (failIndex) throw new Error('network error');
             index.set(key, entry);
@@ -93,12 +97,17 @@ const settle = async task => {
 };
 const start = (tag, fresh = false) => api.startGeneratedImageTask('http://localhost/image?tag=' + tag, fresh);
 await restart();
+let finishSd;
+context.generateWithSd = () => new Promise(resolve => { finishSd = resolve; });
 const first = start('first');
 const initialFingerprint = first.snapshot.fingerprint;
 assert.equal(start('first'), first);
 first.cards.add({});
+await new Promise(resolve => setImmediate(resolve));
 currentCharacter.value.name = 'Bob';
 settings.imageProvider = 'novelai';
+finishSd({ imageUrl: png, width: 640, height: 960 });
+context.generateWithSd = async () => ({ imageUrl: png, width: 640, height: 960 });
 await settle(first);
 assert.equal((await api.queue.lookup('first')).imageUrl, png);
 await tick(0);
@@ -108,6 +117,7 @@ assert.equal(uploads[0].size, '640x960');
 assert.equal(uploads[0].prompt, 'first');
 assert.equal(index.get('first').imageFingerprint, initialFingerprint);
 assert.equal(index.get('first').imageUrl, undefined);
+assert.equal(index.get('first').imageVersion, 1);
 settings.imageProvider = 'stable-diffusion';
 for (let i = 1; i <= 500; i++) {
     await settle(start('test-' + i, i % 2 === 0));
@@ -129,6 +139,12 @@ assert.equal(api.generatedImageTasks.size + api.pendingImageTasksByTag.size, 0);
 console.log('✓ 500 次生图、失败清理、参数快照、热缓存上限');
 
 context.generateWithSd = async () => ({ imageUrl: png });
+api.setLocalImageCacheEntry('clock', { status: 'done', generatedAt: now + 60000, imageVersion: 1, resolvedUrl: '/old' });
+await settle(start('clock', true));
+await tick(0);
+assert.equal(cache.get('clock').resolvedUrl, response.url);
+assert.ok(index.get('clock').imageVersion > 1);
+console.log('✓ 客户端时钟慢一分钟仍按服务端版本归档新图');
 response = { ok: false, status: 413, error: '超出配额' };
 await settle(start('quota'));
 await tick(0);
@@ -184,6 +200,7 @@ const mixed = Promise.all(Array.from({ length: 401 }, (_, i) => api.lookupServer
 await tick(16);
 assert.deepEqual(batches, [200, 200, 1]);
 assert.equal((await mixed).filter(Boolean).length, 201);
+assert.equal((await mixed)[200], undefined);
 context.serverClient.lookupImageCache = lookup;
 const recovered = api.lookupServerImageCacheEntry('chunk-200');
 await tick(16);
@@ -213,6 +230,88 @@ const later = api.lookupServerImageCacheEntry('missing');
 await tick(16);
 assert.equal((await later).resolvedUrl, '/img/missing');
 console.log('✓ 其他设备归档后恢复占位图，漏掉通知时未命中记录也会过期');
+
+card.dataset.imageJobState = 'done';
+api.setLocalImageCacheEntry('peer', { status: 'done', resolvedUrl: '/stale', generatedAt: 10 });
+api.setLocalImageCacheEntry('downloading', { status: 'done', resolvedUrl: '/temporary' }, true);
+const stale = api.lookupServerImageCacheEntry('race');
+let finishOld;
+context.serverClient.lookupImageCache = () => new Promise(resolve => { finishOld = resolve; });
+const oldRequest = tick(16);
+const reconnect = refresh({ entity: 'reconnect' });
+assert.equal(cache.has('missing'), false);
+assert.equal(cache.get('downloading').resolvedUrl, '/temporary');
+assert.equal(cache.has('peer'), false);
+finishOld({ entries: { race: { status: 'done', resolvedUrl: '/stale' } } });
+await oldRequest;
+context.serverClient.lookupImageCache = lookup;
+await tick(16);
+await reconnect;
+assert.equal((await stale).resolvedUrl, '/img/race');
+assert.equal(rendered, '/img/peer');
+assert.equal(cache.get('peer').resolvedUrl, '/img/peer');
+assert.equal(cache.has('missing'), false);
+console.log('✓ 重连仅刷新可见图片，旧响应不能回写，未归档原图不会丢失');
+
+settings.imageCacheMaxEntries = 100;
+const visible = Array.from({ length: 150 }, (_, i) => ({
+    ...card, dataset: { imageRequest: '/image?tag=visible-' + i, imageJobState: 'done' }
+}));
+context.chatContainer.value.querySelectorAll = () => visible;
+context.loadGeneratedImageCard = (node, url, opts) => { node.src = opts.serverHit.resolvedUrl; };
+const syncVisible = refresh({ entity: 'reconnect' });
+await tick(16);
+await syncVisible;
+assert.equal(cache.size, 100);
+assert.ok(visible.every((node, i) => node.src === '/img/visible-' + i));
+console.log('✓ 热缓存 100 条时，重连返回的 150 张图片全部回显');
+
+// 直接走实际卡片加载和点击处理逻辑，验证查询失败与明确缺图的区别。
+const ui = vm.runInContext(`(() => {
+    ${between('const renderUncachedImageCard =', 'const hydrateGeneratedImages =')}
+    ${between('const handleGeneratedImageReroll =', 'const updateImageGenRegexState =')}
+    return { loadGeneratedImageCard, handleGeneratedImageReroll };
+})()`, context);
+let generated = 0;
+Object.assign(context, {
+    liveImageTagKeys: new Set(['live']), attemptedImageTagKeys: new Set(),
+    markGeneratedImageOutdated() {}, applyGeneratedImageCardAspect() {}, ensureGeneratedImageProgressUi() {},
+    document: { createElement: () => ({}) }, performance,
+    generateWithSd: async () => { generated++; return { imageUrl: png }; }
+});
+let overlay;
+const liveCard = {
+    isConnected: true, dataset: { imageRequest: '/image?tag=live' },
+    classList: { add() {}, remove() {} },
+    querySelector: name => name === '.generated-image-uncached' ? overlay : null,
+    appendChild(node) { overlay = node; node.remove = () => { overlay = null; }; }
+};
+const loadAndTick = async promise => {
+    await new Promise(resolve => setImmediate(resolve));
+    await tick(16);
+    return promise;
+};
+context.serverClient.lookupImageCache = async () => { throw new Error('simulated timeout'); };
+const failed = await loadAndTick(ui.loadGeneratedImageCard(liveCard));
+assert.equal(failed.status, 'lookup-failed');
+assert.match(overlay.innerHTML, /重新查询/);
+assert.equal(generated, 0);
+context.serverClient.lookupImageCache = async () => ({ entries: {} });
+await loadAndTick(ui.handleGeneratedImageReroll({
+    target: { closest: () => ({ closest: () => liveCard }) }, preventDefault() {}, stopPropagation() {}
+}));
+assert.match(overlay.innerHTML, /生成这张图/);
+assert.equal(generated, 0);
+assert.equal(context.attemptedImageTagKeys.size, 0);
+const rebuilt = { ...liveCard, dataset: { imageRequest: liveCard.dataset.imageRequest } };
+assert.equal((await ui.loadGeneratedImageCard(rebuilt)).status, 'uncached');
+assert.equal(generated, 0);
+assert.equal((await ui.loadGeneratedImageCard(rebuilt, rebuilt.dataset.imageRequest, { fresh: true })).status, 'done');
+assert.equal(generated, 1);
+await new Promise(resolve => setImmediate(resolve));
+await tick(0);
+context.serverClient.lookupImageCache = lookup;
+console.log('✓ 查询超时、手动重查和重绘不消耗额度，明确点击生成仅发起一次请求');
 
 context.serverClient.upsertImageCacheEntry = async () => ({
     ok: true, superseded: true, entry: { status: 'done', generatedAt: now + 100, resolvedUrl: '/new.png' }
@@ -256,3 +355,86 @@ assert.equal((await queue.lookup('no-storage')).imageUrl, png);
 await tick(0);
 assert.equal(state.total, 0);
 console.log('✓ 浏览器禁止存储时提示并保留本页上传能力');
+
+// 两个独立队列共享同一对对象仓库。模拟 IDB 请求时序，实际执行 openStore 内的读写和版本判断。
+const tables = { jobs: new Map(), images: new Map() };
+function transaction(names, mode) {
+    assert.deepEqual([...names], ['jobs', 'images']);
+    const tx = {
+        objectStore(name) {
+            const rows = tables[name];
+            return {
+                getAll: () => ({ result: structuredClone([...rows.values()]) }),
+                get(key) {
+                    const req = { result: structuredClone(rows.get(key)) };
+                    queueMicrotask(() => req.onsuccess?.());
+                    return req;
+                },
+                put(row, key) {
+                    assert.equal(mode, 'readwrite');
+                    rows.set(key ?? row.key, structuredClone(row));
+                },
+                delete(key) { rows.delete(key); }
+            };
+        }
+    };
+    setImmediate(() => tx.oncomplete());
+    return tx;
+}
+context.indexedDB = {
+    open() {
+        const req = { result: { transaction, close() {} } };
+        setImmediate(() => req.onsuccess());
+        return req;
+    }
+};
+const newTab = (upload = async () => ({ ok: true, url: '/saved' })) => create({
+    owner: 'shared', isCurrent: () => true, changed() {}, warn: assert.fail,
+    upload, commit() {}
+});
+const tab1 = newTab(), tab2 = newTab();
+await Promise.all([tab1.ready, tab2.ready]);
+const version = generatedAt => ({ key: 'shared-tag', id: String(generatedAt), entry: { status: 'done', generatedAt } });
+await tab2.enqueue(version(200), 'new');
+await tab1.enqueue(version(100), 'old');
+assert.equal(tables.jobs.get('shared-tag').entry.generatedAt, 200);
+assert.equal(tables.images.get('shared-tag').data, 'new');
+assert.equal((await tab2.lookup('shared-tag')).imageUrl, 'new');
+assert.equal((await tab1.lookup('shared-tag')).imageUrl, 'new');
+tab1.close();
+tab2.close();
+const reopened = newTab();
+assert.equal((await reopened.lookup('shared-tag')).imageUrl, 'new');
+await reopened.enqueue(version(300), 'latest');
+assert.equal((await reopened.lookup('shared-tag')).imageUrl, 'latest');
+await tick(0);
+assert.equal(tables.jobs.size + tables.images.size, 0);
+reopened.close();
+console.log('✓ 多标签页旧任务晚到不能覆盖新原图，刷新后仍可恢复并更新');
+
+let releaseUpload, transferCount = 0;
+const sender = newTab(async () => {
+    transferCount++;
+    return new Promise(resolve => { releaseUpload = resolve; });
+});
+await sender.enqueue({ ...version(99999), entry: { generatedAt: 99999, imageVersion: 4 } }, 'old');
+await sender.enqueue({ ...version(1), entry: { generatedAt: 1, imageVersion: 5 } }, 'new');
+const sending = tick(0);
+while (!releaseUpload) await new Promise(resolve => setImmediate(resolve));
+const standby = newTab(async (_, data) => {
+    assert.equal(data, 'new');
+    transferCount++;
+    return { ok: true, url: '/saved' };
+});
+await standby.ready;
+await tick(0);
+assert.equal(transferCount, 1);
+sender.close();
+releaseUpload({ ok: false });
+await sending;
+now += 90000;
+await tick(5000);
+assert.equal(transferCount, 2);
+assert.equal(tables.jobs.size + tables.images.size, 0);
+standby.close();
+console.log('✓ 多页面只上传一次，原页面关闭后超时接手，版本优先于设备时间');

@@ -323,16 +323,55 @@ try {
             body: { keys: [body.key], expectedUserId: adminUser.id } })).status, 409);
     });
 
+    const updateLimit = (token, expectedUserId, imageCacheMaxEntries, rev) => api('/v1/settings', {
+        method: 'PUT', token, headers: { 'If-Match': String(rev) },
+        body: { expectedUserId, settings: { imageCacheMaxEntries } }
+    });
+    await checkAsync('旧标签页和未指定账号的客户端不能裁剪当前账号的历史图', async () => {
+        for (let i = 0; i < 105; i++) {
+            app.dataRepo.upsertImageCacheEntry(userB.id, 'history-' + i, { status: 'done', resolvedUrl: '/test.png' });
+        }
+        const prune = expectedUserId => api('/v1/image-cache/prune', {
+            method: 'POST', token: userBToken, body: { maxEntries: 100, expectedUserId }
+        });
+        assert.equal((await prune(adminUser.id)).status, 409);
+        assert.equal((await prune()).status, 409);
+        assert.equal(app.dataRepo.getImageCacheStats(userB.id).count, 105);
+        const rev = app.dataRepo.getSettingsBundle(userB.id).revision;
+        assert.equal((await updateLimit(userBToken, adminUser.id, 100, rev)).status, 409);
+        assert.equal((await updateLimit(userBToken, undefined, 100, rev)).status, 409);
+        assert.equal((await prune(userB.id)).data.dropped, 0);
+        const saved = await updateLimit(userBToken, userB.id, 100, rev);
+        assert.equal(saved.status, 200);
+        assert.equal(saved.data.imageCacheCount, 100);
+        assert.equal(app.dataRepo.getImageCacheStats(userB.id).count, 100);
+        const raised = await updateLimit(userBToken, userB.id, 20000, saved.data.revision);
+        assert.equal(raised.status, 200);
+        for (let i = 105; i < 155; i++) {
+            app.dataRepo.upsertImageCacheEntry(userB.id, 'history-' + i, { status: 'done', resolvedUrl: '/test.png' });
+        }
+        assert.equal((await updateLimit(userBToken, userB.id, 100, saved.data.revision)).status, 409);
+        const stale = await api('/v1/image-cache/entry', {
+            method: 'PUT', token: userBToken, body: { key: 'late', expectedUserId: userB.id, maxEntries: 100,
+                entry: { status: 'done', resolvedUrl: '/late.png' } }
+        });
+        assert.equal(stale.data.count, 151);
+        assert.equal(stale.data.dropped, 0);
+        assert.equal((await prune(userB.id)).data.count, 151);
+    });
+
     await checkAsync('缓存满额保留刚到达的延迟归档，过期重试不能覆盖新版', async () => {
+        const revision = app.dataRepo.getSettingsBundle(adminUser.id).revision;
+        assert.equal((await updateLimit(adminToken, adminUser.id, 100, revision)).status, 200);
         for (let i = 0; i < 100; i++) {
             app.dataRepo.upsertImageCacheEntry(adminUser.id, 'seed-' + i, {
                 status: 'done', resolvedUrl: '/seed.png', generatedAt: 100
-            }, { maxEntries: 100 });
+            });
         }
-        const write = (generatedAt, resolvedUrl) => api('/v1/image-cache/entry', {
+        const write = (generatedAt, resolvedUrl, imageVersion) => api('/v1/image-cache/entry', {
             method: 'PUT', token: adminToken, body: {
-                key: 'delayed', maxEntries: 100, expectedUserId: adminUser.id,
-                entry: { status: 'done', generatedAt, lastUsedAt: 1, resolvedUrl }
+                key: 'delayed', maxEntries: 20000, expectedUserId: adminUser.id,
+                entry: { status: 'done', generatedAt, imageVersion, lastUsedAt: 1, resolvedUrl }
             }
         });
         const saved = await write(20, '/new.png');
@@ -344,6 +383,18 @@ try {
         const stored = app.dataRepo.lookupImageCacheEntries(adminUser.id, ['delayed']).delayed;
         assert.equal(stored.resolvedUrl, '/new.png');
         assert.ok(stored.lastUsedAt > 100);
+        const reserve = expectedUserId => api('/v1/image-cache/version', {
+            method: 'POST', token: adminToken, body: { expectedUserId }
+        });
+        assert.equal((await reserve(userB.id)).status, 409);
+        const first = (await reserve(adminUser.id)).data.imageVersion;
+        const next = (await reserve(adminUser.id)).data.imageVersion;
+        assert.ok(first > 0 && next > first);
+        assert.equal((await write(60001, '/fast.png', first)).status, 200);
+        assert.equal((await write(1, '/slow.png', next)).status, 200);
+        assert.equal((await write(60001, '/fast.png', first)).data.superseded, true);
+        assert.equal((await write(120001, '/legacy.png')).data.superseded, true);
+        assert.equal(app.dataRepo.lookupImageCacheEntries(adminUser.id, ['delayed']).delayed.resolvedUrl, '/slow.png');
     });
 
     await checkAsync('媒体配额支持无限制、管理员调整、用量统计及超额保护', async () => {

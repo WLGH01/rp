@@ -41,6 +41,7 @@ vm.runInContext(readFileSync(join(root, 'assets/js/built-in-content.js'), 'utf8'
 vm.runInContext(readFileSync(join(root, 'assets/js/core-utils.js'), 'utf8'), sandbox, { filename: 'core-utils.js' });
 
 const imageUtils = sandbox.window.RPHubImageUtils;
+vm.runInContext(readFileSync(join(root, 'assets/js/image-archive-queue.js'), 'utf8'), sandbox);
 const config = sandbox.window.RPHubConfig;
 
 if (!imageUtils) {
@@ -532,6 +533,7 @@ const appSource = readFileSync(join(root, 'assets/js/app.js'), 'utf8');
     const archived = [];
     const context = {
         settings, URL, imageUtils, serverAuth: {}, completedImageJobsByTag: cache,
+        compareImageVersions: sandbox.window.RPHubImageArchiveQueue.compareVersions,
         window: { location: { href: 'https://example.test/' },
             RPHubNaiDownloads: { show: (_, url, options) => options.archive('bytes') } },
         resolveGeneratedImageUrl: imageUtils.resolveGeneratedImageUrl,

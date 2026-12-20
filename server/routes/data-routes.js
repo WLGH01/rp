@@ -83,9 +83,13 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
             }
             if (req.method === 'PUT') {
                 const body = await readJsonBody(req, config.maxJsonBodyBytes);
+                if (body?.expectedUserId && body.expectedUserId !== uid) {
+                    return sendJson(req, res, config, 409, { error: '登录账号已切换，请刷新后再保存设置' });
+                }
                 const expectedRev = req.headers['if-match'] ?? body?.expectedRevision ?? null;
                 const saved = dataRepo.saveSettingsBundle(uid, body || {}, { expectedRevision: expectedRev });
-                eventBus.publish(uid, { entity: 'settings', revision: saved.revision }, { excludeClientId: clientId });
+                eventBus.publish(uid, { entity: 'settings', revision: saved.revision, imageCacheCount: saved.imageCacheCount },
+                    { excludeClientId: clientId });
                 return sendJson(req, res, config, 200, { ok: true, ...saved });
             }
         }
@@ -220,23 +224,32 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
             const entries = dataRepo.lookupImageCacheEntries(uid, body?.keys);
             return sendJson(req, res, config, 200, { ok: true, entries });
         }
+        if (p === '/v1/image-cache/version' && req.method === 'POST') {
+            const body = await readJsonBody(req, config.maxJsonBodyBytes);
+            if (body?.expectedUserId !== uid) {
+                return sendJson(req, res, config, 409, { error: '登录账号已切换，请刷新页面后再生图' });
+            }
+            return sendJson(req, res, config, 200, { ok: true, imageVersion: dataRepo.reserveImageVersion(uid) });
+        }
         if (p === '/v1/image-cache/entry' && req.method === 'PUT') {
             const body = await readJsonBody(req, config.maxJsonBodyBytes);
             if (body?.expectedUserId && body.expectedUserId !== uid) {
                 return sendJson(req, res, config, 409, { error: '登录账号已切换，请返回原账号重试' });
             }
-            const saved = dataRepo.upsertImageCacheEntry(uid, body?.key, body?.entry, {
-                maxEntries: body?.maxEntries
-            });
+            const saved = dataRepo.upsertImageCacheEntry(uid, body?.key, body?.entry);
             if (!saved.skipped && !saved.superseded) {
-                eventBus.publish(uid, { entity: 'image_cache', key: body.key, generatedAt: body.entry.generatedAt },
+                eventBus.publish(uid, { entity: 'image_cache', key: body.key, generatedAt: body.entry.generatedAt, imageVersion: body.entry.imageVersion },
                     { excludeClientId: clientId });
             }
             return sendJson(req, res, config, 200, { ok: true, ...saved });
         }
         if (p === '/v1/image-cache/prune' && req.method === 'POST') {
             const body = await readJsonBody(req, config.maxJsonBodyBytes);
-            const saved = dataRepo.pruneImageCache(uid, body?.maxEntries);
+            // 裁剪会删除历史索引，旧页面未声明账号时也不能执行。
+            if (body?.expectedUserId !== uid) {
+                return sendJson(req, res, config, 409, { error: '无法确认当前账号，请刷新页面后重试' });
+            }
+            const saved = dataRepo.pruneImageCache(uid);
             return sendJson(req, res, config, 200, { ok: true, ...saved });
         }
         if (p === '/v1/image-cache') {

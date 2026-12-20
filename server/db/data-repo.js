@@ -208,6 +208,11 @@ export const createDataRepo = (db, config) => {
         };
     };
 
+    const imageLimit = value => Math.max(100, Math.min(200000, Math.round(Number(value) || 20000)));
+    const storedImageLimit = uid => imageLimit(prep(
+        "SELECT json_extract(settings_json, '$.imageCacheMaxEntries') AS cap FROM user_settings WHERE user_id = ?"
+    ).get(uid)?.cap);
+
     const saveSettingsBundle = (userId, payload = {}, { expectedRevision = null } = {}) => {
         const uid = String(userId);
         return runTransaction(db, () => {
@@ -223,9 +228,23 @@ export const createDataRepo = (db, config) => {
             const existingSecrets = decryptJson(row.secrets_encrypted, config.secretKey);
             let nextSettingsJson = row.settings_json;
             let nextSecrets = existingSecrets;
+            let changedLimit;
 
             if (payload.settings !== undefined) {
                 const { publicSettings, secrets } = splitSettingsAndSecrets(payload.settings, existingSecrets);
+                // 老客户端和只写部分设置的工具不能隐式重置保留上限。
+                const previousLimit = storedImageLimit(uid);
+                if (publicSettings.imageCacheMaxEntries === undefined) {
+                    if (previousLimit !== 20000) publicSettings.imageCacheMaxEntries = previousLimit;
+                } else {
+                    publicSettings.imageCacheMaxEntries = imageLimit(publicSettings.imageCacheMaxEntries);
+                    if (previousLimit !== publicSettings.imageCacheMaxEntries) {
+                        if (payload.expectedUserId !== uid || Number(expectedRevision) !== currentRev) {
+                            throw Object.assign(new Error('请刷新账号设置后再修改历史图上限'), { statusCode: 409, currentRevision: currentRev });
+                        }
+                        changedLimit = publicSettings.imageCacheMaxEntries;
+                    }
+                }
                 nextSettingsJson = JSON.stringify(publicSettings);
                 nextSecrets = secrets;
             }
@@ -251,7 +270,10 @@ export const createDataRepo = (db, config) => {
                 WHERE user_id = ?
             `).run(nextSettingsJson, nextEncrypted, nextMemory, nextWi, nextPersona, nextProfiles, nextActiveProfile, nextLastChar, nextRev, now, uid);
 
+            // 调整上限与保存设置一起提交，失败时两者同时回滚。
+            const cache = changedLimit ? trimImageCache(uid, changedLimit) : undefined;
             return {
+                imageCacheCount: cache?.count,
                 revision: nextRev,
                 updatedAt: now,
                 secretStatus: buildMaskedSecretSummary(nextSecrets)
@@ -811,28 +833,28 @@ export const createDataRepo = (db, config) => {
         return out;
     };
 
-    const pruneImageCache = (userId, maxEntries = 20000) => {
-        const uid = String(userId);
-        const cap = Math.max(100, Math.min(200000, Math.round(Number(maxEntries) || 20000)));
-        return runTransaction(db, () => {
-            const total = Number(prep('SELECT COUNT(*) AS cnt FROM image_cache_entries WHERE user_id = ?').get(uid)?.cnt || 0);
-            if (total <= cap) return { count: total, dropped: 0 };
-            const excess = total - cap;
-            const res = prep(`
-                DELETE FROM image_cache_entries
-                WHERE rowid IN (
-                    SELECT rowid FROM image_cache_entries
-                    WHERE user_id = ?
-                    ORDER BY last_used_at ASC
-                    LIMIT ?
-                )
-            `).run(uid, excess);
-            const dropped = Number(res.changes || 0);
-            return { count: Math.max(0, total - dropped), dropped };
-        });
+    const trimImageCache = (uid, cap, keepKey = '') => {
+        const { count } = getImageCacheStats(uid);
+        if (count <= cap) return { count, dropped: 0 };
+        const res = prep(`
+            DELETE FROM image_cache_entries WHERE rowid IN (
+                SELECT rowid FROM image_cache_entries WHERE user_id = ? AND tag_key <> ?
+                ORDER BY last_used_at ASC LIMIT ?
+            )
+        `).run(uid, keepKey, count - cap);
+        const dropped = Number(res.changes || 0);
+        return { count: count - dropped, dropped };
     };
+    const pruneImageCache = uid => runTransaction(db, () => trimImageCache(uid, storedImageLimit(uid)));
 
-    const upsertImageCacheEntry = (userId, tagKey, val, { maxEntries = 20000 } = {}) => {
+    // 每个账号只占一行。按开始请求的顺序编号，延迟归档沿用原编号。
+    const reserveImageVersion = uid => prep(`
+        INSERT INTO sync_revisions (user_id, kind, scope, revision) VALUES (?, 'image', '', 1)
+        ON CONFLICT(user_id, kind, scope) DO UPDATE SET revision = revision + 1
+        RETURNING revision
+    `).get(uid).revision;
+
+    const upsertImageCacheEntry = (userId, tagKey, val) => {
         const uid = String(userId);
         const keyStr = String(tagKey || '').trim();
         if (!keyStr || !val || typeof val !== 'object') {
@@ -842,13 +864,17 @@ export const createDataRepo = (db, config) => {
             return { ...getImageCacheStats(uid), updatedAt: Date.now(), skipped: true };
         }
         const now = Date.now();
-        const cap = Math.max(100, Math.min(200000, Math.round(Number(maxEntries) || 20000)));
         return runTransaction(db, () => {
             // 延迟重试可能比其他设备的重绘更晚到达。版本检查和写入共用一个事务。
             const row = prep('SELECT entry_json FROM image_cache_entries WHERE user_id = ? AND tag_key = ?')
                 .get(uid, keyStr);
             const current = safeJsonParse(row?.entry_json, null);
-            if (Number(current?.generatedAt) > (Number(val.generatedAt) || 0)) {
+            const version = Number(val.imageVersion) || 0;
+            const currentVersion = Number(current?.imageVersion) || 0;
+            if (!Number.isSafeInteger(version) || version < 0 || (version && version > revisionOf(uid, 'image'))) {
+                throw Object.assign(new Error('无效的图片版本'), { statusCode: 400 });
+            }
+            if (currentVersion > version || (!version && !currentVersion && Number(current?.generatedAt) > (Number(val.generatedAt) || 0))) {
                 return { ...getImageCacheStats(uid), superseded: true, entry: current };
             }
             // 生成时间只表示版本。LRU 使用服务器接收时间，避免旧任务刚上传就被裁掉。
@@ -859,21 +885,7 @@ export const createDataRepo = (db, config) => {
                     entry_json = excluded.entry_json,
                     last_used_at = excluded.last_used_at
             `).run(uid, keyStr, JSON.stringify({ ...val, lastUsedAt: now }), now);
-            const total = Number(prep('SELECT COUNT(*) AS cnt FROM image_cache_entries WHERE user_id = ?').get(uid)?.cnt || 0);
-            let dropped = 0;
-            if (total > cap) {
-                const res = prep(`
-                    DELETE FROM image_cache_entries
-                    WHERE rowid IN (
-                        SELECT rowid FROM image_cache_entries
-                        WHERE user_id = ? AND tag_key <> ?
-                        ORDER BY last_used_at ASC
-                        LIMIT ?
-                    )
-                `).run(uid, keyStr, total - cap);
-                dropped = Number(res.changes || 0);
-            }
-            return { count: Math.max(0, total - dropped), dropped, updatedAt: now };
+            return { ...trimImageCache(uid, storedImageLimit(uid), keyStr), updatedAt: now };
         });
     };
 
@@ -1007,6 +1019,7 @@ export const createDataRepo = (db, config) => {
         getImageCache,
         getImageCacheStats,
         lookupImageCacheEntries,
+        reserveImageVersion,
         upsertImageCacheEntry,
         pruneImageCache,
         getCharacterSession,

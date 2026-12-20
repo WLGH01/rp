@@ -255,14 +255,12 @@
         body: { keys, expectedUserId },
         timeoutMs: 10_000
     });
-    const upsertImageCacheEntry = (key, entry, maxEntries = 20000, expectedUserId) => apiRequest('/v1/image-cache/entry', {
-        method: 'PUT',
-        body: { key, entry, maxEntries, expectedUserId },
-        timeoutMs: 15_000
+    const reserveImageVersion = expectedUserId => apiRequest('/v1/image-cache/version', {
+        method: 'POST', body: { expectedUserId }, timeoutMs: 10000
     });
-    const pruneImageCache = (maxEntries = 20000) => apiRequest('/v1/image-cache/prune', {
-        method: 'POST',
-        body: { maxEntries },
+    const upsertImageCacheEntry = (key, entry, expectedUserId) => apiRequest('/v1/image-cache/entry', {
+        method: 'PUT',
+        body: { key, entry, expectedUserId },
         timeoutMs: 15_000
     });
 
@@ -395,7 +393,7 @@
     };
 
     // --- 服务端细粒度存储适配器（注入 window.RPHubStorage，彻底替代 IndexedDB 主存储与整包同步）---
-    const createServerStorageAdapter = conflict => {
+    const createServerStorageAdapter = (conflict, { owner, onImageCacheCount } = {}) => {
         onConflict = conflict;
         chatVersions.clear();
         displayed = undefined;
@@ -457,11 +455,12 @@
                 const sendPut = () => apiRequest('/v1/settings', {
                     method: 'PUT',
                     headers: settingsRevision > 0 ? { 'If-Match': String(settingsRevision) } : {},
-                    body: patch
+                    body: { ...patch, expectedUserId: owner }
                 });
                 const task = settingsQueue.then(sendPut);
                 settingsQueue = task.catch(() => {});
                 const res = await task;
+                if (typeof res.imageCacheCount === 'number') onImageCacheCount?.(res.imageCacheCount);
                 if (res.secretStatus) cachedSecretStatus = res.secretStatus;
                 if (res.revision) settingsRevision = res.revision;
                 if (cachedBundle) Object.assign(cachedBundle, patch, { revision: settingsRevision, secretStatus: cachedSecretStatus });
@@ -679,7 +678,7 @@
         getImageCacheStats,
         lookupImageCache,
         upsertImageCacheEntry,
-        pruneImageCache,
+        reserveImageVersion,
         fetchCharacterDetail,
         readBundle, acceptBundle, writeEpoch: () => writeEpoch,
         upsertCharacter, deleteCharacter, readCards, acceptCards, acceptChat, hasPendingWrites,
