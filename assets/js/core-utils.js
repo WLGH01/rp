@@ -621,7 +621,7 @@ window.RPHubUtils = {
             while (seen.has(id)) id = `${id}-1`;
             seen.add(id);
             const record = { id, name, artists };
-            if (isStylePreview(item.preview)) record.preview = item.preview;
+            copyStylePreviews(record, item);
             if (item.model) record.model = String(item.model).trim();
             if (typeof item.negative === 'string') record.negative = item.negative.trim();
             out.push(record);
@@ -661,8 +661,7 @@ window.RPHubUtils = {
             artists
         };
         if (model) record.model = model;
-        const preview = entry.preview ?? list[useIndex]?.preview;
-        if (isStylePreview(preview)) record.preview = preview;
+        copyStylePreviews(record, entry.previews || entry.preview != null ? entry : list[useIndex]);
         if (typeof entry.negative === 'string') record.negative = entry.negative.trim();
         if (useIndex !== -1) list[useIndex] = record;
         else list.push(record);
@@ -676,10 +675,16 @@ window.RPHubUtils = {
     // 一眼区分「内置风格」与「自己存的风格」。
     const imageStylePresetLabel = (name) => `${String(name || '').trim()}(自定义)`;
 
-    // 四个生图方式（NAI 网关 / 官方 API / SD / ComfyUI）都走这一个取值函数，
-    // 所以「存下来的风格全局有效」这件事只有这一处需要保证。
     const isStylePreview = value => typeof value === 'string' && value.length < 400000
         && value.startsWith('data:image/jpeg;base64,');
+    // 第一张为封面，单图继续使用旧字段，避免重复存储图片。
+    const stylePreviews = item => (Array.isArray(item?.previews) ? item.previews : [item?.preview]).filter(isStylePreview);
+    const copyStylePreviews = (target, source) => {
+        const images = stylePreviews(source);
+        if (images.length === 1) target.preview = images[0];
+        else if (images.length) target.previews = images;
+    };
+    // 四个生图方式共用画师串解析。
     const getImageStyleArtists = (style, customArtists = '', stylePresets = [], overrides = {}) => {
         const rawStyle = String(style ?? '');
         if (isImageStylePresetValue(rawStyle)) {
@@ -1557,6 +1562,8 @@ window.RPHubUtils = {
         isNativeReasoningPart,
         getImageStyleArtists,
         isStylePreview,
+        stylePreviews,
+        copyStylePreviews,
         imageStyleModel,
         imageNegativeField,
         isImageStylePresetValue,

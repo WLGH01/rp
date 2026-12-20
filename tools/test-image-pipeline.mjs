@@ -1757,6 +1757,18 @@ section('17b) 生图风格预设：更新 / 去重 / 删除');
     const withImage = cardUtils.upsertImageStylePreset([], { name: '样图', artists: 'a', preview });
     const renamed = cardUtils.upsertImageStylePreset(withImage.presets, { id: withImage.id, name: '新名称', artists: 'b' });
     assertEqual('编辑预设保留绑定的参考图', renamed.presets[0].preview, preview);
+    const cover = 'data:image/jpeg;base64,efgh';
+    const multi = cardUtils.upsertImageStylePreset(renamed.presets, {
+        id: withImage.id, name: '新名称', artists: 'b', previews: [cover, 'invalid', preview]
+    });
+    assertEqual('多图过滤无效内容并保留封面顺序', multi.presets[0].previews, [cover, preview]);
+    const edited = cardUtils.upsertImageStylePreset(multi.presets, { id: withImage.id, name: '重命名', artists: 'c' });
+    assertEqual('快捷保存不丢失多图', cardUtils.stylePreviews(edited.presets[0]), [cover, preview]);
+    const images = cardUtils.stylePreviews(edited.presets[0]);
+    images.shift();
+    assertEqual('取消编辑不改变原封面', edited.presets[0].previews[0], cover);
+    const single = cardUtils.upsertImageStylePreset(edited.presets, { id: withImage.id, name: '单图', artists: 'c', previews: images });
+    assertEqual('移除封面后回退至剩余图片', cardUtils.stylePreviews(single.presets[0]), [preview]);
     const fp = imageStyleOverrides => imageUtils.resolveImageCacheFingerprint({ settings: { imageStyle: 'vertical', imageStyleOverrides } });
     assertTrue('内置画师串改动更新生图缓存', fp({}) !== fp(overrides));
     assertEqual('只换参考图不影响缓存', fp({}), fp({ vertical: { preview } }));

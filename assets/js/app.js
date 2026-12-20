@@ -198,6 +198,7 @@ const RollingText = {
 const app = createApp({
     components: {
         ImageStyleManager: window.RPHubImageStyleManager,
+        StyleGallery: window.RPHubStyleGallery,
         ActionConfirmModal,
         ActiveToolEditorModal,
         AddCharacterModal,
@@ -761,6 +762,7 @@ const app = createApp({
             // 风格库和默认负面词按模型共享，不随接口配置复制。
             imageStylePresets: [],
             imageStyleOverrides: {},
+            imageStyleOrders: {},
             imageNegativeDefaults: {},
             comfyStyleModel: '',
             imageModel: 'nai-diffusion-4-5-full',
@@ -959,6 +961,12 @@ const app = createApp({
             imageStylePresets.value.forEach(item => {
                 list.push({ value: cardUtils.imageStylePresetValue(item.id), label: cardUtils.imageStylePresetLabel(item.name) + (item.model ? '' : ' · 未分组') });
             });
+            const order = settings.imageStyleOrders?.[styleModel.value];
+            if (Array.isArray(order)) {
+                const ranks = new Map(order.map((key, i) => [key, i]));
+                const rank = key => key === 'custom' ? order.length + 1 : ranks.get(key) ?? order.length;
+                list.sort((a, b) => rank(a.value) - rank(b.value));
+            }
             return list;
         });
         const usesV5Style = computed(() => isNaiOfficialProvider.value
@@ -6885,10 +6893,9 @@ let removedProviderConfigCleared = false;
         });
 
         const styleManager = ref(null);
-        const activeStylePreview = computed(() => {
-            const src = activeImageStylePreset.value?.preview || settings.imageStyleOverrides?.[settings.imageStyle]?.preview;
-            return cardUtils.isStylePreview(src) ? src : '';
-        });
+        const activeStylePreviews = computed(() => cardUtils.stylePreviews(
+            activeImageStylePreset.value || settings.imageStyleOverrides?.[settings.imageStyle]
+        ));
         const openStyleManager = () => {
             const defaults = imageStyleOptions.filter(option => option.value !== 'custom'
                 && (!usesV5Style.value || !v5UnsupportedImageStyles.has(option.value)));
@@ -6896,6 +6903,7 @@ let removedProviderConfigCleared = false;
                 model: styleModel.value,
                 label: styleModelLabel.value,
                 active: settings.imageStyle,
+                order: imageStyleOptionsWithPresets.value.map(option => option.value).filter(key => key !== 'custom'),
                 presets: cardUtils.normalizeImageStylePresets(settings.imageStylePresets),
                 overrides: settings.imageStyleOverrides || {},
                 defaults: defaults.map(({ value, label }) => ({
@@ -6903,7 +6911,8 @@ let removedProviderConfigCleared = false;
                 }))
             };
         };
-        const saveStyleManager = ({ presets, overrides, apply }) => {
+        const saveStyleManager = ({ presets, overrides, order, apply }) => {
+            settings.imageStyleOrders = { ...settings.imageStyleOrders, [styleManager.value.model]: order };
             const before = activeImageStylePreset.value || settings.imageStyleOverrides?.[settings.imageStyle];
             settings.imageStylePresets = presets;
             settings.imageStyleOverrides = overrides;
@@ -18458,7 +18467,7 @@ let removedProviderConfigCleared = false;
             // 生图风格：自定义画师串的命名预设（保存 / 删除）
             imageStylePresets, activeImageStylePreset, activeImageStylePresetId, isCustomImageStyle,
             saveImageStylePreset, deleteImageStylePreset, selectImageStyle,
-            styleManager, openStyleManager, saveStyleManager, activeStylePreview,
+            styleManager, openStyleManager, saveStyleManager, activeStylePreviews,
             styleModelLabel, styleNegative, modelNegative, builtinNegative, sdUiPresetFallbackOptions,
             updateReplyLength,
             activeTools, editingActiveTool, normalizeActiveTools, isWebActiveTool, isTagActiveTool, isAuxTagLookupTool, getActiveToolDisplayDescription, getActiveToolResultCountMin, getActiveToolResultCountMax,

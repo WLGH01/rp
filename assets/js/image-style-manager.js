@@ -1,24 +1,85 @@
+// 设置卡片和管理弹窗共用大图查看器。
+window.RPHubStyleGallery = {
+    props: { images: Array, compact: Boolean, index: Number },
+    setup(props) {
+        const viewer = Vue.ref(null);
+        const current = Vue.ref(0);
+        const show = index => {
+            current.value = index;
+            viewer.value.showModal();
+        };
+        const step = delta => {
+            const count = props.images.length;
+            current.value = (current.value + delta + count) % count;
+        };
+        let start;
+        const touchStart = event => { start = event.touches[0]; };
+        const touchEnd = event => {
+            const end = event.changedTouches[0];
+            if (!start) return;
+            const dx = end.clientX - start.clientX;
+            if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(end.clientY - start.clientY)) step(dx > 0 ? -1 : 1);
+            start = null;
+        };
+        return { viewer, current, show, step, touchStart, touchEnd };
+    },
+    template: `
+      <div class="style-gallery" :class="{ compact, single: index != null }">
+        <button v-for="(src, i) in compact || index != null ? [images[index || 0]] : images.slice(0, 3)" :key="i"
+          type="button" class="relative" @click="show(index ?? i)" aria-label="放大参考图">
+          <img :src="src" alt="风格参考图" draggable="false">
+          <span v-if="!compact && i === 2 && images.length > 3" class="absolute bottom-1 right-1 bg-black/60 text-white rounded px-2 text-xs">+{{ images.length - 3 }}</span>
+        </button>
+      </div>
+      <teleport to="body">
+        <dialog ref="viewer" class="style-viewer" aria-label="参考图大图" @click.self="viewer.close()"
+          @keydown.left.prevent="step(-1)" @keydown.right.prevent="step(1)" @touchstart="touchStart" @touchend="touchEnd">
+          <img :src="images[current]" alt="参考图大图" draggable="false" @click="viewer.close()">
+          <div class="flex items-center justify-center gap-3">
+            <button type="button" v-if="images.length > 1" @click="step(-1)">上一张</button>
+            <span>{{ current + 1 }} / {{ images.length }}</span>
+            <button type="button" v-if="images.length > 1" @click="step(1)">下一张</button>
+            <button type="button" @click="viewer.close()">关闭</button>
+          </div>
+        </dialog>
+      </teleport>`
+};
+
 // 编辑期间只操作副本，保存时合并当前模型可见的风格。
 window.RPHubImageStyleManager = {
+    components: { StyleGallery: window.RPHubStyleGallery },
     props: { draft: { type: Object, required: true } },
     emits: ['close', 'save'],
     setup({ draft }, { emit }) {
-        const { ref, computed, onMounted, nextTick, watch } = Vue;
+        const { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } = Vue;
         const utils = window.RPHubCardUtils;
         const dialog = ref(null);
         const query = ref('');
         const error = ref('');
         const batch = ref('');
         const pending = ref(0);
-        const custom = preset => ({ ...preset, key: utils.imageStylePresetValue(preset.id) });
+        const list = ref(null);
+        const dropKey = ref('');
+        const custom = preset => ({ ...preset, key: utils.imageStylePresetValue(preset.id),
+            previews: utils.stylePreviews(preset), current: 0 });
         const visible = preset => !preset.model || preset.model === draft.model;
         const hidden = draft.presets.filter(p => !visible(p));
         const rows = ref([
             ...draft.defaults.map(base => ({
-                ...base, ...draft.overrides[base.id], base, key: base.id
+                ...base, ...draft.overrides[base.id], base, key: base.id,
+                previews: utils.stylePreviews(draft.overrides[base.id]), current: 0
             })),
             ...draft.presets.filter(visible).map(custom)
         ]);
+        const order = draft.order || rows.value.map(row => row.key);
+        rows.value.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+        const originalKeys = new Set(rows.value.map(row => row.key));
+        const move = (from, to) => {
+            if (from === to || to < 0 || to >= rows.value.length || query.value) return;
+            const [item] = rows.value.splice(from, 1);
+            rows.value.splice(to, 0, item);
+        };
+        let sortable;
         // 只在修改搜索词时匹配，避免重命名到一半编辑框消失。
         const matches = ref(null);
         watch(query, value => {
@@ -40,8 +101,19 @@ window.RPHubImageStyleManager = {
         };
         onMounted(() => {
             dialog.value.showModal();
+            sortable = new Sortable(list.value, {
+                handle: '.style-grip', draggable: 'article', animation: 150, forceFallback: true,
+                onEnd({ item, oldIndex, newIndex }) {
+                    if (oldIndex === newIndex) return;
+                    // 先还原 DOM，再由 Vue 按 key 重排。
+                    item.remove();
+                    list.value.insertBefore(item, list.value.children[oldIndex] || null);
+                    move(oldIndex, newIndex);
+                }
+            });
             focus(rows.value.find(row => row.key === draft.active));
         });
+        onBeforeUnmount(() => sortable?.destroy());
         const add = () => {
             if (hidden.length + rows.value.length - draft.defaults.length >= utils.imageStylePresetLimit) {
                 error.value = '最多保存 ' + utils.imageStylePresetLimit + ' 个自定义风格';
@@ -50,7 +122,7 @@ window.RPHubImageStyleManager = {
             rows.value.unshift(custom({ id: 'style-' + Date.now().toString(36), model: draft.model, name: '', artists: '' }));
             focus(rows.value[0]);
         };
-        const reset = row => Object.assign(row, row.base, { negative: '', preview: '' });
+        const reset = row => Object.assign(row, row.base, { negative: '', previews: [], current: 0 });
         const remove = () => {
             const targets = new Set(removable.value);
             if (!window.confirm('删除选中的 ' + targets.size + ' 个自定义风格？保存后生效。')) return;
@@ -60,32 +132,46 @@ window.RPHubImageStyleManager = {
             if (!window.confirm((batch.value.trim() ? '替换' : '清空') + '选中 ' + selected.value.length + ' 项的负面提示词？')) return;
             selected.value.forEach(row => { row.negative = batch.value.trim(); });
         };
-        const upload = async (row, input) => {
-            const file = input.files[0];
-            input.value = '';
-            if (!file) return;
+        const setCover = row => {
+            row.previews.unshift(...row.previews.splice(row.current, 1));
+            row.current = 0;
+        };
+        const removeImage = row => {
+            row.previews.splice(row.current, 1);
+            row.current = Math.max(0, Math.min(row.current, row.previews.length - 1));
+        };
+        const upload = async (row, files, input) => {
+            dropKey.value = '';
+            const batch = Array.from(files);
+            if (input) input.value = '';
+            if (!batch.length) return;
+            row.open = true;
             pending.value++;
             error.value = '';
-            try {
-                if (file.size > 20 * 1024 * 1024 || !/^image\/(jpeg|png|webp)$/i.test(file.type)) throw new Error();
-                const preview = await window.RPHubUtils.shrinkAvatarBlob(file, { maxWidth: 512, maxHeight: 512, quality: 0.82 });
-                if (!utils.isStylePreview(preview)) throw new Error();
-                const img = new Image();
-                img.src = preview;
-                await img.decode();
-                row.preview = preview;
-            } catch {
-                error.value = '无法读取参考图，请选择 20 MB 以内的 JPG、PNG 或 WebP 图片';
-            } finally {
-                pending.value--;
+            let failed = 0;
+            for (const file of batch) {
+                try {
+                    if (file.size > 20 * 1024 * 1024 || !/^image\/(jpeg|png|webp)$/i.test(file.type)) throw new Error();
+                    const preview = await window.RPHubUtils.shrinkAvatarBlob(file, { maxWidth: 512, maxHeight: 512, quality: 0.82 });
+                    if (!utils.isStylePreview(preview)) throw new Error();
+                    const img = new Image();
+                    img.src = preview;
+                    await img.decode();
+                    row.previews.push(preview);
+                    row.current = row.previews.length - 1;
+                } catch {
+                    failed++;
+                }
             }
+            if (failed) error.value = failed + ' 张图片无法读取，请选择每张 20 MB 以内的 JPG、PNG 或 WebP 图片';
+            pending.value--;
         };
         const save = apply => {
             const overrides = { ...draft.overrides };
             const presets = [...hidden];
             const names = new Set();
             for (const row of rows.value) {
-                const { base, id, model, preview } = row;
+                const { base, id, model } = row;
                 const name = row.name.trim();
                 const artists = row.artists.trim();
                 const negative = (row.negative || '').trim();
@@ -100,26 +186,31 @@ window.RPHubImageStyleManager = {
                 if (!base || name !== base.name) changes.name = name;
                 if (!base || artists !== base.artists.trim()) changes.artists = artists;
                 if (negative) changes.negative = negative;
-                if (utils.isStylePreview(preview)) changes.preview = preview;
+                utils.copyStylePreviews(changes, row);
                 if (!base) presets.push({ id, model, ...changes });
                 else if (Object.keys(changes).length) overrides[id] = changes;
                 else delete overrides[id];
             }
-            emit('save', { presets: utils.normalizeImageStylePresets(presets), overrides, apply });
+            // V5 隐藏的内置风格保留原位置，切回 V4.5 时仍能找到。
+            const keys = rows.value.map(row => row.key);
+            order.forEach((key, index) => {
+                if (!originalKeys.has(key)) keys.splice(index, 0, key);
+            });
+            emit('save', { presets: utils.normalizeImageStylePresets(presets), overrides, order: keys, apply });
         };
         return { dialog, query, error, batch, pending, filtered, selected, all, removable,
-            add, reset, remove, replaceNegative, upload, save };
+            list, dropKey, move, add, reset, remove, replaceNegative, upload, setCover, removeImage, save };
     },
     template: `
     <teleport to="body">
-      <dialog ref="dialog" aria-label="批量管理生图风格" @cancel.prevent="$emit('close')"
+      <dialog ref="dialog" aria-label="批量管理生图风格" @cancel.prevent="$emit('close')" @dragover.prevent @drop.prevent="dropKey = ''"
         class="style-manager bg-gray-50 text-gray-800 rounded-2xl shadow-2xl text-sm">
         <header class="p-3 sm:p-4 bg-white border-b border-gray-200">
           <div class="flex items-center justify-between gap-2">
             <h2 class="font-bold text-lg">生图风格 <span class="text-xs text-teal-700">{{ draft.label }}</span></h2>
             <button type="button" class="text-teal-700 font-bold shrink-0" @click="add">＋ 新建风格</button>
           </div>
-          <p class="text-xs text-gray-500 mb-2">内置风格跨模型共享。参考图仅供预览，不参与生成。</p>
+          <p class="text-xs text-gray-500 mb-2">拖动 ⠿ 排序，或将图片拖入风格卡片。内置风格跨模型共享，参考图仅供预览。</p>
           <div class="flex items-center gap-3">
             <input type="search" v-model="query" class="min-w-0 flex-1" placeholder="搜索风格名称" aria-label="搜索风格名称">
             <label class="flex items-center gap-2"><input type="checkbox" :checked="!!all" @change="filtered.forEach(row => row.checked = $event.target.checked)">全选 {{ selected.length }}/{{ filtered.length }}</label>
@@ -130,15 +221,18 @@ window.RPHubImageStyleManager = {
             <button v-if="removable.length" class="text-rose-600" @click="remove">删除自定义 ({{ removable.length }})</button>
           </div>
         </header>
-        <div class="overflow-y-auto overscroll-contain min-h-0 p-3 sm:p-4 space-y-3 custom-scrollbar">
+        <div ref="list" class="overflow-y-auto overscroll-contain min-h-0 p-3 sm:p-4 space-y-3 custom-scrollbar">
           <p v-if="!filtered.length" class="text-center py-6 text-gray-500">没有匹配的风格</p>
-          <article v-for="row in filtered" :key="row.key" class="bg-white border rounded-xl p-3"
-            :class="row.checked ? 'border-teal-500' : 'border-gray-200'">
-            <div class="flex items-center gap-3">
+          <article v-for="(row, pos) in filtered" :key="row.key" class="bg-white border rounded-xl p-3"
+            @dragover.prevent="dropKey = row.key" @dragleave="!$event.currentTarget.contains($event.relatedTarget) && (dropKey = '')"
+            @drop.prevent.stop="upload(row, $event.dataTransfer.files)"
+            :class="dropKey === row.key ? 'ring-2 ring-teal-500' : row.checked ? 'border-teal-500' : 'border-gray-200'">
+            <div class="flex items-center gap-2">
+              <span v-if="!query" class="style-grip cursor-grab touch-none select-none text-xl text-gray-500 py-2 px-1" title="拖动排序">⠿</span>
               <input type="checkbox" v-model="row.checked" :aria-label="'选择 ' + row.name">
-              <button class="flex flex-1 min-w-0 items-center gap-3 text-left" @click="row.open = !row.open" :aria-expanded="!!row.open">
-                <img v-if="row.preview" :src="row.preview" class="rounded-lg w-12 h-14 object-cover" alt="参考图">
-                <span v-else class="rounded-lg w-12 h-14 bg-gray-100 text-gray-500 text-xs flex items-center justify-center shrink-0">无图</span>
+              <style-gallery v-if="row.previews.length && !row.open" compact :images="row.previews"></style-gallery>
+              <button class="flex flex-1 min-w-0 items-center gap-2 text-left" @click="row.open = !row.open" :aria-expanded="!!row.open">
+                <span v-if="!row.previews.length && !row.open" class="rounded-lg w-12 h-14 bg-gray-100 text-gray-500 text-xs flex items-center justify-center shrink-0">无图</span>
                 <span class="flex-1 min-w-0">
                   <span class="block truncate font-bold">{{ row.name || '新建风格' }}</span>
                   <span class="text-xs text-gray-500">{{ row.base ? '内置' : row.model ? '自定义' : '未分组' }}</span>
@@ -148,13 +242,28 @@ window.RPHubImageStyleManager = {
               </button>
             </div>
             <div v-if="row.open" class="mt-3 grid sm:grid-cols-[144px_minmax(0,1fr)] gap-3">
-              <div class="text-center">
-                <img v-if="row.preview" :src="row.preview" alt="风格参考图" class="w-full max-h-56 object-contain mb-2 rounded-lg">
+              <div class="text-center min-w-0">
+                <div v-if="!query" class="flex justify-center gap-3 text-xs text-teal-700">
+                  <button :disabled="!pos" class="disabled:opacity-40" @click="move(pos, pos - 1)">↑ 上移</button>
+                  <button :disabled="pos === filtered.length - 1" class="disabled:opacity-40" @click="move(pos, pos + 1)">↓ 下移</button>
+                </div>
+                <template v-if="row.previews.length">
+                  <style-gallery :images="row.previews" :index="row.current"></style-gallery>
+                  <div class="flex gap-1 overflow-x-auto py-2">
+                    <button v-for="(src, i) in row.previews" :key="i" class="shrink-0 border-2 rounded-md overflow-hidden"
+                      :class="i === row.current ? 'border-teal-500' : 'border-transparent'" @click="row.current = i" :aria-label="'参考图 ' + (i + 1)">
+                      <img :src="src" class="w-10 h-12 object-contain" draggable="false" alt="">
+                    </button>
+                  </div>
+                  <div class="flex justify-center gap-3 text-xs">
+                    <button class="text-teal-700" :disabled="!row.current" @click="setCover(row)">{{ row.current ? '设为封面' : '当前封面' }}</button>
+                    <button class="text-rose-600" @click="removeImage(row)">移除此图</button>
+                  </div>
+                </template>
                 <label class="relative inline-flex items-center justify-center p-2 border border-dashed border-teal-500 rounded-lg text-teal-700 overflow-hidden">
-                  {{ row.preview ? '更换参考图' : '＋ 添加参考图' }}
-                  <input type="file" class="absolute inset-0 opacity-0 w-full cursor-pointer" accept="image/jpeg,image/png,image/webp" :disabled="!!pending" @change="upload(row, $event.target)">
+                  ＋ 添加参考图
+                  <input type="file" multiple class="absolute inset-0 opacity-0 w-full cursor-pointer" accept="image/jpeg,image/png,image/webp" :disabled="!!pending" @change="upload(row, $event.target.files, $event.target)">
                 </label>
-                <button v-if="row.preview" :disabled="!!pending" class="ml-2 text-rose-600 text-xs" @click="row.preview = ''">移除图片</button>
               </div>
               <div class="space-y-2 min-w-0">
                 <label class="block">名称<input v-model="row.name" type="text" class="w-full block"></label>
