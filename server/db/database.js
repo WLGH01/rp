@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS users (
     role             TEXT NOT NULL DEFAULT 'user',
     status           TEXT NOT NULL DEFAULT 'active',
     acp_enabled      INTEGER NOT NULL DEFAULT 0,
-    storage_quota_mb INTEGER NOT NULL DEFAULT 1024,
+    storage_quota_mb INTEGER NOT NULL DEFAULT 0,
     daily_msg_limit  INTEGER NOT NULL DEFAULT 0,
     created_at       INTEGER NOT NULL,
     updated_at       INTEGER NOT NULL,
@@ -204,6 +204,16 @@ export const openDatabase = (config) => {
 
     const db = new DatabaseSync(config.dbPath);
     db.exec(SCHEMA_SQL);
+    // 旧版账号已把 1024 写入数据库。只在首次升级且默认不限额时转换，之后尊重管理员设置。
+    runTransaction(db, () => {
+        const migration = db.prepare(`
+            INSERT OR IGNORE INTO system_config (key, value_json, updated_at)
+            VALUES ('storage_quota_zero_unlimited_v1', 'true', ?)
+        `).run(Date.now());
+        if (migration.changes && config.defaultStorageQuotaMb === 0) {
+            db.exec('UPDATE users SET storage_quota_mb = 0 WHERE storage_quota_mb = 1024');
+        }
+    });
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_revisions'").get()) {
         runTransaction(db, () => db.exec(`
         CREATE TABLE IF NOT EXISTS sync_revisions (

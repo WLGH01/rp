@@ -140,10 +140,12 @@ SYNC_PORT=8791 node tools/serve.mjs 8788
 | `APP_SECRET_KEY` | 首次自动生成 | JWT 签发与 API Key AES-256-GCM 静态加密主密钥 |
 | `ALLOW_REGISTRATION` | `false` | 首账号初始化后是否开放公开自助注册 |
 | `SESSION_TTL_DAYS` | `30` | 登录态有效期（天） |
-| `DEFAULT_STORAGE_QUOTA_MB` | `1024` | 单用户默认媒体存储配额（MB） |
+| `DEFAULT_STORAGE_QUOTA_MB` | `0` | 新账号媒体配额（MB），0 表示无限制。管理员可在账号列表单独调整并查看已用和剩余空间。 |
 | `CORS_ORIGINS` | 空（仅同源） | 逗号分隔的允许跨域前端源列表 |
 | `TRUST_PROXY` | `true` | 信任上游反代头 `X-Forwarded-For` / `X-Forwarded-Proto` |
 | `ACP_BINARY` | `/usr/local/bin/agy` | 官方 Google Antigravity CLI 路径 |
+
+首次升级时，如果默认配额为 0，原配额恰好为 1024 MB 的账号会一次性改为无限制，其他额度保持不变。若要保留旧限制，请在升级前显式设置 `DEFAULT_STORAGE_QUOTA_MB=1024`。管理员可在升级后重新指定任意账号的配额。无限制仍受磁盘可用空间和单文件大小限制。
 
 </details>
 

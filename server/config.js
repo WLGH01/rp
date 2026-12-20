@@ -59,7 +59,10 @@ export const loadConfig = (overrides = {}) => {
     const trustProxy = parseBool(overrides.trustProxy ?? process.env.TRUST_PROXY, true);
     const allowRegistration = parseBool(overrides.allowRegistration ?? process.env.ALLOW_REGISTRATION, false);
     const sessionTtlDays = Math.max(1, Math.min(365, Number(overrides.sessionTtlDays ?? process.env.SESSION_TTL_DAYS) || 30));
-    const defaultStorageQuotaMb = Math.max(16, Number(overrides.defaultStorageQuotaMb ?? process.env.DEFAULT_STORAGE_QUOTA_MB) || 1024);
+    const defaultStorageQuotaMb = Number(overrides.defaultStorageQuotaMb ?? process.env.DEFAULT_STORAGE_QUOTA_MB ?? 0);
+    if (!Number.isSafeInteger(defaultStorageQuotaMb * 1048576) || !Number.isInteger(defaultStorageQuotaMb) || defaultStorageQuotaMb < 0) {
+        throw new Error('DEFAULT_STORAGE_QUOTA_MB must be a non-negative integer in MB');
+    }
     const acpIdleTimeoutMs = Math.max(60_000, Number(overrides.acpIdleTimeoutMs ?? process.env.ACP_IDLE_TIMEOUT_MS) || 10 * 60 * 1000);
     const acpProbeCooldownMs = Math.max(5_000, Number(overrides.acpProbeCooldownMs ?? process.env.ACP_PROBE_COOLDOWN_MS) || 60 * 1000);
     const cardvaultSyncApiKey = overrides.cardvaultSyncApiKey !== undefined

@@ -4,6 +4,15 @@ import { runTransaction } from './database.js';
 
 const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,32}$/;
 
+const storageQuota = (value, fallback) => {
+    if (value === undefined) return fallback;
+    if (typeof value === 'string' && /^\d+$/.test(value.trim())) value = Number(value);
+    if (!Number.isInteger(value) || value < 0 || !Number.isSafeInteger(value * 1048576)) {
+        throw Object.assign(new Error('媒体配额须为非负整数（MB），0 表示无限制'), { statusCode: 400 });
+    }
+    return value;
+};
+
 const toPublicUser = (row) => {
     if (!row) return null;
     return {
@@ -13,7 +22,7 @@ const toPublicUser = (row) => {
         role: row.role,
         status: row.status,
         acpEnabled: Boolean(row.acp_enabled),
-        storageQuotaMb: Number(row.storage_quota_mb) || 1024,
+        storageQuotaMb: Number(row.storage_quota_mb),
         dailyMsgLimit: Number(row.daily_msg_limit) || 0,
         createdAt: Number(row.created_at) || 0,
         updatedAt: Number(row.updated_at) || 0,
@@ -50,7 +59,11 @@ export const createUsersRepo = (db, config) => {
     const findUserById = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(String(id || '')) || null;
     const findUserByUsername = (username) => db.prepare('SELECT * FROM users WHERE username = ?').get(String(username || '').trim()) || null;
 
-    const listUsers = () => db.prepare('SELECT * FROM users ORDER BY created_at ASC').all().map(toPublicUser);
+    const withUsage = `SELECT users.*, (SELECT COALESCE(SUM(bytes), 0) FROM media_files
+        WHERE user_id = users.id) AS used_bytes FROM users`;
+    const accountInfo = row => ({ ...toPublicUser(row), storageUsedBytes: Number(row.used_bytes) });
+    const listUsers = () => db.prepare(withUsage + ' ORDER BY created_at ASC').all().map(accountInfo);
+    const getAccountInfo = id => accountInfo(db.prepare(withUsage + ' WHERE users.id = ?').get(id));
 
     const validateUsername = (username) => {
         const clean = String(username || '').trim();
@@ -77,7 +90,7 @@ export const createUsersRepo = (db, config) => {
             }
             const finalRole = isFirstAdmin ? 'admin' : (enforceRegistrationPolicy ? 'user' : (role === 'admin' ? 'admin' : 'user'));
             const finalAcp = isFirstAdmin ? 1 : (enforceRegistrationPolicy ? 0 : (acpEnabled ? 1 : 0));
-            const quota = Math.max(16, Number(storageQuotaMb) || config.defaultStorageQuotaMb);
+            const quota = storageQuota(storageQuotaMb, config.defaultStorageQuotaMb);
 
             if (findUserByUsername(cleanName)) {
                 throw Object.assign(new Error('用户名已存在'), { statusCode: 409 });
@@ -118,9 +131,7 @@ export const createUsersRepo = (db, config) => {
         const nextRole = patch.role === 'admin' || patch.role === 'user' ? patch.role : target.role;
         const nextStatus = patch.status === 'active' || patch.status === 'disabled' ? patch.status : target.status;
         const nextAcp = typeof patch.acpEnabled === 'boolean' ? (patch.acpEnabled ? 1 : 0) : target.acp_enabled;
-        const nextQuota = Number.isFinite(Number(patch.storageQuotaMb)) && Number(patch.storageQuotaMb) >= 16
-            ? Math.round(Number(patch.storageQuotaMb))
-            : target.storage_quota_mb;
+        const nextQuota = storageQuota(patch.storageQuotaMb, target.storage_quota_mb);
         const nextDaily = Number.isFinite(Number(patch.dailyMsgLimit)) && Number(patch.dailyMsgLimit) >= 0
             ? Math.round(Number(patch.dailyMsgLimit))
             : target.daily_msg_limit;
@@ -259,6 +270,7 @@ export const createUsersRepo = (db, config) => {
         findUserById,
         findUserByUsername,
         listUsers,
+        getAccountInfo,
         createUser,
         updateUserByAdmin,
         updateUserPassword,

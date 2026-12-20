@@ -1334,7 +1334,8 @@ let removedProviderConfigCleared = false;
             cardvaultSyncKeyDraft: '',
             showCardvaultSyncKey: false,
             savingCardvaultSyncKey: false,
-            newUser: { username: '', displayName: '', password: '', role: 'user', acpEnabled: false, storageQuotaMb: 1024 },
+            defaultStorageQuotaMb: 0,
+            newUser: { username: '', displayName: '', password: '', role: 'user', acpEnabled: false, storageQuotaMb: '' },
             newInviteNote: ''
         });
         let _bootstrappedAppData = false;
@@ -1362,12 +1363,22 @@ let removedProviderConfigCleared = false;
                 showToast(error?.message || '清除密钥失败', 'error');
             }
         };
+        const mediaUsageLabel = account => {
+            const quota = account.storageQuotaMb;
+            const limit = quota ? quota + ' MB' : '无限制';
+            if (account.storageUsedBytes == null) return '媒体配额 ' + limit;
+            const mb = account.storageUsedBytes / 1048576;
+            const used = mb > 0 && mb < 0.01 ? '< 0.01' : mb.toFixed(2);
+            const remaining = quota ? Math.max(0, quota - mb).toFixed(2) + ' MB' : '无限制';
+            return '媒体已用 ' + used + ' MB · 剩余 ' + remaining + (quota ? ' · 配额 ' + limit : '');
+        };
         const refreshAdminPanel = async () => {
             if (serverAuth.user?.role !== 'admin') return;
             adminState.loading = true;
             try {
                 const res = await serverClient.adminListUsers();
-                adminState.users = Array.isArray(res.users) ? res.users : [];
+                adminState.users = (res.users || []).map(u => ({ ...u, quotaDraft: u.storageQuotaMb }));
+                adminState.defaultStorageQuotaMb = res.system?.defaultStorageQuotaMb ?? 0;
                 adminState.invites = Array.isArray(res.invites) ? res.invites : [];
                 adminState.allowRegistration = Boolean(res.system?.allowRegistration);
                 adminState.activeAcpUsers = Number(res.system?.activeAcpUsers) || 0;
@@ -1610,7 +1621,8 @@ let removedProviderConfigCleared = false;
                 return;
             }
             try {
-                await serverClient.adminCreateUser({ ...u });
+                await serverClient.adminCreateUser({ ...u, storageQuotaMb: u.storageQuotaMb === '' ? undefined : u.storageQuotaMb });
+                adminState.newUser.storageQuotaMb = '';
                 adminState.newUser.username = '';
                 adminState.newUser.displayName = '';
                 adminState.newUser.password = '';
@@ -1624,8 +1636,8 @@ let removedProviderConfigCleared = false;
             try {
                 await serverClient.adminUpdateUser(targetUser.id, patch);
                 showToast('账号状态已更新', 'success');
-                await refreshAdminPanel();
                 if (targetUser.id === serverAuth.user?.id) await refreshServerAccountInfo();
+                else await refreshAdminPanel();
             } catch (error) {
                 showToast(error?.message || '更新账号失败', 'error');
             }
@@ -18427,7 +18439,7 @@ let removedProviderConfigCleared = false;
             submitServerAuth, logoutServerAccount, submitChangePassword, revokeServerSession,
             refreshServerAccountInfo, refreshAdminPanel, adminToggleRegistration,
             adminCopyCardvaultSyncKey, adminSaveCardvaultSyncKey, adminRotateCardvaultSyncKey,
-            adminCreateUserAccount, adminPatchUser, adminResetUserPassword,
+            adminCreateUserAccount, adminPatchUser, adminResetUserPassword, mediaUsageLabel,
             adminGenerateInvite, adminRevokeInvite,
             showCharacterExportModal, openCharacterExportModal, confirmCharacterExport, // Character Export Modal
             updateModalRef, latestUpdateConfig,

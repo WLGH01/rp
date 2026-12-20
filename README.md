@@ -140,10 +140,12 @@ See [.env.example](./.env.example) for the full list:
 | `APP_SECRET_KEY` | Auto-generated in `DATA_DIR` | Master key for JWT signing & AES-256-GCM secret encryption |
 | `ALLOW_REGISTRATION` | `false` | Public self-registration after initial admin setup |
 | `SESSION_TTL_DAYS` | `30` | Login session lifetime in days |
-| `DEFAULT_STORAGE_QUOTA_MB` | `1024` | Per-user media storage quota (MB) |
+| `DEFAULT_STORAGE_QUOTA_MB` | `0` | Media quota in MB for new accounts. Zero means unlimited. Admins can view usage and remaining space and edit each quota in the account list. |
 | `CORS_ORIGINS` | *(empty — same-origin)* | Comma-separated allowed CORS origins |
 | `TRUST_PROXY` | `true` | Trust `X-Forwarded-For` and `X-Forwarded-Proto` headers |
 | `ACP_BINARY` | `/usr/local/bin/agy` | Path to official Google Antigravity CLI |
+
+On the first upgrade with a zero default, accounts set to exactly 1024 MB become unlimited. Other quotas stay unchanged. To keep the old limit, set `DEFAULT_STORAGE_QUOTA_MB=1024` before upgrading. Admins can change any account's quota afterward. Disk capacity and single-file limits still apply.
 
 </details>
 

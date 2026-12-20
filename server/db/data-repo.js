@@ -61,7 +61,7 @@ export const createDataRepo = (db, config) => {
 
     const getUserQuotaBytes = (userId) => {
         const row = prep('SELECT storage_quota_mb FROM users WHERE id = ?').get(String(userId));
-        const mb = Number(row?.storage_quota_mb) || config.defaultStorageQuotaMb;
+        const mb = Number(row?.storage_quota_mb ?? config.defaultStorageQuotaMb);
         return mb * 1024 * 1024;
     };
 
@@ -99,9 +99,8 @@ export const createDataRepo = (db, config) => {
             };
         }
 
-        const currentUsage = getUserMediaUsageBytes(uid);
         const quotaBytes = getUserQuotaBytes(uid);
-        if (currentUsage + buf.length > quotaBytes) {
+        if (quotaBytes > 0 && getUserMediaUsageBytes(uid) + buf.length > quotaBytes) {
             throw Object.assign(new Error(`超出账号存储配额（${Math.round(quotaBytes / 1048576)}MB）`), { statusCode: 413 });
         }
 
@@ -170,6 +169,7 @@ export const createDataRepo = (db, config) => {
             bytes: Number(row?.bytes) || 0,
             totalBytes,
             quotaBytes,
+            remainingBytes: quotaBytes > 0 ? Math.max(0, quotaBytes - totalBytes) : null,
             latest: row?.latest ? new Date(Number(row.latest)).toISOString() : null
         };
     };

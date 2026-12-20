@@ -146,7 +146,7 @@ export const createAuthAdminHandler = ({ config, usersRepo, eventBus, acpPool })
         if (req.method === 'GET' && url.pathname === '/v1/auth/me') {
             return sendJson(req, res, config, 200, {
                 ok: true,
-                user: usersRepo.toPublicUser(auth.user),
+                user: usersRepo.getAccountInfo(auth.user.id),
                 currentSessionId: auth.session.id,
                 sessions: usersRepo.listSessionsForUser(auth.user.id),
                 system: {
@@ -205,6 +205,7 @@ export const createAuthAdminHandler = ({ config, usersRepo, eventBus, acpPool })
                     system: {
                         allowRegistration: usersRepo.isRegistrationOpen(),
                         activeAcpUsers: acpPool.size(),
+                        defaultStorageQuotaMb: config.defaultStorageQuotaMb,
                         cardvaultSyncApiKey: getCardvaultSyncKey()
                     }
                 });

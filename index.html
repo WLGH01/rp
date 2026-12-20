@@ -4421,7 +4421,7 @@
                                         <div class="font-bold text-gray-800">
                                             内置 ACP：{{ serverAuth.user.acpEnabled ? '已启用（独立隔离）' : '未启用' }}
                                         </div>
-                                        <div class="text-gray-400 mt-0.5">媒体配额：{{ serverAuth.user.storageQuotaMb }} MB</div>
+                                        <div class="text-gray-500 mt-0.5">{{ mediaUsageLabel(serverAuth.user) }}</div>
                                     </div>
                                 </div>
 
@@ -4538,6 +4538,13 @@
                                     <!-- 手动创建账号 -->
                                     <div class="rounded-xl bg-white border border-indigo-100 p-3 space-y-2">
                                         <div class="text-xs font-bold text-gray-700">手动创建新账号</div>
+                                        <label class="flex flex-wrap items-center gap-2 text-xs text-gray-600">
+                                            媒体配额（MB）
+                                            <input v-model.number="adminState.newUser.storageQuotaMb" type="number" min="0" step="1" inputmode="numeric"
+                                                :placeholder="'默认 ' + (adminState.defaultStorageQuotaMb || '无限制')"
+                                                class="w-32 h-9 rounded-lg border border-gray-200 px-2 bg-white">
+                                            留空使用默认值，0 表示无限制
+                                        </label>
                                         <div class="grid grid-cols-1 md:grid-cols-4 gap-2">
                                             <input v-model="adminState.newUser.username" type="text" placeholder="用户名（3-32位）"
                                                 class="h-9 rounded-lg border border-gray-200 px-3 text-xs focus:border-indigo-500 focus:outline-none">
@@ -4555,6 +4562,7 @@
                                     <!-- 用户列表 -->
                                     <div class="rounded-xl bg-white border border-indigo-100 p-3 space-y-2">
                                         <div class="text-xs font-bold text-gray-700">账号列表（共 {{ adminState.users.length }} 个）</div>
+                                        <p class="text-xs text-gray-500">媒体配额包含头像、生图和参考图原图。填 0 表示无限制。调低配额会限制新增文件，已有文件保留。</p>
                                         <div class="space-y-2">
                                             <div v-for="u in adminState.users" :key="u.id"
                                                 class="flex flex-wrap items-center justify-between gap-2 py-2 border-b border-gray-100 last:border-0 text-xs">
@@ -4583,6 +4591,16 @@
                                                         class="px-2 py-1 rounded-lg border border-gray-200 text-[11px] text-gray-600 hover:bg-gray-50">
                                                         重置密码
                                                     </button>
+                                                </div>
+                                                <div class="w-full flex flex-wrap items-center gap-2 text-gray-600">
+                                                    <span class="mr-auto">{{ mediaUsageLabel(u) }}</span>
+                                                    <label class="flex items-center gap-1">配额（MB）
+                                                        <input v-model.number="u.quotaDraft" type="number" min="0" step="1" inputmode="numeric"
+                                                            :aria-label="u.username + ' 媒体配额（MB）'" class="w-24 h-9 rounded-lg border border-gray-200 px-2 bg-white">
+                                                    </label>
+                                                    <button type="button" @click="adminPatchUser(u, { storageQuotaMb: u.quotaDraft })"
+                                                        :disabled="adminState.loading || u.quotaDraft === u.storageQuotaMb || u.quotaDraft === ''"
+                                                        class="h-9 rounded-lg px-3 bg-teal-600 text-white disabled:opacity-40">保存配额</button>
                                                 </div>
                                             </div>
                                         </div>

@@ -18,6 +18,8 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createRphubServer } from '../server/index.js';
+import { openDatabase } from '../server/db/database.js';
+import { createUsersRepo } from '../server/db/users-repo.js';
 
 let passed = 0;
 let failed = 0;
@@ -41,6 +43,7 @@ const app = createRphubServer({
     corsOrigins: 'https://rp.allowed.test',
     trustProxy: true,
     allowRegistration: false,
+    defaultStorageQuotaMb: 0,
     log: () => {}
 });
 
@@ -309,6 +312,53 @@ try {
         // 确认用户 A 数据完好无损
         const aChars = await api('/v1/characters', { token: adminToken });
         assert.equal(aChars.data.characters.length, 1);
+    });
+
+    await checkAsync('媒体配额支持无限制、管理员调整、用量统计及超额保护', async () => {
+        const patch = (storageQuotaMb, token = adminToken) => api('/v1/admin/users/' + adminUser.id, {
+            method: 'PATCH', token, body: { storageQuotaMb }
+        });
+        const me = await api('/v1/auth/me', { token: adminToken });
+        assert.equal(me.data.user.storageQuotaMb, 0);
+        assert.ok(me.data.user.storageUsedBytes > 0);
+        const accounts = await api('/v1/admin/users', { token: adminToken });
+        assert.equal(accounts.data.users.find(u => u.id === adminUser.id).storageUsedBytes, me.data.user.storageUsedBytes);
+        assert.equal((await patch(0, userBToken)).status, 403);
+        assert.equal((await patch(-1)).status, 400);
+        assert.equal((await patch(1)).data.user.storageQuotaMb, 1);
+        const stats = await api('/v1/files/stats', { token: adminToken });
+        assert.equal(stats.data.remainingBytes, 1048576 - me.data.user.storageUsedBytes);
+        const upload = () => api('/v1/files/images', {
+            method: 'POST', token: adminToken, body: { data: 'data:image/png;base64,' + Buffer.alloc(1048576).toString('base64') }
+        });
+        assert.equal((await upload()).status, 413);
+        assert.equal((await patch(0)).data.user.storageQuotaMb, 0);
+        assert.equal((await upload()).status, 200);
+        assert.equal((await api('/v1/files/stats', { token: adminToken })).data.remainingBytes, null);
+    });
+
+    await checkAsync('旧 1024 MB 配额只迁移一次，保留其他额度与后续手动设置', async () => {
+        const config = { ...app.config, dbPath: path.join(tmpRoot, 'quota.db'), defaultStorageQuotaMb: 1024 };
+        let db = openDatabase(config);
+        try {
+            const repo = createUsersRepo(db, config);
+            const legacy = repo.createUser({ username: 'legacy', passwordHash: 'test' });
+            const custom = repo.createUser({ username: 'custom', passwordHash: 'test', storageQuotaMb: 80 });
+            assert.equal(repo.createUser({ username: 'unlimited', passwordHash: 'test', storageQuotaMb: 0 }).storageQuotaMb, 0);
+            db.exec("DELETE FROM system_config WHERE key = 'storage_quota_zero_unlimited_v1'");
+            db.close();
+            config.defaultStorageQuotaMb = 0;
+            db = openDatabase(config);
+            const upgraded = createUsersRepo(db, config);
+            assert.equal(upgraded.getAccountInfo(legacy.id).storageQuotaMb, 0);
+            assert.equal(upgraded.getAccountInfo(custom.id).storageQuotaMb, 80);
+            upgraded.updateUserByAdmin(legacy.id, { storageQuotaMb: 1024 });
+            db.close();
+            db = openDatabase(config);
+            assert.equal(createUsersRepo(db, config).getAccountInfo(legacy.id).storageQuotaMb, 1024);
+        } finally {
+            db.close();
+        }
     });
 
     console.log('\n[4] Google Antigravity ACP 按 user_id 严格隔离与管理员权限管控');
