@@ -1,6 +1,19 @@
 // 仅处理 Nai2API 网关原图。缓存与归档索引仍使用原始地址。
 window.RPHubNaiDownloads = (() => {
     const active = new Map();
+    // 网关任务地址可能很快失效。按缓存条目保留最近的原图供卡片重建，不把 base64 写入同步数据。
+    const recent = new Map();
+    let recentBytes = 0;
+    function remember(entry, data) {
+        if (!entry || recent.has(entry) || data.length > 32 * 1024 * 1024) return;
+        recent.set(entry, data);
+        recentBytes += data.length;
+        while (recentBytes > 32 * 1024 * 1024) {
+            const oldest = recent.keys().next().value;
+            recentBytes -= recent.get(oldest).length;
+            recent.delete(oldest);
+        }
+    }
     const week = 7 * 86400000;
     const prune = rows => rows.filter(row => row?.at > Date.now() - week).slice(0, 200);
 
@@ -63,12 +76,13 @@ window.RPHubNaiDownloads = (() => {
             active.set(url, transfer);
             run(url, transfer, options).finally(() => active.delete(url));
         }
+        if (!image) return true; // 任务先开始下载，卡片可随后接入。
         transfer.images.add(image);
         if (transfer.src) image.src = transfer.src;
         return true;
     }
 
-    async function run(url, transfer, { generationMs, record, archive }) {
+    async function run(url, transfer, { generationMs, record, archive, entry, onFailure }) {
         const start = performance.now();
         let headers, previewUrl, pendingUrl;
         function clearPreview() {
@@ -117,6 +131,7 @@ window.RPHubNaiDownloads = (() => {
             log(blob.size, true, end);
         } catch {
             log(0, false);
+            onFailure?.();
             // 跨域策略只允许 img 直显时，保留原来的显示能力。
             if (headers == null) display(url);
             else for (const img of transfer.images) {
@@ -126,8 +141,9 @@ window.RPHubNaiDownloads = (() => {
         } finally {
             clearPreview();
         }
+        remember(entry, data);
         display(data);
         await archive(data);
     }
-    return { useHistory, show };
+    return { useHistory, show, recentImage: entry => recent.get(entry) };
 })();

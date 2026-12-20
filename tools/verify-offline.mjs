@@ -56,7 +56,9 @@ const REMOTE_RULES = [
 const remoteHits = [];
 for (const abs of files.filter(f => /\.(html|js|mjs|css)$/i.test(f) && !isVendor(f))) {
     const text = fs.readFileSync(abs, 'utf8');
-    const scannable = /\.html$/i.test(abs) ? staticHtml(text) : text;
+    // JS 的 new URL(...) 构造函数不属于 CSS url(...) 资源引用。
+    const scannable = /\.html$/i.test(abs) ? staticHtml(text)
+        : /\.m?js$/i.test(abs) ? text.replace(/\bnew\s+URL\s*\(/g, 'newURL(') : text;
     for (const [rule, re] of REMOTE_RULES) {
         for (const match of scannable.matchAll(re)) remoteHits.push(`${rel(abs)}  [${rule}]  ${match[1]}`);
     }

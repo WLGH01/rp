@@ -214,14 +214,24 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
         }
         if (p === '/v1/image-cache/lookup' && req.method === 'POST') {
             const body = await readJsonBody(req, config.maxJsonBodyBytes);
+            if (body?.expectedUserId && body.expectedUserId !== uid) {
+                return sendJson(req, res, config, 409, { error: '登录账号已切换，请返回原账号重试' });
+            }
             const entries = dataRepo.lookupImageCacheEntries(uid, body?.keys);
             return sendJson(req, res, config, 200, { ok: true, entries });
         }
         if (p === '/v1/image-cache/entry' && req.method === 'PUT') {
             const body = await readJsonBody(req, config.maxJsonBodyBytes);
+            if (body?.expectedUserId && body.expectedUserId !== uid) {
+                return sendJson(req, res, config, 409, { error: '登录账号已切换，请返回原账号重试' });
+            }
             const saved = dataRepo.upsertImageCacheEntry(uid, body?.key, body?.entry, {
                 maxEntries: body?.maxEntries
             });
+            if (!saved.skipped && !saved.superseded) {
+                eventBus.publish(uid, { entity: 'image_cache', key: body.key, generatedAt: body.entry.generatedAt },
+                    { excludeClientId: clientId });
+            }
             return sendJson(req, res, config, 200, { ok: true, ...saved });
         }
         if (p === '/v1/image-cache/prune' && req.method === 'POST') {
@@ -251,6 +261,9 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
         // --- 6. 媒体文件归档与按 user_id 强鉴权读取 ---
         if ((p === '/v1/files/images' || p === '/v1/images') && req.method === 'POST') {
             const body = await readJsonBody(req, config.maxJsonBodyBytes);
+            if (body?.expectedUserId && body.expectedUserId !== uid) {
+                return sendJson(req, res, config, 409, { error: '登录账号已切换，请返回原账号重试' });
+            }
             const saved = dataRepo.storeMediaFromDataUrl(uid, {
                 kind: body?.kind === 'avatar' ? 'avatar' : 'generated_image',
                 data: body?.data,

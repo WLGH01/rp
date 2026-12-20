@@ -648,6 +648,7 @@ const app = createApp({
             // Google Antigravity ACP 连接方式：
             //   local  = 方案一（容器内置 / 本机同源 /api/v1/acp）
             //   remote = 方案二（电脑端局域网桥接，复用 Windows/Mac 已登录的官方 agy）
+            acpEnabled: true,
             acpConnectionMode: 'local',
             acpEndpoint: '',
             acpRemoteUrl: '',
@@ -1100,7 +1101,8 @@ let removedProviderConfigCleared = false;
         const getCustomApiProvider = (id) => customApiProviderList.value.find(provider => provider.id === id) || null;
         // 内置预设 + 用户自定义地址 = 眼下所有可用的 API 地址。
         const allApiProviders = computed(() => [
-            ...apiProviderOptions.map(provider => ({ ...provider, builtin: true })),
+            ...apiProviderOptions.filter(provider => settings.acpEnabled || provider.kind !== 'acp')
+                .map(provider => ({ ...provider, builtin: true })),
             ...customApiProviderList.value.map(provider => ({
                 id: String(provider.id || ''),
                 name: String(provider.name || provider.id || '自定义'),
@@ -1111,6 +1113,8 @@ let removedProviderConfigCleared = false;
         ]);
         const customApiProviderOptions = computed(() => allApiProviders.value.filter(provider => !provider.builtin));
         const getApiProviderById = (id) => allApiProviders.value.find(provider => provider.id === id) || null;
+        const isKnownProviderId = id => acpProvider.isAcpProviderId(id) || !!getApiProviderById(id);
+        const isProviderDisabled = id => !settings.acpEnabled && acpProvider.isAcpProviderId(id);
         const getApiProviderByUrl = (url) => {
             const currentUrl = normalizeApiProviderUrl(url);
             if (!currentUrl) return null;
@@ -1392,18 +1396,31 @@ let removedProviderConfigCleared = false;
         };
         const refreshServerAccountInfo = async () => {
             if (!serverAuth.enabled || !serverAuth.user) return;
+            const owner = serverAuth.user.id;
             try {
                 const me = await serverClient.fetchMe();
+                if (serverAuth.user?.id !== owner) return;
+                if (me.user?.id !== owner) {
+                    // 另一标签页切换了账号，不能把新身份装到旧的聊天和归档队列上。
+                    serverClient.disconnectEvents();
+                    imageArchiveQueue?.close();
+                    window.location.reload();
+                    return;
+                }
                 serverAuth.user = me.user;
                 serverAuth.currentSessionId = me.currentSessionId || '';
                 serverAuth.sessions = Array.isArray(me.sessions) ? me.sessions : [];
                 serverAuth.allowRegistration = Boolean(me.system?.allowRegistration);
                 if (me.user?.role === 'admin') await refreshAdminPanel();
             } catch (error) {
-                if (error?.status === 401) {
+                if (error?.status === 401 && serverAuth.user?.id === owner) {
                     serverAuth.user = null;
                     serverAuth.showAuthGate = true;
                     serverClient.disconnectEvents();
+                    imageArchiveQueue?.close();
+                    imageArchiveQueue = null;
+                    completedImageJobsByTag.clear();
+                    missingServerImageTagKeys.clear();
                 }
             }
         };
@@ -1487,6 +1504,11 @@ let removedProviderConfigCleared = false;
                     if (rememberMe) localStorage.setItem('rphub_saved_username', String(username).trim());
                     else localStorage.removeItem('rphub_saved_username');
                 } catch { }
+                // 过期后重新登录需要重新挂载整个工作区，不能复用已启动的旧账号。
+                if (_bootstrappedAppData) {
+                    window.location.reload();
+                    return;
+                }
                 serverAuth.user = res.user;
                 serverAuth.needsFirstAdmin = false;
                 serverAuth.showAuthGate = false;
@@ -1675,7 +1697,7 @@ let removedProviderConfigCleared = false;
         };
 
         const isAcpApiProvider = computed(() => selectedApiProvider.value?.kind === 'acp' || acpProvider.isAcpProviderId(selectedApiProvider.value?.id));
-        const resolveAcpConnectionConfig = () => acpProvider.resolveAcpConnection({
+        const resolveAcpConnectionConfig = () => !settings.acpEnabled ? { endpoint: '', bridgeToken: '' } : acpProvider.resolveAcpConnection({
             mode: settings.acpConnectionMode,
             localEndpoint: settings.acpEndpoint,
             remoteUrl: settings.acpRemoteUrl,
@@ -1853,6 +1875,7 @@ let removedProviderConfigCleared = false;
             if (acpState.authenticated) clearPendingAcpLogin();
         };
         const refreshAcpStatus = async ({ includeQuota = false, refresh = false, forceQuota = false, silent = false } = {}) => {
+            if (!settings.acpEnabled) return null;
             const conn = resolveAcpConnectionConfig();
             if (!conn.endpoint) {
                 acpState.status = 'error';
@@ -1887,7 +1910,7 @@ let removedProviderConfigCleared = false;
         };
         // 仅在用户主动点击按钮时手动查询 ACP 额度，绝不自动轮询或后台调用 agy usage CLI。
         const refreshAcpQuota = async ({ silent = false } = {}) => {
-            if (acpState.quotaLoading) return null;
+            if (!settings.acpEnabled || acpState.quotaLoading) return null;
             const now = Date.now();
             if (acpState.quotaCooldownUntil > now) {
                 acpState.quotaCooldownNotice = `${Math.ceil((acpState.quotaCooldownUntil - now) / 1000)} 秒后可再次查询`;
@@ -2004,6 +2027,7 @@ let removedProviderConfigCleared = false;
             acpState.error = '';
             clearPendingAcpLogin();
             clearAcpAccountView();
+            const epoch = acpAccountEpoch;
             showToast(forceCodeFlow
                 ? '正在获取 Google 官方授权码登录链接...'
                 : '正在调用官方 Google Antigravity 授权流程...', 'info');
@@ -2014,6 +2038,7 @@ let removedProviderConfigCleared = false;
                     methodId: acpState.selectedAuthMethod || 'oauth-personal',
                     forceCodeFlow
                 });
+                if (epoch !== acpAccountEpoch) return;
                 if (result?.status) applyAcpStatusPayload(result.status);
                 if (result?.needsCodeInput && result?.authUrl) {
                     acpState.pendingAuthUrl = String(result.authUrl);
@@ -2034,6 +2059,7 @@ let removedProviderConfigCleared = false;
                     showToast(msg, 'warning');
                 }
             } catch (error) {
+                if (epoch !== acpAccountEpoch) return;
                 acpState.error = error?.message || 'Google Antigravity 授权失败';
                 showToast(acpState.error, 'error');
             } finally {
@@ -2041,6 +2067,8 @@ let removedProviderConfigCleared = false;
             }
         };
         const completeAcpLogin = async () => {
+            if (!settings.acpEnabled) return;
+            const epoch = acpAccountEpoch;
             if (acpState.authBusy) return;
             const codeOrUrl = String(acpState.pendingAuthInput || '').trim();
             if (!codeOrUrl) {
@@ -2057,6 +2085,7 @@ let removedProviderConfigCleared = false;
                     loginSessionId: acpState.pendingLoginSessionId,
                     codeOrUrl
                 });
+                if (epoch !== acpAccountEpoch) return;
                 if (result?.status) applyAcpStatusPayload(result.status);
                 if (result?.ok) {
                     clearPendingAcpLogin();
@@ -2069,6 +2098,7 @@ let removedProviderConfigCleared = false;
                     showToast(msg, 'warning');
                 }
             } catch (error) {
+                if (epoch !== acpAccountEpoch) return;
                 acpState.error = error?.message || '提交官方授权码失败';
                 showToast(acpState.error, 'error');
             } finally {
@@ -2500,7 +2530,7 @@ let removedProviderConfigCleared = false;
             const mainModel = String(settings.model || '').trim();
             const mainTarget = resolveProviderRequestTarget(mainModel, settings.modelProviderId);
             if (!isProviderTargetReady(mainTarget)) {
-                throw new Error('请先配置可用的模型接口（或完成 Google Antigravity ACP 登录）');
+                throw new Error('请先配置可用的模型接口');
             }
             if (!mainModel) throw new Error('请先选择用于总结的模型');
             return { model: mainModel, providerId: settings.modelProviderId, target: mainTarget };
@@ -2553,7 +2583,7 @@ let removedProviderConfigCleared = false;
                 }
                 : { ...createEmptyAcpRolloverState(), previousSnapshot: prevSnap };
             await saveStoryBranchesForCharacter(currentCharacter.value);
-            if (resetSession && (isCurrentChatModelAcp.value || acpState.authenticated)) {
+            if (settings.acpEnabled && resetSession && (isCurrentChatModelAcp.value || acpState.authenticated)) {
                 await resetCurrentAcpSession(true);
             }
         };
@@ -2575,7 +2605,7 @@ let removedProviderConfigCleared = false;
                     previousSnapshot: null
                 };
                 await saveStoryBranchesForCharacter(currentCharacter.value);
-                if (isCurrentChatModelAcp.value || acpState.authenticated) {
+                if (settings.acpEnabled && (isCurrentChatModelAcp.value || acpState.authenticated)) {
                     await resetCurrentAcpSession(true);
                 }
                 showToast('已撤销上一次长会话总结并恢复之前归档点', 'success');
@@ -2788,6 +2818,10 @@ let removedProviderConfigCleared = false;
         };
         // 一次请求真正要用的地址与 Key（url/apiKey/kind），供所有 LLM 调用点复用。
         const resolveProviderRequestTarget = (model, providerId) => {
+            // 保留已绑定的槽位，禁用期间不能把请求转发到其他地址。
+            if (isProviderDisabled(providerId)) {
+                return { providerId: '', kind: 'disabled', url: '', apiKey: '' };
+            }
             const provider = resolveApiProviderForModel(model, providerId);
             if (provider) {
                 if (provider.kind === 'acp' || acpProvider.isAcpProviderId(provider.id)) {
@@ -2832,7 +2866,8 @@ let removedProviderConfigCleared = false;
             });
             // 只读读取 computed chatModelSlots，绝不在 syncSettingsToGenerator 中写入 settings.chatModelSlots（否则触发 watch 死循环导致打开工坊卡死）
             const slots = chatModelSlots.value
-                .filter(slot => String(slot?.model || '').trim())
+                .filter(slot => String(slot?.model || '').trim()
+                    && !isProviderDisabled(slot.providerId))
                 .map(slot => ({
                     mode: slot.mode,
                     label: `槽位 ${slot.index + 1}`,
@@ -2849,7 +2884,7 @@ let removedProviderConfigCleared = false;
                 providers,
                 chatModelSlots: slots,
                 availableModels: models,
-                currentModel: {
+                currentModel: isProviderDisabled(settings.modelProviderId) ? { model: '', providerId: '' } : {
                     model: String(settings.model || '').trim(),
                     providerId: String(settings.modelProviderId || '').trim()
                 },
@@ -2864,6 +2899,15 @@ let removedProviderConfigCleared = false;
                     // 工坊页拿 settings.apiUrl/apiKey 兜底，同时注入完整模型目录与聊天槽位，支持 ACP 与服务端代理。
                     const target = resolveProviderRequestTarget(settings.model, settings.modelProviderId);
                     const syncedSettings = JSON.parse(JSON.stringify(settings));
+                    if (!settings.acpEnabled) {
+                        syncedSettings.chatModelSlots = visibleChatModelSlots.value.map(({ model, providerId }) => ({ model, providerId }));
+                        ['qualityModel', 'balancedModel', 'fastModel'].forEach((key, i) => {
+                            syncedSettings[key] = syncedSettings.chatModelSlots[i]?.model || '';
+                        });
+                        if (isProviderDisabled(settings.modelProviderId)) {
+                            syncedSettings.model = syncedSettings.modelProviderId = '';
+                        }
+                    }
                     if (target.url) {
                         syncedSettings.apiUrl = target.url;
                         syncedSettings.apiKey = target.apiKey;
@@ -3012,8 +3056,8 @@ let removedProviderConfigCleared = false;
                         apiProviderId: settings.apiProviderId,
                         apiProviderKeys: JSON.parse(JSON.stringify(settings.apiProviderKeys || {})),
                         apiKey: settings.apiKey,
-                        model: settings.model,
-                        modelProviderId: settings.modelProviderId,
+                        model: catalog.currentModel.model,
+                        modelProviderId: catalog.currentModel.providerId,
                         // 兼容镜像（老版 novel 页读这两个字段）
                         customApiUrl: settings.customApiUrl,
                         customApiUrl2: settings.customApiUrl2
@@ -3033,6 +3077,7 @@ let removedProviderConfigCleared = false;
                 const requestId = String(event.data.requestId || '');
                 const providerId = String(event.data.providerId || '').trim();
                 try {
+                    if (isProviderDisabled(providerId)) throw new Error('所选提供商已关闭');
                     if (providerId && acpProvider.isAcpProviderId(providerId)) {
                         const conn = resolveAcpConnectionConfig();
                         if (conn.endpoint) {
@@ -3042,7 +3087,7 @@ let removedProviderConfigCleared = false;
                                 bridgeToken: conn.bridgeToken,
                                 refresh: Boolean(event.data.force)
                             });
-                            if (epoch !== acpAccountEpoch) return null;
+                            if (epoch !== acpAccountEpoch) throw new Error('提供商状态已变化，请重新选择模型');
                             if (Array.isArray(data?.models) && data.models.length) {
                                 providerModelCache[acpProvider.ACP_PROVIDER_ID] = data.models.map(item => ({ id: item.id, name: item.name || item.id }));
                             }
@@ -3097,7 +3142,7 @@ let removedProviderConfigCleared = false;
                     return;
                 }
                 if (!isProviderTargetReady(target)) {
-                    event.source.postMessage({ type: 'RPHUB_LLM_ERROR', requestId, error: '所选模型的 API 地址或密钥未配置（或 ACP 未就绪）' }, replyOrigin);
+                    event.source.postMessage({ type: 'RPHUB_LLM_ERROR', requestId, error: '所选模型的提供商未配置或不可用' }, replyOrigin);
                     return;
                 }
                 const controller = new AbortController();
@@ -3154,7 +3199,7 @@ let removedProviderConfigCleared = false;
         window.addEventListener('message', handleWindowMessage);
 
         // 地址 / Key / 槽位 / 可用模型目录变化时实时同步给工坊页。
-        watch(() => [settings.apiUrl, settings.apiKey, settings.model, settings.modelProviderId, settings.chatModelSlots, availableModels.value.length], () => {
+        watch(() => [settings.apiUrl, settings.apiKey, settings.model, settings.modelProviderId, settings.chatModelSlots, settings.acpEnabled, availableModels.value.length], () => {
             syncSettingsToGenerator();
         }, { deep: true });
 
@@ -3188,7 +3233,12 @@ let removedProviderConfigCleared = false;
                 };
             });
         });
-        const configuredChatModelSlotCount = computed(() => chatModelSlots.value.filter(slot => slot.model).length);
+        // 隐藏停用的提供商，保留槽位编号和原始绑定，重新开启后可继续使用。
+        const visibleChatModelSlots = computed(() => chatModelSlots.value.map(slot =>
+            isProviderDisabled(slot.providerId)
+                ? { mode: slot.mode, index: slot.index, disabled: true, model: '', providerId: '', providerName: '', requestUrl: '' }
+                : slot));
+        const configuredChatModelSlotCount = computed(() => visibleChatModelSlots.value.filter(slot => slot.model).length);
         const ensureChatModelSlots = () => {
             const source = Array.isArray(settings.chatModelSlots) ? settings.chatModelSlots : [];
             const normalized = slotModesFor(source).map((mode, index) => {
@@ -3231,7 +3281,7 @@ let removedProviderConfigCleared = false;
                 let model = String(slot.model || '').trim();
                 if (!model && index < legacyModels.length) model = String(legacyModels[index] || '').trim();
                 let providerId = String(slot.providerId || '').trim();
-                if (providerId && !getApiProviderById(providerId)) providerId = '';
+                if (providerId && !isKnownProviderId(providerId)) providerId = '';
                 return { model, providerId };
             });
             syncLegacySlotMirrors();
@@ -3242,7 +3292,7 @@ let removedProviderConfigCleared = false;
                 currentModelMode.value = matched.mode;
                 if (matched.providerId) settings.modelProviderId = matched.providerId;
             } else if (!current) {
-                const first = chatModelSlots.value.find(slot => slot.model);
+                const first = visibleChatModelSlots.value.find(slot => slot.model);
                 if (first) {
                     currentModelMode.value = first.mode;
                     settings.model = first.model;
@@ -3276,8 +3326,9 @@ let removedProviderConfigCleared = false;
         const modelMode = computed({
             get: () => currentModelMode.value,
             set: (val) => {
-                currentModelMode.value = val;
                 const slot = chatModelSlots.value.find(item => item.mode === val);
+                if (isProviderDisabled(slot?.providerId)) return;
+                currentModelMode.value = val;
                 settings.model = slot ? slot.model : '';
                 settings.modelProviderId = slot?.providerId || '';
                 showModelSelector.value = false;
@@ -3285,7 +3336,7 @@ let removedProviderConfigCleared = false;
             }
         });
         const selectChatModelSlot = (slot) => {
-            if (!slot?.model) return;
+            if (!slot?.model || isProviderDisabled(slot.providerId)) return;
             currentModelMode.value = slot.mode;
             settings.model = slot.model;
             settings.modelProviderId = slot.providerId || '';
@@ -3303,6 +3354,7 @@ let removedProviderConfigCleared = false;
             if (index < 0) return;
             const list = ensureChatModelSlots();
             const slot = list[index];
+            if (isProviderDisabled(slot.providerId)) return;
             const nextModel = String(newModel || '');
             if (slot.model !== nextModel) {
                 slot.model = nextModel;
@@ -3441,7 +3493,12 @@ let removedProviderConfigCleared = false;
             )) || null;
         };
         const applyBoundModelFromPresetSet = (set) => {
-            const boundList = getPresetSetBoundModels(set);
+            const boundList = getPresetSetBoundModels(set).filter(entry => {
+                if (entry.providerId) return !isProviderDisabled(entry.providerId);
+                // 老预设可能只有模型名，不能让已隐藏的槽位回退到其他提供商。
+                const matches = chatModelSlots.value.filter(slot => slot.model === entry.model);
+                return !matches.length || matches.some(slot => !isProviderDisabled(slot.providerId));
+            });
             if (!boundList.length) return '';
             // 当前聊天模型已经在绑定列表里，保持当前模型不强切
             const currentModel = String(settings.model || '').trim();
@@ -3451,7 +3508,7 @@ let removedProviderConfigCleared = false;
             }
             // 优先切到已配置在聊天槽位里的某个绑定模型
             for (const entry of boundList) {
-                const matchedSlot = chatModelSlots.value.find(slot =>
+                const matchedSlot = visibleChatModelSlots.value.find(slot =>
                     slot.model === entry.model && (!entry.providerId || !slot.providerId || slot.providerId === entry.providerId)
                 );
                 if (matchedSlot) {
@@ -4027,9 +4084,9 @@ let removedProviderConfigCleared = false;
             memorySettings.classicModel = String(memorySettings.classicModel || '').trim();
             memorySettings.embeddingModel = String(memorySettings.embeddingModel || '').trim();
             // 地址绑定指向不存在的地址（例如删掉了那条自定义地址）时解绑，交给自动匹配兜底。
-            memorySettings.classicModelProviderId = getApiProviderById(memorySettings.classicModelProviderId)
+            memorySettings.classicModelProviderId = isKnownProviderId(memorySettings.classicModelProviderId)
                 ? String(memorySettings.classicModelProviderId) : '';
-            memorySettings.embeddingModelProviderId = getApiProviderById(memorySettings.embeddingModelProviderId)
+            memorySettings.embeddingModelProviderId = isKnownProviderId(memorySettings.embeddingModelProviderId)
                 ? String(memorySettings.embeddingModelProviderId) : '';
             memorySettings.summaryKeepFloors = normalizeKeepFloors(
                 memorySettings.summaryKeepFloors,
@@ -4106,7 +4163,7 @@ let removedProviderConfigCleared = false;
                 normalized.model = String(tool.model || fallback.model || '').trim();
                 // 「另配模型」可以从任意地址里选，选完记住它属于哪家（请求时按这个走）。
                 const modelProviderId = String(tool.modelProviderId || fallback.modelProviderId || '').trim();
-                normalized.modelProviderId = getApiProviderById(modelProviderId) ? modelProviderId : '';
+                normalized.modelProviderId = isKnownProviderId(modelProviderId) ? modelProviderId : '';
             }
             return normalized;
         };
@@ -4286,6 +4343,9 @@ let removedProviderConfigCleared = false;
         const requestTrackedChatCompletion = (options, type) => {
             const { providerId, ...rest } = options || {};
             const target = resolveProviderRequestTarget(rest.model, providerId);
+            if (target.kind === 'disabled') {
+                return Promise.reject(new Error('当前模型的提供商已关闭，请选择其他模型。'));
+            }
             const reqCharacterId = String(currentCharacter.value?.uuid || '');
             const reqStoryScopeId = String(buildStoryBranchScopeId(reqCharacterId, activeStoryBranchId.value) || '');
             if (target.kind === 'acp') {
@@ -4920,6 +4980,7 @@ let removedProviderConfigCleared = false;
                 if (serverClient && serverAuth.enabled && serverAuth.user && typeof serverClient.getImageCacheStats === 'function') {
                     completedImageJobsByTag.clear();
                     missingServerImageTagKeys.clear();
+                    startImageArchiveQueue();
                     serverClient.getImageCacheStats().then((stats) => {
                         imageCacheEntryCount.value = Number(stats?.count || 0);
                     }).catch((e) => {
@@ -4927,7 +4988,7 @@ let removedProviderConfigCleared = false;
                     });
                 } else {
                     // 纯本地离线模式回退：后台异步加载历史生图缓存，不阻塞首屏渲染
-                    getStoredValue('generated_images_cache').then((savedImageCache) => {
+                    localImageCacheReady = getStoredValue('generated_images_cache').then((savedImageCache) => {
                         if (savedImageCache && typeof savedImageCache === 'object') {
                             let pruned = false;
                             Object.entries(savedImageCache).forEach(([k, v]) => {
@@ -4937,7 +4998,7 @@ let removedProviderConfigCleared = false;
                                     delete entry.resolvedUrl;
                                     pruned = true;
                                 }
-                                completedImageJobsByTag.set(k, entry);
+                                if (!completedImageJobsByTag.has(k)) completedImageJobsByTag.set(k, entry);
                             });
                             imageCacheEntryCount.value = completedImageJobsByTag.size;
                             if (pruned) persistCompletedImageJob();
@@ -5769,7 +5830,7 @@ let removedProviderConfigCleared = false;
         const requestTtsAssistantText = async ({ system, prompt, temperature = 0.9 }) => {
             const target = resolveProviderRequestTarget(settings.model, settings.modelProviderId);
             if (!isProviderTargetReady(target)) {
-                throw new Error('请先在「API 连接与服务」里配置主模型（地址 + Key 或完成 Google Antigravity ACP 授权）');
+                throw new Error('请先在「API 连接与服务」里配置可用的主模型');
             }
             if (target.kind === 'acp') {
                 if (!settings.acpAllowAuxTasks) {
@@ -6119,10 +6180,17 @@ let removedProviderConfigCleared = false;
         const generatedImageTasks = new Map();
         // 已完成生图的结果缓存（以规范化 Prompt Tag 为 key）：
         // 防止切换生图地址、服务节点或重新渲染时，历史已生成的图片全部重新发起网络请求浪费算力与额度。
-        // 服务端模式下仅作内存热缓存（最多留 300 条 LRU），完整 2 万条索引留在服务端 SQLite 按需查询。
+        // 服务端按需加载索引，热缓存与历史记录共用上限。待上传原图单独存放在 IndexedDB。
         const completedImageJobsByTag = new Map();
-        const LOCAL_HOT_IMAGE_CACHE_MAX = 300;
-        const missingServerImageTagKeys = new Set();
+        let localImageCacheReady = null;
+        const imageCacheLimit = () => Math.max(100, Math.min(200000,
+            Math.round(Number(settings.imageCacheMaxEntries) || 20000)));
+        const trimImageIndex = map => {
+            const limit = imageCacheLimit();
+            while (map.size > limit) map.delete(map.keys().next().value);
+        };
+        // 缓存未命中仅用于抑制流式重绘期间的重复查询。错过同步通知也能重新拉取。
+        const missingServerImageTagKeys = new Map();
         const normalizeImageTagKey = (tag) => String(tag || '').trim().toLowerCase().replace(/\s+/g, ' ');
         const isServerImageCacheEnabled = () => Boolean(
             serverClient
@@ -6136,10 +6204,7 @@ let removedProviderConfigCleared = false;
             missingServerImageTagKeys.delete(cacheKey);
             if (completedImageJobsByTag.has(cacheKey)) completedImageJobsByTag.delete(cacheKey);
             completedImageJobsByTag.set(cacheKey, entry);
-            if (isServerImageCacheEnabled() && completedImageJobsByTag.size > LOCAL_HOT_IMAGE_CACHE_MAX) {
-                const oldestKey = completedImageJobsByTag.keys().next().value;
-                if (oldestKey !== undefined) completedImageJobsByTag.delete(oldestKey);
-            }
+            if (isServerImageCacheEnabled()) trimImageIndex(completedImageJobsByTag);
         };
 
         // 合并同一帧内多张图片卡片的服务端缓存查询，减少网络往返
@@ -6148,7 +6213,8 @@ let removedProviderConfigCleared = false;
         const lookupServerImageCacheEntry = (tagKey) => {
             if (!tagKey || !isServerImageCacheEnabled()) return Promise.resolve(null);
             if (completedImageJobsByTag.has(tagKey)) return Promise.resolve(completedImageJobsByTag.get(tagKey));
-            if (missingServerImageTagKeys.has(tagKey)) return Promise.resolve(null);
+            if (missingServerImageTagKeys.get(tagKey) > Date.now()) return Promise.resolve(null);
+            missingServerImageTagKeys.delete(tagKey);
             return new Promise((resolve) => {
                 let waiters = pendingImageLookupBatch.get(tagKey);
                 if (!waiters) {
@@ -6157,29 +6223,42 @@ let removedProviderConfigCleared = false;
                 }
                 waiters.push(resolve);
                 if (!pendingImageLookupTimer) {
+                    const owner = serverAuth.user.id;
                     pendingImageLookupTimer = setTimeout(async () => {
                         const batch = pendingImageLookupBatch;
                         pendingImageLookupBatch = new Map();
                         pendingImageLookupTimer = null;
                         const keys = [...batch.keys()];
-                        try {
-                            const res = await serverClient.lookupImageCache(keys);
-                            const entries = (res && typeof res.entries === 'object' && res.entries) ? res.entries : {};
-                            for (const [k, resolvers] of batch.entries()) {
-                                const raw = entries[k];
-                                if (raw && imageUtils.isRenderableImageJob(raw)) {
-                                    const entry = { ...raw };
-                                    if (entry.resolvedUrl && entry.resolvedUrl === entry.imageUrl) delete entry.resolvedUrl;
-                                    setLocalImageCacheEntry(k, entry);
-                                    resolvers.forEach(fn => fn(entry));
-                                } else {
-                                    missingServerImageTagKeys.add(k);
-                                    resolvers.forEach(fn => fn(null));
+                        // 服务端每次最多返回 200 项。每批独立结算，网络错误不能当成缺图。
+                        for (let offset = 0; offset < keys.length; offset += 200) {
+                            const chunk = keys.slice(offset, offset + 200);
+                            let entries = null;
+                            try {
+                                if (owner === serverAuth.user?.id) {
+                                    entries = (await serverClient.lookupImageCache(chunk, owner))?.entries;
                                 }
+                            } catch (error) {
+                                console.warn('本批历史图查询失败:', error?.message);
                             }
-                        } catch (error) {
-                            console.warn('按需查询服务端历史图缓存失败:', error);
-                            for (const resolvers of batch.values()) resolvers.forEach(fn => fn(null));
+                            for (const k of chunk) {
+                                let entry = null;
+                                if (owner === serverAuth.user?.id) {
+                                    const pending = imageArchiveQueue?.has(k) ? await imageArchiveQueue.lookup(k) : null;
+                                    entry = completedImageJobsByTag.get(k) || pending;
+                                    if (!entry && entries && owner === serverAuth.user?.id) {
+                                        const raw = Object.hasOwn(entries, k) && entries[k];
+                                        if (raw && imageUtils.isRenderableImageJob(raw)) {
+                                            entry = { ...raw };
+                                            if (entry.resolvedUrl === entry.imageUrl) delete entry.resolvedUrl;
+                                            setLocalImageCacheEntry(k, entry);
+                                        } else {
+                                            missingServerImageTagKeys.set(k, Date.now() + 15000);
+                                            trimImageIndex(missingServerImageTagKeys);
+                                        }
+                                    }
+                                }
+                                batch.get(k).forEach(fn => fn(owner === serverAuth.user?.id ? entry : null));
+                            }
                         }
                     }, 16);
                 }
@@ -6215,7 +6294,11 @@ let removedProviderConfigCleared = false;
         const persistSingleImageCacheEntry = (tagKey, entry) => {
             if (!tagKey || !entry) return;
             if (isServerImageCacheEnabled()) {
-                serverClient.upsertImageCacheEntry(tagKey, entry, settings.imageCacheMaxEntries).then((res) => {
+                if (imageUtils.isLocalBase64ImageJob(entry) || imageArchiveQueue?.has(tagKey)) return;
+                serverClient.upsertImageCacheEntry(tagKey, entry, imageCacheLimit(), serverAuth.user.id).then((res) => {
+                    if (res?.superseded && completedImageJobsByTag.get(tagKey) === entry) {
+                        setLocalImageCacheEntry(tagKey, res.entry);
+                    }
                     if (typeof res?.count === 'number') imageCacheEntryCount.value = res.count;
                 }).catch((e) => {
                     console.warn('写入服务端历史图缓存失败:', e);
@@ -6268,28 +6351,38 @@ let removedProviderConfigCleared = false;
         //   sizeLabel     记下当时的语义比例，供卡片还原宽高比
         //   width/height  SD 自定义分辨率下的真实像素
         const cacheCompletedImageJob = (job, task, request) => {
-            if (!job || job.status !== 'done') return;
+            if (!job || job.status !== 'done' || task.userId !== serverAuth.user?.id) return;
             const tags = request?.searchParams?.get('tag') || '';
             if (!tags) return;
             const resolvedUrl = resolveGeneratedImageUrl(job, task);
             if (!resolvedUrl) return;
-            const entry = { ...job, sizeLabel: request.searchParams.get('size') || '', lastUsedAt: Date.now() };
-            // 记下「这张图是在什么参数下生成的」：改了负面/风格/模型后再渲染同一条消息，
-            // 就不能再拿这张旧图顶上（否则表现为「参数改了却没生效」）。
-            // 存的是**摘要**（几百字节级）而不是整份指纹 JSON：指纹比条目本体大六七倍，
-            // 存全量会把缓存撑到只能靠「只留 100 条」压体积（第 79 条）。
-            entry.imageFingerprint = imageUtils.hashImageCacheFingerprint(
-                imageUtils.resolveImageCacheFingerprint({
-                    settings,
-                    requestUrl: request?.href || ''
-                })
-            );
+            const entry = { ...job, sizeLabel: request.searchParams.get('size') || '', lastUsedAt: Date.now(),
+                imageFingerprint: task.snapshot.fingerprint, generatedAt: task.snapshot.generatedAt };
             // SD 的 imageUrl 本身就是 base64 data URL，resolvedUrl 与它完全一致，
             // 再存一遍等于把几十 MB 的图片在缓存里翻倍（同步体积就是这么被顶爆的）。
             if (resolvedUrl !== job.imageUrl) entry.resolvedUrl = resolvedUrl;
             const tagKey = normalizeImageTagKey(tags);
+            if ((completedImageJobsByTag.get(tagKey)?.generatedAt || 0) > entry.generatedAt) return;
             setLocalImageCacheEntry(tagKey, entry);
-            persistSingleImageCacheEntry(tagKey, entry);
+            if (!isServerImageCacheEnabled()) persistSingleImageCacheEntry(tagKey, entry);
+            const archive = data => archiveGeneratedImage({ imageUrl: resolvedUrl, entry, data, tagKey,
+                snapshot: task.snapshot, userId: task.userId });
+            if (task.nai && /^https?:/i.test(resolvedUrl)) {
+                window.RPHubNaiDownloads.show(null, resolvedUrl, {
+                    entry,
+                    generationMs: task.nai.generationMs,
+                    record: row => { if (serverAuth.user?.id === task.userId) recordNaiTiming(row); },
+                    archive,
+                    onFailure: () => {
+                        if (task.userId === serverAuth.user?.id && completedImageJobsByTag.get(tagKey) === entry) {
+                            persistSingleImageCacheEntry(tagKey, entry);
+                            showToast('原图未下载成功，仅保留网关地址，请及时保存图片', 'warning');
+                        }
+                    }
+                });
+            } else {
+                archive(job.directImage && !job.remoteImage ? job.imageUrl : undefined);
+            }
         };
 
         const renderGeneratedImageJob = (card, task, job, isCached = false) => {
@@ -6327,7 +6420,7 @@ let removedProviderConfigCleared = false;
             }
 
             // SD 直接返回 data URL；缓存回放用固化好的绝对地址；NAI 才需要按当前任务地址拼装。
-            const imageUrl = resolveGeneratedImageUrl(job, task);
+            const imageUrl = (isCached && window.RPHubNaiDownloads.recentImage(job)) || resolveGeneratedImageUrl(job, task);
             if (!imageUrl) {
                 card.classList.remove('is-generating');
                 card.classList.add('is-generation-error');
@@ -6359,12 +6452,7 @@ let removedProviderConfigCleared = false;
                 };
             }
             // 消息重绘可能命中刚写入的历史缓存，此时也要接上正在下载的原图。
-            const nai = !isCached && /^https?:/i.test(imageUrl) && task?.nai;
-            const shared = window.RPHubNaiDownloads.show(image, imageUrl, nai ? {
-                generationMs: nai.generationMs,
-                record: row => { if (serverAuth.user?.id === nai.userId) recordNaiTiming(row); },
-                archive: data => serverAuth.user?.id === nai.userId && archiveGeneratedImage({ imageUrl, task, card, job, data })
-            } : null);
+            const shared = window.RPHubNaiDownloads.show(image, imageUrl);
             if (shared) {
                 image.onerror = () => {
                     if (image.dataset.src !== imageUrl) return;
@@ -6383,46 +6471,31 @@ let removedProviderConfigCleared = false;
             if (!isCached) markGeneratedImageOutdated(card, false);
             card.classList.remove('is-generating', 'is-generation-error', 'is-waiting');
             card.dataset.imageJobState = job.status;
-
-            // 图片生成完成：同源转发一份到服务端归档（去重 + 按日期分目录），
-            // 成功后缓存里只留一个短地址，任何设备都能直接取到原图。
-            // 静默处理，失败重试一次后忽略，不打断聊天；从缓存回显的图无需重复归档。
-            if (!isCached && !shared) {
-                archiveGeneratedImage({
-                    imageUrl,
-                    task,
-                    card,
-                    job,
-                    // 只有「图片本体就在 imageUrl 里」（SD 的 base64 data URL）才当 data 传。
-                    // ComfyUI 的 imageUrl 是远程 /view 地址，必须让归档按 url 去下载。
-                    data: job.directImage && !job.remoteImage ? job.imageUrl : undefined
-                });
-            }
         };
 
-        // 正在归档的地址集合，避免同一个卡片重复触发。
-        const archivingImageUrls = new Set();
-
-        // 归档成功后，把缓存条目里的「整张图」换成服务端地址。
-        const promoteCachedImageToServer = (tagKey, archive, originalUrl) => {
-            if (!tagKey || !archive) return;
-            const entry = completedImageJobsByTag.get(tagKey);
-            // 下载期间可能已点重绘，旧图的归档不能覆盖新任务。
-            if (!entry || (originalUrl && (entry.resolvedUrl || entry.imageUrl) !== originalUrl)) return;
-            const promoted = imageUtils.promoteImageJobToServer(entry, archive);
-            if (promoted === entry) return;
-            setLocalImageCacheEntry(tagKey, promoted);
-            persistSingleImageCacheEntry(tagKey, promoted);
-        };
-
-        // 从任务地址里取回 prompt tag，作为缓存条目的 key（与 cacheCompletedImageJob 一致）。
-        const imageTagKeyOfTask = (task) => {
-            try {
-                const raw = new URL(task?.requestUrl || '', window.location.href).searchParams.get('tag') || '';
-                return normalizeImageTagKey(raw);
-            } catch {
-                return '';
-            }
+        let imageArchiveQueue = null;
+        const imageArchiveStatus = ref({ total: 0, failed: 0, error: '', volatile: 0 });
+        const retryImageArchives = () => imageArchiveQueue?.retry();
+        const startImageArchiveQueue = () => {
+            imageArchiveQueue?.close();
+            const owner = serverAuth.user.id;
+            const isCurrent = () => serverAuth.user?.id === owner && isServerImageCacheEnabled();
+            const promoteCachedImageToServer = async ({ key, entry }, archive) => {
+                const newer = () => (completedImageJobsByTag.get(key)?.generatedAt || 0) > entry.generatedAt;
+                if (!isCurrent() || newer()) return;
+                const promoted = imageUtils.promoteImageJobToServer(entry, archive);
+                const res = await serverClient.upsertImageCacheEntry(key, promoted, imageCacheLimit(), owner);
+                if (!res?.ok || res.skipped) throw new Error('历史图索引未保存');
+                if (!isCurrent() || newer()) return;
+                setLocalImageCacheEntry(key, res.superseded ? res.entry : promoted);
+                if (typeof res.count === 'number') imageCacheEntryCount.value = res.count;
+            };
+            imageArchiveQueue = window.RPHubImageArchiveQueue.create({
+                owner, isCurrent, commit: promoteCachedImageToServer,
+                upload: (job, data) => serverClient.archiveImage({ ...job.meta, expectedUserId: owner, data }),
+                changed: status => { imageArchiveStatus.value = status; },
+                warn: message => showToast(message, 'warning')
+            });
         };
 
         // 从当前工作流里读出它实际用的底模名（归档索引用）。
@@ -6440,63 +6513,61 @@ let removedProviderConfigCleared = false;
             }
         };
 
-        const archiveGeneratedImage = async ({ imageUrl, task, card, data, job, tagKey }) => {
-            const api = serverClient;
-            if (!api?.archiveImage || !api.apiBase) return null;
-            if (!imageUrl || archivingImageUrls.has(imageUrl)) return null;
-            archivingImageUrls.add(imageUrl);
+        // 启动任务时固定归档信息，只保存参数摘要，不复制密钥和完整工作流。
+        const captureImageTaskSnapshot = request => {
+            const archiveModel = isNaiProvider.value ? settings.imageModel
+                : isNaiOfficialProvider.value ? nativeNaiModel.value
+                : isComfyProvider.value ? (settings.comfyCheckpoint || comfyCheckpointFromWorkflow() || 'comfyui')
+                : settings.sdModel || 'stable-diffusion';
+            return {
+                generatedAt: Date.now(),
+                fingerprint: imageUtils.hashImageCacheFingerprint(imageUtils.resolveImageCacheFingerprint({
+                    settings, requestUrl: request.href
+                })),
+                character: currentCharacter.value?.name || '',
+                prompt: (request.searchParams.get('tag') || '').slice(0, 2000),
+                model: archiveModel, size: settings.imageSize, source: settings.imageProvider
+            };
+        };
+
+        const archiveGeneratedImage = async ({ imageUrl, entry, data, tagKey, snapshot, userId }) => {
+            const queue = imageArchiveQueue;
+            if (!queue || !userId || serverAuth.user?.id !== userId) return;
             try {
-                const character = task?.nai?.character ?? currentCharacter.value?.name ?? '';
-                const prompt = String(card?.dataset?.imagePrompt || '').slice(0, 2000);
-                // 尺寸记真实像素，便于日后按分辨率筛选归档。
-                const size = Number(job?.width) && Number(job?.height)
-                    ? `${job.width}x${job.height}`
-                    : settings.imageSize;
-                // 归档里的 model 字段：按当前生图方式记「真正用的那个模型」。
-                // 否则 ComfyUI/SD 出的图会被打上 NAI 的版本名（settings.imageModel），归档索引就骗人了。
-                const archiveModel = isNaiProvider.value
-                    ? settings.imageModel
-                    : (isNaiOfficialProvider.value
-                        ? String(nativeNaiModel.value || 'novelai-official')
-                        : isComfyProvider.value
-                        ? (String(settings.comfyCheckpoint || '').trim() || comfyCheckpointFromWorkflow() || 'comfyui')
-                        : (String(settings.sdModel || '').trim() || 'stable-diffusion'));
-                const result = await api.archiveImage({
-                    url: data ? undefined : imageUrl,
-                    data,
-                    character,
-                    prompt,
-                    model: task?.nai?.model ?? archiveModel,
-                    size,
-                    // data URL 直接当来源会把 base64 前缀写进索引，这里只留标记。
-                    source: task?.nai ? 'nai2api' : String(imageUrl).startsWith('data:') ? 'local-cache' : String(imageUrl).slice(0, 300),
-                    jobId: String(job?.id || card?.dataset?.imageJobId || '')
-                });
-                if (result?.ok && (result.url || result.apiUrl)) {
-                    promoteCachedImageToServer(tagKey || imageTagKeyOfTask(task), result, task?.nai && imageUrl);
+                const bytes = data || await serverClient.fetchAsDataUrl(imageUrl);
+                if (serverAuth.user?.id !== userId || queue !== imageArchiveQueue) return;
+                const current = completedImageJobsByTag.get(tagKey);
+                if (current && current !== entry && current.generatedAt >= entry.generatedAt) return;
+                const { character, prompt, model, size, source } = snapshot;
+                // 队列元数据不携带网关 token 和 Base64，原图单独保存。
+                const index = { status: 'done', width: entry.width, height: entry.height,
+                    sizeLabel: entry.sizeLabel, lastUsedAt: entry.lastUsedAt, generatedAt: entry.generatedAt || 0,
+                    imageFingerprint: entry.imageFingerprint };
+                await queue.enqueue({
+                    key: tagKey, id: generateUUID(), entry: index,
+                    meta: { character, prompt, model, source, jobId: String(entry.id || ''),
+                        size: entry.width && entry.height ? `${entry.width}x${entry.height}` : size }
+                }, bytes);
+                if (queue.has(tagKey) && completedImageJobsByTag.get(tagKey) === entry) {
+                    completedImageJobsByTag.delete(tagKey);
                 }
-                return result;
             } catch (error) {
-                console.warn('生图归档异常（已忽略）:', error?.message);
-                return null;
-            } finally {
-                archivingImageUrls.delete(imageUrl);
+                if (serverAuth.user?.id !== userId) return;
+                if (!data && completedImageJobsByTag.get(tagKey) === entry) persistSingleImageCacheEntry(tagKey, entry);
+                showToast('原图未能保存到本机，请及时下载图片', 'warning');
+                console.warn('保存待归档图片失败', error);
             }
         };
 
-        // 升级前生成的图，缓存里还存着整张 base64。用户真正看到它时再补传到服务端，
-        // 成功后条目只剩短地址——本机占用随之释放，别的设备也能直接看到这张图。
-        const legacyImageUpgradesQueued = new Set();
+        // 旧版条目可能仍携带原图。只为服务端旧条目补传一次。
+        const legacyImageUpgradesQueued = new WeakSet();
         const upgradeLegacyCachedImage = (tagKey, cachedJob, card) => {
-            if (!imageUtils.isLocalBase64ImageJob(cachedJob)) return;
-            if (legacyImageUpgradesQueued.has(tagKey)) return;
-            legacyImageUpgradesQueued.add(tagKey);
+            if (!imageArchiveQueue || imageArchiveQueue.has(tagKey) || !imageUtils.isLocalBase64ImageJob(cachedJob)
+                || legacyImageUpgradesQueued.has(cachedJob)) return;
+            legacyImageUpgradesQueued.add(cachedJob);
             archiveGeneratedImage({
-                imageUrl: cachedJob.imageUrl,
-                data: cachedJob.imageUrl,
-                card,
-                job: cachedJob,
-                tagKey
+                entry: cachedJob, data: cachedJob.imageUrl, tagKey, userId: serverAuth.user?.id,
+                snapshot: { source: 'local-cache', prompt: card?.dataset?.imagePrompt || tagKey }
             });
         };
 
@@ -7343,8 +7414,7 @@ let removedProviderConfigCleared = false;
             }
         })();
 
-        const fetchComfyJson = async (path, options = {}) => {
-            const baseUrl = normalizeServiceBaseUrl(settings.imageGenBaseUrl);
+        const fetchComfyJson = async (path, options = {}, baseUrl = normalizeServiceBaseUrl(settings.imageGenBaseUrl)) => {
             if (!baseUrl) throw new Error('未配置 ComfyUI 地址');
             const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
             const response = await fetch(`${baseUrl}${path}`, { ...options, headers });
@@ -7378,8 +7448,7 @@ let removedProviderConfigCleared = false;
 
         // 打开一条 WS 连接收进度事件，并把百分比回调给调用方。
         // 返回 { close }，调用方负责在结束时关掉，避免连接泄漏。
-        const openComfySocket = (promptId, handlers = {}) => {
-            const baseUrl = normalizeServiceBaseUrl(settings.imageGenBaseUrl);
+        const openComfySocket = (promptId, handlers = {}, baseUrl = normalizeServiceBaseUrl(settings.imageGenBaseUrl)) => {
             if (!baseUrl) return null;
             let wsUrl = '';
             try {
@@ -7436,13 +7505,14 @@ let removedProviderConfigCleared = false;
         };
 
         // 拉 /history/{id}，直到拿到 outputs（executing:null 之后 history 可能还差一拍）。
-        const fetchComfyHistory = async (promptId) => {
-            const history = await fetchComfyJson(`/history/${encodeURIComponent(promptId)}`);
+        const fetchComfyHistory = async (promptId, baseUrl) => {
+            const history = await fetchComfyJson(`/history/${encodeURIComponent(promptId)}`, {}, baseUrl);
             return history?.[promptId] || null;
         };
 
         // 生成主流程：提交 → 等 WS / 轮询 → 取输出文件 → 转成 job。
         const generateWithComfy = async ({ tags, onProgress, registerCancel }) => {
+            const baseUrl = normalizeServiceBaseUrl(settings.imageGenBaseUrl);
             const built = buildComfyPrompt(tags);
             const timeoutMs = Math.max(30, Number(settings.comfyTimeout) || 600) * 1000;
 
@@ -7455,13 +7525,13 @@ let removedProviderConfigCleared = false;
                 if (cancelled) return;
                 cancelled = true;
                 try {
-                    await fetchComfyJson('/interrupt', { method: 'POST', body: '{}' });
+                    await fetchComfyJson('/interrupt', { method: 'POST', body: '{}' }, baseUrl);
                 } catch { /* 服务端可能已经跑完 */ }
                 try {
                     await fetchComfyJson('/queue', {
                         method: 'POST',
                         body: JSON.stringify({ delete: [promptId] })
-                    });
+                    }, baseUrl);
                 } catch { /* 不在队列里就算了 */ }
             };
             registerCancel?.(cancel);
@@ -7489,7 +7559,7 @@ let removedProviderConfigCleared = false;
                 },
                 onInterrupted: () => { interrupted = true; done = true; },
                 onSocketError: () => { /* WS 不可用时靠下面的轮询兜底 */ }
-            });
+            }, baseUrl);
 
             try {
                 const startedAt = Date.now();
@@ -7501,7 +7571,7 @@ let removedProviderConfigCleared = false;
                     await new Promise(resolve => setTimeout(resolve, 700));
                     // WS 断线时用 history 当进度来源：有 outputs 即完成。
                     try {
-                        entry = await fetchComfyHistory(promptId);
+                        entry = await fetchComfyHistory(promptId, baseUrl);
                         if (entry) {
                             const status = entry.status?.status_str;
                             if (status === 'error') {
@@ -7522,13 +7592,12 @@ let removedProviderConfigCleared = false;
 
                 // 最终确认一次 history（WS 说结束时也要落到这里取文件名）。
                 if (!entry || !comfyUtils.collectComfyOutputs(entry).length) {
-                    entry = await fetchComfyHistory(promptId);
+                    entry = await fetchComfyHistory(promptId, baseUrl);
                 }
                 const files = comfyUtils.collectComfyOutputs(entry);
                 if (!files.length) throw new Error('ComfyUI 执行完成但没有产出图片（请确认工作流里有 SaveImage 之类的输出节点）');
 
                 // 首个输出即卡片要显示的图；/view 地址可直接放进 <img>。
-                const baseUrl = normalizeServiceBaseUrl(settings.imageGenBaseUrl);
                 const first = files[0];
                 const imageUrl = first.url.startsWith('http') ? first.url : `${baseUrl}${first.url}`;
                 const { width, height } = built;
@@ -7879,7 +7948,7 @@ let removedProviderConfigCleared = false;
         // onProgress 用「已接收字节 / 总字节」估算——官方一次性返回 ZIP，没有服务端进度可查。
         // 429/5xx 的退避重试在 naiOfficialUtils.fetchNaiOfficialImageBytes 里，
         // 「一张一张来」的并发闸门见 naiOfficialImageQueue。
-        const generateWithNaiOfficial = async ({ tags, onProgress }) => {
+        const prepareNaiOfficialRequest = tags => {
             const token = naiOfficialToken();
             if (isLangbaiProvider.value && !token.startsWith('lb_nai_')) throw new Error('请填写 lb_nai_ 开头的 LangbaiAPI 密钥');
             if (!token) throw new Error('未填写 NovelAI 官方 API token（pst 开头）');
@@ -7891,13 +7960,16 @@ let removedProviderConfigCleared = false;
                 negativePrompt: buildNaiOfficialNegative()
             });
             const { width, height } = naiOfficialSize.value;
+            return { token, baseUrl, payload, width, height, retry: naiOfficialUtils.resolveNaiOfficialRetryPolicy(settings) };
+        };
 
+        const generateWithNaiOfficial = async ({ token, baseUrl, payload, width, height, retry }, onProgress) => {
             const { arrayBuffer, contentType, downloadMs } = await naiOfficialUtils.fetchNaiOfficialImageBytes({
                 baseUrl,
                 token,
                 payload,
                 // 重试策略来自设置（默认 2 次、间隔 3s / 5s），用户可在官方参数里改。
-                ...naiOfficialUtils.resolveNaiOfficialRetryPolicy(settings),
+                ...retry,
                 onProgress: (percent) => onProgress?.({ status: 'running', generationProgress: { percent } }),
                 // 重试期间复用「排队中」的文案位，让用户看到是在等服务端而不是卡死。
                 onRetry: ({ attempt, retryMax, delayMs, status, timedOut }) => {
@@ -8132,7 +8204,8 @@ let removedProviderConfigCleared = false;
                 const inFlight = pendingImageTasksByTag.get(requestTagKey);
                 if (inFlight) return inFlight;
             }
-            const task = { key, requestUrl: request.href, baseUrl: request.origin, token, cards: new Set(), job: null, tagKey: requestTagKey };
+            const task = { key, userId: serverAuth.user?.id, requestUrl: request.href, baseUrl: request.origin, token, cards: new Set(), job: null, tagKey: requestTagKey };
+            task.snapshot = captureImageTaskSnapshot(request);
 
             const publish = (job) => {
                 task.job = job;
@@ -8150,10 +8223,13 @@ let removedProviderConfigCleared = false;
                     const provider = settings.imageProvider;
                     const userId = serverAuth.user?.id;
                     const queuedAt = performance.now();
+                    const prepared = prepareNaiOfficialRequest(tags);
                     const job = await naiOfficialImageQueue.run(
                         () => {
+                            if (serverAuth.user?.id !== userId) throw new Error('排队期间已切换账号');
                             if (settings.imageProvider !== provider) throw new Error('排队期间已切换生图服务，请重新生成');
-                            return generateWithNaiOfficial({ tags, onProgress: publish });
+                            if (naiOfficialToken() !== prepared.token) throw new Error('排队期间已切换生图密钥');
+                            return generateWithNaiOfficial(prepared, publish);
                         },
                         {
                             // 排队时也发一条 job，卡片上就能显示「排队中 · 第 N / M 个」。
@@ -8217,9 +8293,11 @@ let removedProviderConfigCleared = false;
                     return job;
                 }
                 const naiStarted = performance.now();
-                const nai = { userId: serverAuth.user?.id, character: currentCharacter.value?.name || '', model: settings.imageModel };
                 const publishNai = job => {
-                    if (job.status === 'done') task.nai = { ...nai, generationMs: performance.now() - naiStarted };
+                    if (job.status === 'done') {
+                        task.nai = { generationMs: performance.now() - naiStarted };
+                        cacheCompletedImageJob(job, task, request);
+                    }
                     publish(job);
                 };
                 let job = await fetchImageJobJson(`${task.baseUrl}/api/jobs`, {
@@ -8243,17 +8321,6 @@ let removedProviderConfigCleared = false;
                     }
                     publishNai(job);
                 }
-                if (job.status === 'done') {
-                    // 落盘的 resolvedUrl 用的是本任务自己的 baseUrl，切换生图地址后依旧可用。
-                    cacheCompletedImageJob(job, task, request);
-                }
-                if (fresh && job.status === 'done') {
-                    const reusableRequest = new URL(task.requestUrl);
-                    reusableRequest.searchParams.set('nocache', '0');
-                    generatedImageTasks.delete(task.key);
-                    task.key = reusableRequest.href;
-                    generatedImageTasks.set(task.key, task);
-                }
                 return job;
             })().catch((error) => {
                 const job = { status: 'failed', error: error.message || '生成失败' };
@@ -8261,14 +8328,14 @@ let removedProviderConfigCleared = false;
                 return job;
             });
             generatedImageTasks.set(key, task);
-            // 登记「这段提示词正在跑」，跑完（无论成败）就摘掉，避免把失败也一直钉在表里。
-            if (!fresh && requestTagKey) {
-                pendingImageTasksByTag.set(requestTagKey, task);
-                const releasePendingTag = () => {
-                    if (pendingImageTasksByTag.get(requestTagKey) === task) pendingImageTasksByTag.delete(requestTagKey);
-                };
-                task.promise.then(releasePendingTag, releasePendingTag);
-            }
+            if (requestTagKey) pendingImageTasksByTag.set(requestTagKey, task);
+            const releasePendingTag = () => {
+                if (pendingImageTasksByTag.get(requestTagKey) === task) pendingImageTasksByTag.delete(requestTagKey);
+                if (generatedImageTasks.get(key) === task) generatedImageTasks.delete(key);
+                task.cards.clear();
+                task.cancel = null;
+            };
+            task.promise.then(releasePendingTag, releasePendingTag);
             return task;
         };
 
@@ -8333,12 +8400,22 @@ let removedProviderConfigCleared = false;
             // 重新进入会话，历史图一律原样回显，绝不自动重跑（官方 API 一张图就是一次 Anlas 消耗）。
             // 参数变过的那些卡片只挂一个「按旧参数出的」提示，想按新参数重出由用户点 ↻（走 fresh）。
             if (!options.fresh && tagKey) {
-                let cachedJob = completedImageJobsByTag.get(tagKey);
-                let fromServerLookup = false;
-                if (!cachedJob && isServerImageCacheEnabled() && !missingServerImageTagKeys.has(tagKey)) {
+                if (localImageCacheReady && !isServerImageCacheEnabled() && !completedImageJobsByTag.has(tagKey)) {
+                    await localImageCacheReady;
+                    if (!card.isConnected || card.dataset.imageJobState) return { status: 'detached' };
+                }
+                let cachedJob = options.serverHit || completedImageJobsByTag.get(tagKey);
+                if (cachedJob && isServerImageCacheEnabled()) setLocalImageCacheEntry(tagKey, cachedJob);
+                if (!cachedJob && imageArchiveQueue) {
+                    const pending = await imageArchiveQueue.lookup(tagKey);
+                    if (!card.isConnected || card.dataset.imageJobState) return { status: 'detached' };
+                    cachedJob = completedImageJobsByTag.get(tagKey) || pending;
+                }
+                let fromServerLookup = Boolean(options.serverHit);
+                if (!cachedJob && isServerImageCacheEnabled()) {
                     cachedJob = await lookupServerImageCacheEntry(tagKey);
                     fromServerLookup = Boolean(cachedJob);
-                    if (!card.isConnected) return cachedJob || { status: 'detached' };
+                    if (!card.isConnected || card.dataset.imageJobState) return cachedJob || { status: 'detached' };
                 }
                 if (cachedJob) {
                     // 老条目没有指纹，一律不算过期（升级兼容）。
@@ -8427,6 +8504,34 @@ let removedProviderConfigCleared = false;
             cards.forEach(card => {
                 if (!card.dataset.imageJobState) loadGeneratedImageCard(card);
             });
+        };
+
+        const refreshRemoteImageIndex = async (evt) => {
+            const key = normalizeImageTagKey(evt.key);
+            if (!key) {
+                missingServerImageTagKeys.clear();
+                return;
+            }
+            missingServerImageTagKeys.delete(key);
+            if (imageArchiveQueue?.has(key)) return;
+            const current = completedImageJobsByTag.get(key);
+            if (current && Number(evt.generatedAt) > (Number(current.generatedAt) || 0)) {
+                completedImageJobsByTag.delete(key);
+            }
+            // 仅用已查到的归档恢复占位卡，通知本身不能触发生图。
+            const cards = chatContainer.value?.querySelectorAll('.generated-image-card.is-image-uncached[data-image-request]') || [];
+            const matchesKey = card => normalizeImageTagKey(
+                new URL(card.dataset.imageRequest, window.location.href).searchParams.get('tag')) === key;
+            const matches = [...cards].filter(matchesKey);
+            if (!matches.length) return;
+            const hit = await lookupServerImageCacheEntry(key);
+            if (!hit) return;
+            for (const card of matches) {
+                if (!card.isConnected || card.dataset.imageJobState !== 'uncached' || !matchesKey(card)) continue;
+                card.classList.remove('is-image-uncached');
+                card.querySelector('.generated-image-uncached')?.remove();
+                await loadGeneratedImageCard(card, card.dataset.imageRequest, { serverHit: hit });
+            }
         };
 
         watch(chatContainer, (container) => {
@@ -10165,7 +10270,7 @@ let removedProviderConfigCleared = false;
             const targets = shouldTryAcp ? [...httpTargets, acpEntry] : httpTargets;
 
             if (!targets.length) {
-                if (isManual) showToast('请先填写 API 地址与 Key，或授权 Google Antigravity ACP', 'info');
+                if (isManual) showToast(settings.acpEnabled ? '请先填写 API 地址与 Key，或授权 Google Antigravity ACP' : '请先填写 API 地址与 Key', 'info');
                 return;
             }
             if (isManual) showToast('正在获取全部已配置提供商的模型列表...', 'info');
@@ -10182,7 +10287,7 @@ let removedProviderConfigCleared = false;
                             bridgeToken: conn.bridgeToken,
                             refresh: isManual
                         });
-                        if (epoch !== acpAccountEpoch) return null;
+                        if (epoch !== acpAccountEpoch) return { provider, silentSkip: true };
                         acpState.authenticated = true;
                         acpState.installed = true;
                         acpState.status = 'ready';
@@ -10219,7 +10324,7 @@ let removedProviderConfigCleared = false;
             let total = 0;
             let activeCount = 0;
             results.forEach(({ provider, models, error, silentSkip }) => {
-                if (silentSkip) return;
+                if (silentSkip || (!settings.acpEnabled && provider.kind === 'acp')) return;
                 activeCount += 1;
                 if (models) {
                     providerModelCache[provider.id] = models;
@@ -10261,14 +10366,18 @@ let removedProviderConfigCleared = false;
         // 编辑器每次回传完整槽位列表，包括新加的空槽位。
         const selectQuickModels = (drafts) => {
             if (!Array.isArray(drafts)) return;
+            if (settings.chatModelSlots.slice(drafts.length).some(slot => isProviderDisabled(slot?.providerId))) return;
             const hadConfiguredSlots = configuredChatModelSlotCount.value > 0;
-            settings.chatModelSlots = drafts.map(draft => ({
-                model: String(typeof draft === 'string' ? draft : draft?.model || ''),
-                providerId: String(draft?.providerId || '')
-            }));
+            settings.chatModelSlots = drafts.map((draft, index) => {
+                const model = String(typeof draft === 'string' ? draft : draft?.model || '');
+                const previous = settings.chatModelSlots[index];
+                if (isProviderDisabled(previous?.providerId)) return previous;
+                return { model, providerId: String(draft?.providerId || '') };
+            });
             syncLegacySlotMirrors();
-            const activeSlot = chatModelSlots.value.find(slot => slot.mode === currentModelMode.value && slot.model)
-                || chatModelSlots.value.find(slot => slot.model);
+            if (isProviderDisabled(settings.modelProviderId)) return;
+            const activeSlot = visibleChatModelSlots.value.find(slot => slot.mode === currentModelMode.value && slot.model)
+                || visibleChatModelSlots.value.find(slot => slot.model);
             if (activeSlot) {
                 currentModelMode.value = activeSlot.mode;
                 settings.model = activeSlot.model;
@@ -10281,6 +10390,7 @@ let removedProviderConfigCleared = false;
         };
 
         const selectModel = (modelId, providerId = '') => {
+            if (isProviderDisabled(providerId)) return;
             const target = modelSelectionTarget.value;
             if (target === 'memoryEmbeddingModel') {
                 memorySettings.embeddingModel = modelId;
@@ -10678,8 +10788,15 @@ let removedProviderConfigCleared = false;
             }
         };
 
+        const requireEnabledChatProvider = () => {
+            if (!isProviderDisabled(settings.modelProviderId)) return true;
+            showToast('当前模型的提供商已关闭，请先选择其他聊天模型', 'warning');
+            showChatModelSelector.value = true;
+            return false;
+        };
         const sendMessage = async () => {
             if ((!userInput.value.trim() && pendingChatImages.value.length === 0 && !pendingCardInteraction.value) || isConversationBusy.value || isRecognizingImages.value) return;
+            if (!requireEnabledChatProvider()) return;
             if (pendingChatImages.value.some(image => image.status !== 'ready')) {
                 showToast('请先移除识别失败的图片', 'warning');
                 return;
@@ -10770,7 +10887,7 @@ let removedProviderConfigCleared = false;
                     saveStoryBranchesForCharacter(currentCharacter.value).catch(() => {});
                 }
                 resetUiTemplateRuntimeState();
-                if (acpState.authenticated || settings.modelProviderId === acpProvider.ACP_PROVIDER_ID) {
+                if (settings.acpEnabled && (acpState.authenticated || settings.modelProviderId === acpProvider.ACP_PROVIDER_ID)) {
                     resetCurrentAcpSession(true);
                 }
                 saveData({ saveCharacters: false });
@@ -11255,7 +11372,7 @@ let removedProviderConfigCleared = false;
         };
 
         const regenerateMessage = async (index) => {
-            if (isGenerating.value) return;
+            if (isGenerating.value || !requireEnabledChatProvider()) return;
 
             const startTime = Date.now(); // Record click time
             const startRegenerationStatus = () => {
@@ -11440,7 +11557,8 @@ let removedProviderConfigCleared = false;
             const continueAssistantMessageId = options.continueAssistantMessageId || null;
             const continuationToolCallId = options.continuationToolCallId || null;
             const requestModel = settings.model;
-            const chatRequestTarget = resolveProviderRequestTarget(requestModel, settings.modelProviderId);
+            const requestProviderId = settings.modelProviderId;
+            const chatRequestTarget = resolveProviderRequestTarget(requestModel, requestProviderId);
             const isAcpRequest = chatRequestTarget.kind === 'acp';
             const useReplyInTool = !isAcpRequest && isTruncationEnabled.value;
             // 官方接口直接发送用户消息，避免构造没有模型签名的工具调用。
@@ -12165,7 +12283,7 @@ let removedProviderConfigCleared = false;
                     }
                 };
                 const responseResult = await requestTrackedChatCompletion({
-                    providerId: settings.modelProviderId,
+                    providerId: requestProviderId,
                     model: requestModel,
                     messages: apiMessages,
                     onBeforeRequest: prepareRequest,
@@ -12482,7 +12600,7 @@ let removedProviderConfigCleared = false;
         const requestClassicMemoryCompletion = async (requestMessages, signal) => {
             const model = String(memorySettings.classicModel || '').trim();
             const target = resolveProviderRequestTarget(model, memorySettings.classicModelProviderId);
-            if (!isProviderTargetReady(target)) throw new Error('请先配置 API 地址和 Key（或授权 Google Antigravity ACP）');
+            if (!isProviderTargetReady(target)) throw new Error('请先配置可用的模型接口');
             if (!model) throw new Error('请先选择总结模型');
 
             const result = await requestTrackedChatCompletion({
@@ -14931,7 +15049,17 @@ let removedProviderConfigCleared = false;
         // 调小就会按「最久没用过」淘汰，调大则什么都不做（后面新生成的会陆续补进来）。
         watch(() => settings.imageCacheMaxEntries, () => {
             if (!_initComplete) return;
+            if (!Number.isFinite(settings.imageCacheMaxEntries) || settings.imageCacheMaxEntries <= 0) {
+                settings.imageCacheMaxEntries = 20000;
+                return;
+            }
+            if (settings.imageCacheMaxEntries !== imageCacheLimit()) {
+                settings.imageCacheMaxEntries = imageCacheLimit();
+                return;
+            }
             if (isServerImageCacheEnabled() && typeof serverClient.pruneImageCache === 'function') {
+                trimImageIndex(completedImageJobsByTag);
+                trimImageIndex(missingServerImageTagKeys);
                 serverClient.pruneImageCache(settings.imageCacheMaxEntries).then((res) => {
                     if (typeof res?.count === 'number') imageCacheEntryCount.value = res.count;
                 }).catch((e) => {
@@ -16779,6 +16907,7 @@ let removedProviderConfigCleared = false;
         ));
 
         const latestAcpBody = computed(() => {
+            if (!settings.acpEnabled) return null;
             const scope = currentChatUsageScopeId.value;
             return scope ? tokenUsageHistory.value.find(record =>
                 record.storyScopeId === scope && Number.isInteger(record.bodyHan)) || null : null;
@@ -16986,6 +17115,19 @@ let removedProviderConfigCleared = false;
         };
 
         const acpConsoleExpanded = ref(false);
+        watch(() => settings.acpEnabled, enabled => {
+            if (enabled) return;
+            acpAccountEpoch++;
+            if (_initComplete && isProviderDisabled(settings.modelProviderId)) {
+                showToast('ACP 已关闭，发送前请重新选择聊天模型', 'info');
+            }
+            acpConsoleExpanded.value = false;
+            showAcpRolloverModal.value = false;
+            closeAcpPromptInspector();
+            clearPendingAcpLogin();
+            if (acpProvider.isAcpProviderId(activeModelProvider.value)) activeModelProvider.value = 'all';
+            if (acpProvider.isAcpProviderId(settings.apiProviderId)) selectApiProvider(getApiProviderById(DEFAULT_API_PROVIDER_ID));
+        });
 
         const openUsageConsoleTab = (tab = 'overview') => {
             showChatUsagePanel.value = false;
@@ -17000,6 +17142,7 @@ let removedProviderConfigCleared = false;
         };
 
         watch([currentView, acpConsoleTab, acpConsoleExpanded], ([view, tab, consoleOpen]) => {
+            if (!settings.acpEnabled) return;
             if (view === 'usage') {
                 if (isAcpApiProvider.value || acpState.authenticated || acpState.lastSessionId) {
                     refreshAcpUsageDashboard({ silent: true });
@@ -18102,7 +18245,12 @@ let removedProviderConfigCleared = false;
                 serverAuth.sessions = Array.isArray(initialMe.sessions) ? initialMe.sessions : [];
                 serverAuth.allowRegistration = Boolean(initialMe.system?.allowRegistration);
             }
-            serverClient.connectEvents(handleRemoteSyncEvent, (status) => {
+            serverClient.connectEvents(evt => {
+                if (evt?.entity === 'image_cache' || evt?.entity === 'reconnect') {
+                    refreshRemoteImageIndex(evt).catch(error => console.warn('刷新历史图失败:', error?.message));
+                }
+                handleRemoteSyncEvent(evt);
+            }, (status) => {
                 serverAuth.sseStatus = status;
             });
             // 账号详情/管理员面板在后台异步刷新，不再阻塞主界面与角色卡加载
@@ -18168,6 +18316,8 @@ let removedProviderConfigCleared = false;
             cardOverlayObserver?.disconnect();
             clearTimeout(cardOverlayCheckTimer);
             generatedImageTasks.clear();
+            pendingImageTasksByTag.clear();
+            imageArchiveQueue?.close();
             closeNavigation();
             window.removeEventListener('message', handleWindowMessage);
             window.removeEventListener('rphub-theme-change', handleSquareThemeChange);
@@ -18434,7 +18584,7 @@ let removedProviderConfigCleared = false;
             storageStats, refreshStorageStats, cleanupUnusedStorage, formatStorageSize,
             avatarShrink, shrinkAvatars,
             // 历史图缓存条数（设置页「高级设置 → 历史图缓存」显示用）
-            imageCacheEntryCount,
+            imageCacheEntryCount, imageArchiveStatus, retryImageArchives,
             serverAuth, adminState, currentProviderMaskedKey, clearCurrentProviderSecret,
             submitServerAuth, logoutServerAccount, submitChangePassword, revokeServerSession,
             refreshServerAccountInfo, refreshAdminPanel, adminToggleRegistration,
@@ -18443,7 +18593,7 @@ let removedProviderConfigCleared = false;
             adminGenerateInvite, adminRevokeInvite,
             showCharacterExportModal, openCharacterExportModal, confirmCharacterExport, // Character Export Modal
             updateModalRef, latestUpdateConfig,
-            showConfirmModal, confirmMessage, modelMode, isGeminiModel, isCurrentChatModelAcp, isTruncationEnabled, isPresetEnabled, chatModelSlots, selectChatModelSlot, reasoningEffortSlider, reasoningEffortLabel, showNoMemoryNeededModal, // Export for template
+            showConfirmModal, confirmMessage, modelMode, isGeminiModel, isCurrentChatModelAcp, isTruncationEnabled, isPresetEnabled, chatModelSlots: visibleChatModelSlots, selectChatModelSlot, reasoningEffortSlider, reasoningEffortLabel, showNoMemoryNeededModal, // Export for template
             hiddenChatMessageCount, loadEarlierChatMessages,
             firstUserMessageIndex, lastSelfMessageIndex,
             isGenerating, isRemoteGenerating, remoteEstimatedTime, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, isRecognizingImages, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, characterSortMode, filteredModels, filteredCharacters,

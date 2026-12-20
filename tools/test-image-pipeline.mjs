@@ -525,6 +525,49 @@ assertEqual('全空对象也安全', imageUtils.compactImageCacheForSync({}), { 
 // --- 9. 接线检查：app.js 确实用了上面这套逻辑 ---
 section('9) 接线检查（防止页面里又走回旧实现）');
 const appSource = readFileSync(join(root, 'assets/js/app.js'), 'utf8');
+// 用真实的写入和回显函数覆盖切换时序，不依赖生图服务或真实额度。
+{
+    const cache = new Map();
+    const settings = { imageProvider: 'langbai', langbaiModel: 'nai-diffusion-5-full' };
+    const archived = [];
+    const context = {
+        settings, URL, imageUtils, serverAuth: {}, completedImageJobsByTag: cache,
+        window: { location: { href: 'https://example.test/' },
+            RPHubNaiDownloads: { show: (_, url, options) => options.archive('bytes') } },
+        resolveGeneratedImageUrl: imageUtils.resolveGeneratedImageUrl,
+        setLocalImageCacheEntry: (key, value) => cache.set(key, value),
+        archiveGeneratedImage: ({ imageUrl }) => archived.push(imageUrl),
+        isServerImageCacheEnabled: () => false, persistSingleImageCacheEntry() {},
+        upgradeLegacyCachedImage() {}, markGeneratedImageOutdated() {}, applyGeneratedImageCardAspect() {},
+        renderGeneratedImageJob: (card, task, job) => { card.src = imageUtils.resolveGeneratedImageUrl(job, task); },
+        localImageCacheReady: null, imageArchiveQueue: null
+    };
+    const { save, load } = vm.runInNewContext([
+        appSource.match(/const normalizeImageTagKey = .*/)[0],
+        appSource.match(/const cacheCompletedImageJob = [\s\S]*?\n        \};/)[0],
+        appSource.match(/const loadGeneratedImageCard = [\s\S]*?\n        \};/)[0],
+        '({ save: cacheCompletedImageJob, load: loadGeneratedImageCard })'
+    ].join('\n'), context);
+    const tag = encodeURIComponent('girl, source#hug | boy');
+    const native = new URL('https://native.test/ai/generate-image?tag=' + tag);
+    const gateway = new URL('https://gateway.test/generate?tag=' + tag);
+    const task = { cards: new Set(), baseUrl: gateway.origin, token: 'test', snapshot: { generatedAt: 1 } };
+    const png = 'data:image/png;base64,AAAA';
+    save({ status: 'done', directImage: true, imageUrl: png }, task, native);
+    settings.imageProvider = 'novelai';
+    const card = { isConnected: true, dataset: {} };
+    await load(card, gateway.href);
+    assertEqual('Langbai 切到 Nai2API 仍回显原图', card.src, png);
+    save({ status: 'done', id: 'old' }, { ...task, nai: {} }, gateway);
+    const snapshot = [...cache];
+    cache.clear();
+    context.localImageCacheReady = Promise.resolve().then(() => cache.set(...snapshot[0]));
+    settings.imageProvider = 'langbai';
+    const next = { isConnected: true, dataset: {} };
+    await load(next, native.href);
+    assertEqual('Nai2API 切到 Langbai 等待旧缓存加载', next.src, gateway.origin + '/api/jobs/old/content?token=test');
+    assertEqual('卡片已卸载时两条链路仍归档', archived, [png, next.src]);
+}
 assertTrue('app.js 使用 RPHubImageUtils', appSource.includes('window.RPHubImageUtils'));
 assertTrue('缓存写入时固化 resolvedUrl', /cacheCompletedImageJob[\s\S]{0,600}resolvedUrl/.test(appSource));
 assertTrue('渲染图片走统一解析函数', appSource.includes('resolveGeneratedImageUrl(job, task)'));
@@ -538,7 +581,7 @@ assertTrue('官方分辨率/自定义宽高进入重建正则的 watch',
     /settings\.imageSize,[\s\S]{0,500}settings\.naiOfficialResolution,[\s\S]{0,300}settings\.naiOfficialCustomHeight,/.test(appSource));
 // 第 53 条：换预设/换方式/改参数之后重新进入会话，历史图一律不自动重跑。
 assertTrue('参数变了不再删缓存条目、不再自动重跑',
-    !appSource.includes('completedImageJobsByTag.delete(tagKey)')
+    !appSource.match(/const loadGeneratedImageCard = [\s\S]*?\n        \};/)[0].includes('completedImageJobsByTag.delete(tagKey)')
     && appSource.includes('markGeneratedImageOutdated(card, outdated)'));
 assertTrue('改为在卡片上标「按旧参数出的」（↻ 高亮提示）',
     readFileSync(join(root, 'assets/css/styles.css'), 'utf8').includes('.generated-image-card.is-image-outdated'));
@@ -2083,7 +2126,8 @@ assertTrue('app.js 不再按 100 条截断生图缓存', !appJs.includes('comple
 assertTrue('app.js 改用 selectImageCacheEntriesForPersist', appJs.includes('imageUtils.selectImageCacheEntriesForPersist('));
 assertTrue('缓存写入时记 lastUsedAt（淘汰要按它排优先级）', /const entry = \{ \.\.\.job, sizeLabel[\s\S]{0,120}lastUsedAt: Date\.now\(\)/.test(appJs));
 assertTrue('命中缓存时刷新 lastUsedAt', /cachedJob\.lastUsedAt = now[\s\S]{0,120}persistSingleImageCacheEntry\(tagKey, cachedJob\)/.test(appJs));
-assertTrue('指纹按摘要存', appJs.includes('entry.imageFingerprint = imageUtils.hashImageCacheFingerprint('));
+assertTrue('任务启动时保存指纹摘要', appJs.includes('fingerprint: imageUtils.hashImageCacheFingerprint(')
+    && appJs.includes('imageFingerprint: task.snapshot.fingerprint'));
 assertTrue('同 tag 在途任务去重（首屏重复生图的防线）', appJs.includes('pendingImageTasksByTag'));
 assertTrue('去重表在任务结算后释放', /releasePendingTag[\s\S]{0,200}pendingImageTasksByTag\.delete\(requestTagKey\)/.test(appJs));
 assertTrue('去重不是无条件的：点 ↻ 走 fresh 仍会真重出', /if \(!fresh && requestTagKey\) \{\s*\n\s*const inFlight/.test(appJs));

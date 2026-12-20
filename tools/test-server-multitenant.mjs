@@ -314,6 +314,38 @@ try {
         assert.equal(aChars.data.characters.length, 1);
     });
 
+    await checkAsync('延迟归档遇到切换账号时拒绝写入图片与索引', async () => {
+        const body = { expectedUserId: adminUser.id, data: 'data:image/png;base64,AAAA',
+            key: 'delayed', entry: { status: 'done', resolvedUrl: '/example.png' } };
+        assert.equal((await api('/v1/files/images', { method: 'POST', token: userBToken, body })).status, 409);
+        assert.equal((await api('/v1/image-cache/entry', { method: 'PUT', token: userBToken, body })).status, 409);
+        assert.equal((await api('/v1/image-cache/lookup', { method: 'POST', token: userBToken,
+            body: { keys: [body.key], expectedUserId: adminUser.id } })).status, 409);
+    });
+
+    await checkAsync('缓存满额保留刚到达的延迟归档，过期重试不能覆盖新版', async () => {
+        for (let i = 0; i < 100; i++) {
+            app.dataRepo.upsertImageCacheEntry(adminUser.id, 'seed-' + i, {
+                status: 'done', resolvedUrl: '/seed.png', generatedAt: 100
+            }, { maxEntries: 100 });
+        }
+        const write = (generatedAt, resolvedUrl) => api('/v1/image-cache/entry', {
+            method: 'PUT', token: adminToken, body: {
+                key: 'delayed', maxEntries: 100, expectedUserId: adminUser.id,
+                entry: { status: 'done', generatedAt, lastUsedAt: 1, resolvedUrl }
+            }
+        });
+        const saved = await write(20, '/new.png');
+        assert.equal(saved.data.count, 100);
+        assert.equal(saved.data.dropped, 1);
+        const retry = await write(10, '/old.png');
+        assert.equal(retry.data.superseded, true);
+        assert.equal(retry.data.entry.resolvedUrl, '/new.png');
+        const stored = app.dataRepo.lookupImageCacheEntries(adminUser.id, ['delayed']).delayed;
+        assert.equal(stored.resolvedUrl, '/new.png');
+        assert.ok(stored.lastUsedAt > 100);
+    });
+
     await checkAsync('媒体配额支持无限制、管理员调整、用量统计及超额保护', async () => {
         const patch = (storageQuotaMb, token = adminToken) => api('/v1/admin/users/' + adminUser.id, {
             method: 'PATCH', token, body: { storageQuotaMb }

@@ -844,13 +844,21 @@ export const createDataRepo = (db, config) => {
         const now = Date.now();
         const cap = Math.max(100, Math.min(200000, Math.round(Number(maxEntries) || 20000)));
         return runTransaction(db, () => {
+            // 延迟重试可能比其他设备的重绘更晚到达。版本检查和写入共用一个事务。
+            const row = prep('SELECT entry_json FROM image_cache_entries WHERE user_id = ? AND tag_key = ?')
+                .get(uid, keyStr);
+            const current = safeJsonParse(row?.entry_json, null);
+            if (Number(current?.generatedAt) > (Number(val.generatedAt) || 0)) {
+                return { ...getImageCacheStats(uid), superseded: true, entry: current };
+            }
+            // 生成时间只表示版本。LRU 使用服务器接收时间，避免旧任务刚上传就被裁掉。
             prep(`
                 INSERT INTO image_cache_entries (user_id, tag_key, entry_json, last_used_at)
                 VALUES (?, ?, ?, ?)
                 ON CONFLICT(user_id, tag_key) DO UPDATE SET
                     entry_json = excluded.entry_json,
                     last_used_at = excluded.last_used_at
-            `).run(uid, keyStr, JSON.stringify(val), Number(val.lastUsedAt || val.updatedAt || now));
+            `).run(uid, keyStr, JSON.stringify({ ...val, lastUsedAt: now }), now);
             const total = Number(prep('SELECT COUNT(*) AS cnt FROM image_cache_entries WHERE user_id = ?').get(uid)?.cnt || 0);
             let dropped = 0;
             if (total > cap) {
@@ -858,11 +866,11 @@ export const createDataRepo = (db, config) => {
                     DELETE FROM image_cache_entries
                     WHERE rowid IN (
                         SELECT rowid FROM image_cache_entries
-                        WHERE user_id = ?
+                        WHERE user_id = ? AND tag_key <> ?
                         ORDER BY last_used_at ASC
                         LIMIT ?
                     )
-                `).run(uid, total - cap);
+                `).run(uid, keyStr, total - cap);
                 dropped = Number(res.changes || 0);
             }
             return { count: Math.max(0, total - dropped), dropped, updatedAt: now };

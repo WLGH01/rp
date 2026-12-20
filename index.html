@@ -822,7 +822,7 @@
                                     { tone: 'input', label: '输入', value: getUncachedInputTokens(latestMainTokenUsage) },
                                     { tone: 'cache', label: '缓存', value: latestMainTokenUsage.cacheReadTokens },
                                     { tone: 'output', label: '输出', value: latestMainTokenUsage.outputTokens }]" :key="part.tone"
-                                class="flex min-w-0 items-center justify-center gap-1 whitespace-nowrap px-1" :title="part.tone === 'cache' ? (part.value > 0 ? '缓存 Token（命中率 ' + (latestMainTokenUsage.inputTokens > 0 ? Math.min(100, Math.round(part.value * 1000 / latestMainTokenUsage.inputTokens) / 10).toFixed(1) + '%' : '—') + '）' : (latestMainTokenUsage.providerKind === 'acp' ? '缓存 Token（当前 ACP 未命中缓存，或上游未上报 cachedReadTokens）' : '缓存 Token')) : (part.label + ' Token')">
+                                class="flex min-w-0 items-center justify-center gap-1 whitespace-nowrap px-1" :title="part.tone === 'cache' ? (part.value > 0 ? '缓存 Token（命中率 ' + (latestMainTokenUsage.inputTokens > 0 ? Math.min(100, Math.round(part.value * 1000 / latestMainTokenUsage.inputTokens) / 10).toFixed(1) + '%' : '—') + '）' : (settings.acpEnabled && latestMainTokenUsage.providerKind === 'acp' ? '缓存 Token（当前 ACP 未命中缓存，或上游未上报 cachedReadTokens）' : '缓存 Token')) : (part.label + ' Token')">
                                 <i :class="'usage-swatch usage-tone--' + part.tone"></i>
                                 <rolling-text class="font-mono font-semibold tabular-nums text-gray-700" :value="formatLatestTokenCount(part.value)"></rolling-text>
                             </span>
@@ -4362,13 +4362,24 @@
                                 </div>
                                 <div class="generation-setting-card">
                                     <label class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">保留条数上限</label>
-                                    <input v-model.number="settings.imageCacheMaxEntries" type="number" min="100" max="200000" step="1000"
+                                    <input v-model.lazy.number="settings.imageCacheMaxEntries" type="number" min="100" max="200000" step="100"
                                         class="w-full bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 text-sm focus:ring-2 focus:ring-teal-100 focus:border-teal-400 focus:outline-none transition-all shadow-sm">
                                     <p class="mt-2 text-xs text-gray-400 leading-relaxed">
-                                        100 ~ 200000。改小之后，多出来的记录会在下一次保存时按「最久没用过」的顺序淘汰，
+                                        默认 20000 条，可设置 100 ~ 200000 条。服务端模式下，浏览器热缓存也使用这个上限，只按需加载图片索引。调小后优先淘汰最久未使用的记录，
                                         被淘汰的历史图将不再自动显示，只留一个「生成这张图」的框由你手动补。
                                     </p>
                                 </div>
+                            </div>
+
+                            <div v-if="serverAuth.enabled && serverAuth.user" class="generation-setting-card mt-3">
+                                <div class="flex items-center justify-between gap-3">
+                                    <span class="text-sm font-bold text-gray-700">本机待归档 {{ imageArchiveStatus.total }} 张 · 已暂停 {{ imageArchiveStatus.failed }} 张</span>
+                                    <button v-if="imageArchiveStatus.failed" type="button" @click="retryImageArchives"
+                                        class="text-sm font-bold text-teal-700 hover:underline">重试上传</button>
+                                </div>
+                                <p v-if="imageArchiveStatus.error" class="mt-1 text-xs text-amber-700">{{ imageArchiveStatus.error }}</p>
+                                <p v-if="imageArchiveStatus.volatile" class="mt-1 text-xs text-red-600">有 {{ imageArchiveStatus.volatile }} 张图片尚未保存到本机，请勿刷新或关闭页面。</p>
+                                <p v-else-if="imageArchiveStatus.total" class="mt-1 text-xs text-gray-500">原图暂存在此浏览器中，上传成功后自动清理。重试不会重新生图。</p>
                             </div>
 
                             <!-- 服务端账号、多端实时同步、旧数据迁移与管理员后台 (Replaces Legacy Cross-Device Sync) -->
@@ -4418,7 +4429,7 @@
                                     </div>
                                     <div class="rounded-xl bg-gray-50 border border-gray-100 p-3">
                                         <div class="text-gray-400 font-bold mb-1">权限与存储配额</div>
-                                        <div class="font-bold text-gray-800">
+                                        <div v-if="settings.acpEnabled" class="font-bold text-gray-800">
                                             内置 ACP：{{ serverAuth.user.acpEnabled ? '已启用（独立隔离）' : '未启用' }}
                                         </div>
                                         <div class="text-gray-500 mt-0.5">{{ mediaUsageLabel(serverAuth.user) }}</div>
@@ -4466,7 +4477,7 @@
                                     <div class="flex flex-wrap items-center justify-between gap-2">
                                         <div>
                                             <div class="text-sm font-bold text-indigo-900">超级管理员后台（多租户账号与安全）</div>
-                                            <div class="text-[11px] text-gray-500">每个账号数据完全隔离；内置 ACP 严格按账号独立授权，严禁多号共享同一 Google 订阅。</div>
+                                            <div class="text-[11px] text-gray-500">每个账号数据完全隔离。<span v-if="settings.acpEnabled">内置 ACP 严格按账号独立授权，严禁多号共享同一 Google 订阅。</span></div>
                                         </div>
                                         <button type="button" @click="adminToggleRegistration"
                                             class="px-3 py-1.5 rounded-xl text-xs font-bold border transition-all"
@@ -4574,10 +4585,10 @@
                                                         {{ u.status === 'active' ? '正常' : '已禁用' }}
                                                     </span>
                                                     <span v-if="u.role === 'admin'" class="ml-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700">管理员</span>
-                                                    <span v-if="u.acpEnabled" class="ml-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-50 text-teal-700">内置ACP</span>
+                                                    <span v-if="settings.acpEnabled && u.acpEnabled" class="ml-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-50 text-teal-700">内置ACP</span>
                                                 </div>
                                                 <div class="flex flex-wrap items-center gap-1.5">
-                                                    <button type="button" @click="adminPatchUser(u, { acpEnabled: !u.acpEnabled })"
+                                                    <button v-if="settings.acpEnabled" type="button" @click="adminPatchUser(u, { acpEnabled: !u.acpEnabled })"
                                                         class="px-2 py-1 rounded-lg border text-[11px] hover:bg-gray-50"
                                                         :class="u.acpEnabled ? 'border-teal-200 text-teal-700' : 'border-gray-200 text-gray-500'">
                                                         {{ u.acpEnabled ? '关闭内置ACP' : '开启内置ACP' }}
@@ -5313,8 +5324,14 @@
                     </div>
                 </div>
 
-                <!-- ACP 控制台（控制中心 / 三层提示词编排 / 诊断日志） -->
-                <div class="bg-white/80 backdrop-blur-sm p-1 rounded-2xl border border-gray-200 shadow-sm mb-4 overflow-hidden">
+                <label class="flex items-center justify-between gap-3 rounded-2xl border border-gray-200 bg-white/80 p-4 shadow-sm cursor-pointer mb-4">
+                    <span class="text-sm font-bold text-gray-800">Google Antigravity ACP</span>
+                    <span class="relative inline-flex flex-none items-center">
+                        <input v-model="settings.acpEnabled" type="checkbox" role="switch" class="settings-toggle-input sr-only">
+                        <span class="settings-toggle settings-toggle--teal"></span>
+                    </span>
+                </label>
+                <div v-if="settings.acpEnabled" class="bg-white/80 backdrop-blur-sm p-1 rounded-2xl border border-gray-200 shadow-sm mb-4 overflow-hidden">
                         <div class="studio-tool studio-acp flex items-center justify-between gap-2 rounded-xl"
                             :data-open="acpConsoleExpanded">
                         <button type="button" @click="acpConsoleExpanded = !acpConsoleExpanded"
@@ -6032,7 +6049,7 @@
         <retry-confirm-modal :state="globalConfirmModal"></retry-confirm-modal>
 
         <!-- ACP 分代总结与前情编辑器弹窗 -->
-        <div v-if="showAcpRolloverModal"
+        <div v-if="settings.acpEnabled && showAcpRolloverModal"
             class="fixed inset-0 z-[130] bg-slate-900/55 backdrop-blur-sm flex items-center justify-center p-4"
             @click.self="showAcpRolloverModal = false">
             <div class="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-gray-200/80 overflow-hidden flex flex-col max-h-[90vh]">
@@ -6335,6 +6352,7 @@
     <script defer src="assets/js/built-in-content.js"></script>
     <script defer src="assets/js/core-utils.js"></script>
     <script defer src="assets/js/nai-download.js"></script>
+    <script defer src="assets/js/image-archive-queue.js"></script>
     <script defer src="assets/js/api-utils.js"></script>
     <script defer src="assets/js/acp-provider.js"></script>
     <script defer src="assets/js/remote-sync.js"></script>

@@ -896,6 +896,7 @@
             },
             clearSlot() {
                 const slot = this.draftSlotModels[this.activeSlot];
+                if (!slot || slot.disabled) return;
                 if (slot.model) {
                     this.draftSlotModels[this.activeSlot] = { model: '', providerId: '', providerName: '' };
                 } else if (this.activeSlot === this.draftSlotModels.length - 1 && this.activeSlot >= this.baseSlotCount) {
@@ -945,6 +946,7 @@
                     return;
                 }
                 const draft = this.draftSlotModels[this.activeSlot] || { model: '', providerId: '' };
+                if (draft.disabled) return;
                 const sameModel = draft.model === model.id && (draft.providerId || '') === (model.providerId || '');
                 this.draftSlotModels[this.activeSlot] = sameModel
                     ? { model: '', providerId: '', providerName: '' }
@@ -976,6 +978,7 @@
                 this.$emit('select-bound-models', []);
             },
             slotLabel(slot) {
+                if (slot?.disabled) return '提供商已关闭，槽位已保留';
                 if (!slot?.model) return '未选择';
                 return slot.providerName ? `${slot.model} · ${slot.providerName}` : slot.model;
             }
@@ -996,12 +999,14 @@
                 this.draftSlotModels = Array.from({ length: count }, (_, index) => {
                     const slot = source[index] || {};
                     return {
+                        disabled: Boolean(slot.disabled),
                         model: String(slot.model || ''),
                         providerId: String(slot.providerId || ''),
                         providerName: String(slot.providerName || '')
                     };
                 });
-                this.focusSlot(Math.max(0, source.findIndex(slot => slot.mode === this.currentSlotMode)));
+                const current = source.findIndex(slot => !slot.disabled && slot.mode === this.currentSlotMode);
+                this.focusSlot(current >= 0 ? current : Math.max(0, source.findIndex(slot => !slot.disabled)));
             }
         },
         template: `
@@ -1030,7 +1035,8 @@
                             <div class="flex items-center gap-2">
                                 <div ref="slotRail" class="slot-rail" role="group" aria-label="选择要配置的槽位">
                                     <button v-for="(slot, index) in draftSlotModels" :key="index" type="button"
-                                        @click="focusSlot(index)" :aria-pressed="activeSlot === index"
+                                        @click="focusSlot(index)" :aria-pressed="activeSlot === index" :disabled="slot.disabled"
+                                        :class="{ 'opacity-50': slot.disabled }"
                                         :title="slotLabel(slot)" :aria-label="'槽位 ' + (index + 1) + '，' + slotLabel(slot)">
                                         <span :class="{ filled: slot.model }"></span>{{ index + 1 }}
                                     </button>
@@ -1040,9 +1046,9 @@
                             <div class="flex items-center gap-2 text-xs">
                                 <strong class="shrink-0">槽位 {{ activeSlot + 1 }}</strong>
                                 <span class="flex-1 truncate text-gray-500" :title="slotLabel(draftSlotModels[activeSlot])">
-                                    {{ draftSlotModels[activeSlot]?.model ? slotLabel(draftSlotModels[activeSlot]) : '从下方选择模型' }}
+                                    {{ draftSlotModels[activeSlot]?.disabled || draftSlotModels[activeSlot]?.model ? slotLabel(draftSlotModels[activeSlot]) : '从下方选择模型' }}
                                 </span>
-                                <button v-if="draftSlotModels[activeSlot]?.model || (activeSlot >= baseSlotCount && activeSlot === draftSlotModels.length - 1)"
+                                <button v-if="!draftSlotModels[activeSlot]?.disabled && (draftSlotModels[activeSlot]?.model || (activeSlot >= baseSlotCount && activeSlot === draftSlotModels.length - 1))"
                                     type="button" class="shrink-0 text-gray-500 hover:text-red-500 py-2" @click="clearSlot">
                                     {{ draftSlotModels[activeSlot]?.model ? '清空' : '移除空槽' }}
                                 </button>
@@ -3180,7 +3186,7 @@
                                 <span class="usage-kpi-chip__label">思考 Token</span>
                                 <span class="usage-kpi-chip__val">{{ formatAggregate(stats.reasoningTokens || 0, stats.reasoningTokensReports || 0) }}</span>
                             </div>
-                            <div v-if="stats.acpReuseRate != null" class="usage-kpi-chip">
+                            <div v-if="acpSettings.acpEnabled !== false && stats.acpReuseRate != null" class="usage-kpi-chip">
                                 <span class="usage-kpi-chip__label">ACP 复用率</span>
                                 <span class="usage-kpi-chip__val">{{ stats.acpReuseRate !== null && stats.acpReuseRate !== undefined ? stats.acpReuseRate.toFixed(1) + '%' : '—' }}</span>
                             </div>
@@ -3198,7 +3204,7 @@
                         </ul>
                     </section>
 
-                    <section v-if="latestAcpBody || acpSettings.acpBodyEnabled" class="usage-acp-card" aria-label="正文字数">
+                    <section v-if="acpSettings.acpEnabled !== false && (latestAcpBody || acpSettings.acpBodyEnabled)" class="usage-acp-card" aria-label="正文字数">
                         <div class="usage-acp-card__head">
                             <strong>当前聊天 · 上轮 ACP 正文字数</strong>
                             <span v-if="latestAcpBody">{{ formatCount(latestAcpBody.bodyHan) }} 汉字
@@ -3209,7 +3215,7 @@
                     </section>
 
                     <!-- ACP 状态、缓存保鲜估算与官方额度卡 -->
-                    <details v-if="showAcpConsoleCard" class="usage-acp-card">
+                    <details v-if="acpSettings.acpEnabled !== false && showAcpConsoleCard" class="usage-acp-card">
                         <summary>ACP 缓存与额度 <span v-if="acpState.freshnessHint?.message || acpState.quotaError">⚠</span></summary>
                         <div class="usage-acp-card__head">
                             <div class="usage-acp-card__title">
@@ -3350,7 +3356,7 @@
                                         <span class="usage-model-card__name" :title="item.label">{{ item.label }}</span>
                                         <span v-if="item.isCurrent" class="usage-model-card__current">当前</span>
                                     </div>
-                                    <span class="usage-provider-tag" :class="'usage-provider-tag--' + item.providerCategory">{{ getCategoryProviderLabel(item.providerCategory) }}</span>
+                                    <span v-if="acpSettings.acpEnabled !== false || item.providerCategory !== 'acp'" class="usage-provider-tag" :class="'usage-provider-tag--' + item.providerCategory">{{ getCategoryProviderLabel(item.providerCategory) }}</span>
                                 </div>
                                 <div class="usage-model-card__metrics">
                                     <span class="usage-model-card__total">{{ formatAggregate(item.stats.totalTokens, item.stats.requests) }}<small>tokens</small></span>
@@ -3421,13 +3427,13 @@
                                         </div>
                                         <div class="usage-row__meta">
                                             <span class="usage-type" :class="'usage-type--' + getCategory(item.record.type)">{{ typeLabels[getCategory(item.record.type)] }}</span>
-                                            <span class="usage-provider-tag" :class="'usage-provider-tag--' + classifyProvider(item.record)">{{ getProviderBadgeLabel(item.record) }}</span>
-                                            <span v-if="item.record.turnMode" class="usage-mode-pill"
+                                            <span v-if="acpSettings.acpEnabled !== false || classifyProvider(item.record) !== 'acp'" class="usage-provider-tag" :class="'usage-provider-tag--' + classifyProvider(item.record)">{{ getProviderBadgeLabel(item.record) }}</span>
+                                            <span v-if="acpSettings.acpEnabled !== false && item.record.turnMode" class="usage-mode-pill"
                                                 :class="item.record.turnMode === 'incremental' ? 'is-incremental' : 'is-full'"
                                                 :title="formatRecreateReason(item.record.recreateReason)">
                                                 {{ item.record.turnMode === 'incremental' ? '增量复用' : '新建会话' }}
                                             </span>
-                                            <span v-if="item.record.chunkCount > 1" class="usage-mode-pill is-chunked">分片 ×{{ item.record.chunkCount }}</span>
+                                            <span v-if="acpSettings.acpEnabled !== false && item.record.chunkCount > 1" class="usage-mode-pill is-chunked">分片 ×{{ item.record.chunkCount }}</span>
                                             <time>{{ formatTime(item.record.timestamp) }}</time>
                                             <span v-if="getCacheHitRate(item.record) !== null"
                                                 class="usage-hit-pill" :class="'is-' + getCacheHitTier(getCacheHitRate(item.record))">
@@ -3455,15 +3461,17 @@
 
                                     <!-- 展开的调用技术明细 -->
                                     <div v-if="expandedRecordId === item.record.id" class="usage-row__drawer" @click.stop>
+                                        <template v-if="acpSettings.acpEnabled !== false || classifyProvider(item.record) !== 'acp'">
                                         <div><span>会话模式</span><b>{{ formatRecreateReason(item.record.recreateReason) || (item.record.turnMode === 'incremental' ? '增量复用' : '全量发送') }}</b></div>
                                         <div v-if="item.record.shortSessionId"><span>短会话 ID</span><b class="font-mono">{{ item.record.shortSessionId }}</b></div>
                                         <div v-if="item.record.contextSize > 0"><span>上下文窗口</span><b>{{ formatCount(item.record.contextUsed || 0) }} / {{ formatCount(item.record.contextSize) }}</b></div>
                                         <div v-if="item.record.promptBytes > 0"><span>输入体积</span><b>{{ formatBytes(item.record.promptBytes) }} ({{ item.record.chunkCount || 1 }} 片)</b></div>
+                                        </template>
                                         <div v-if="item.record.cacheWriteTokens > 0"><span>缓存写入</span><b>{{ formatCount(item.record.cacheWriteTokens) }}</b></div>
                                         <div v-if="item.record.reasoningTokens > 0"><span>思考 Token</span><b>{{ formatCount(item.record.reasoningTokens) }}</b></div>
                                         <div v-if="Number.isFinite(item.record.generationMs)"><span>生成耗时</span><b>{{ formatDuration(item.record.generationMs) }}</b></div>
                                         <div v-if="item.record.stopReason"><span>停止原因</span><b class="font-mono">{{ item.record.stopReason }}</b></div>
-                                        <div v-if="classifyProvider(item.record) === 'acp'" class="usage-row__drawer-action">
+                                        <div v-if="acpSettings.acpEnabled !== false && classifyProvider(item.record) === 'acp'" class="usage-row__drawer-action">
                                             <button type="button" class="usage-range-button is-filtered"
                                                 @click.stop="$emit('inspect-acp-prompt', item.record)">
                                                 检视本轮提示词
@@ -3943,7 +3951,7 @@
                 </template>
 
                 <!-- ==================== 提示词检视器弹窗（纯内存按需读取，绝不落盘） ==================== -->
-                <div v-if="acpState.promptInspector && acpState.promptInspector.open" class="usage-inspector-backdrop"
+                <div v-if="acpSettings.acpEnabled !== false && acpState.promptInspector && acpState.promptInspector.open" class="usage-inspector-backdrop"
                     @click.self="$emit('close-acp-prompt-inspector')">
                     <div class="usage-inspector-modal" role="dialog" aria-label="ACP 提示词检视器">
                         <div class="usage-inspector-modal__head">

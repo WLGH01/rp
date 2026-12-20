@@ -1319,7 +1319,7 @@ await checkAsync('ACP 无论辅助任务开关状态都拒绝工具续写，普�
     const settings = {};
     const calls = [];
     const request = vm.runInNewContext(source + '\nrequestTrackedChatCompletion', {
-        settings, resolveProviderRequestTarget: () => ({ kind: 'acp' }),
+        settings, resolveProviderRequestTarget: () => ({ kind: settings.acpEnabled === false ? 'disabled' : 'acp' }),
         currentCharacter: {}, activeStoryBranchId: {}, buildStoryBranchScopeId: () => '',
         getCurrentAcpConversationKey: () => 'main', pendingFreshAcpChats: new Set(),
         acpState: { pendingKeepAliveKeys: [] }, generateUUID: () => 'test',
@@ -1332,6 +1332,9 @@ await checkAsync('ACP 无论辅助任务开关状态都拒绝工具续写，普�
         if (enabled) await request({}, 'summary');
         else await assert.rejects(request({}, 'summary'), /辅助任务/);
     }
+    settings.acpEnabled = false;
+    await assert.rejects(request({}, 'chat'), /提供商已关闭/);
+    await assert.rejects(request({}, 'summary'), /提供商已关闭/);
     assert.deepEqual(calls, ['main', 'main', 'aux::summary::test']);
     assert.ok(!app.includes('extractAcpToolCalls'));
     assert.ok(app.includes('!isAcpRequest && responseResult.toolCalls.length'));

@@ -1960,6 +1960,11 @@ You are carrying out a fictional character card creation and editing task. Act a
                             );
 
                             // Sync Models
+                            if (mainSettings.acpEnabled === false && api.providerId === 'antigravity-acp') {
+                                api.model = '';
+                                api.providerId = '';
+                                userPickedWorkshopModel = false;
+                            }
                             options.customModels.quality = mainSettings.qualityModel || '';
                             options.customModels.balanced = mainSettings.balancedModel || '';
                             options.customModels.fast = mainSettings.fastModel || '';
@@ -1970,8 +1975,13 @@ You are carrying out a fictional character card creation and editing task. Act a
                                 applyCatalogFromParent(catalog);
                             }
                             if (!userPickedWorkshopModel || !api.model) {
-                                api.model = mainSettings.model || options.customModels[activeModelType.value] || api.model || '';
-                                api.providerId = mainSettings.modelProviderId || api.providerId || '';
+                                if (mainSettings.acpEnabled === false && catalog && !catalog.currentModel?.model) {
+                                    api.model = '';
+                                    api.providerId = '';
+                                } else {
+                                    api.model = mainSettings.model || options.customModels[activeModelType.value] || api.model || '';
+                                    api.providerId = mainSettings.modelProviderId || api.providerId || '';
+                                }
                             }
                         }
                     });

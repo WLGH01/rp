@@ -111,6 +111,12 @@ SYNC_PORT=8791 node tools/serve.mjs 8788
 
 参考图仅供对照风格，生图时不会发送给模型。保存时，原图单独存入当前账号的媒体归档，离线模式下存入当前浏览器。移除参考图会解除预设关联，已归档的原图仍会保留。
 
+## 历史图与待归档图片
+
+在「高级设置 → 历史图缓存」里调整保留条数。服务端记录和浏览器热缓存共用这个上限，默认 20000 条。浏览器按需加载索引，调小上限可能淘汰旧记录。
+
+服务端模式下，已下载的原图按账号暂存在当前浏览器的 IndexedDB 中。原图和索引都上传成功后，本地待归档副本会自动清理。网络异常时会分别等待 10 秒、30 秒、120 秒再试。超出配额时会暂停，腾出空间或调高配额后点「重试上传」，不会重新生图。清除浏览器数据前，请确认没有待归档图片。
+
 ## 参考文档
 
 [服务端与 API](./server/README_CN.md) · [ACP 接入指南](./docs/ANTIGRAVITY-ACP_CN.md) · [旧版同步服务](./sync-server/README_CN.md) · [环境变量示例](./.env.example)
@@ -157,6 +163,8 @@ node tools/verify-offline.mjs          # 离线化自检：无远程 CDN 引用
 node tools/test-server-multitenant.mjs # 多租户认证、IDOR 防越权、AES-256-GCM、SSE、代理与迁移
 node tools/test-acp-provider.mjs       # 原生 Google Antigravity ACP Provider 与桌面桥接
 node tools/test-image-pipeline.mjs     # 生图链路（词典、世界书、预设）
+node tools/test-image-archive.mjs      # 生图任务释放、热缓存、待归档恢复与重试
+node tools/test-chat-model-slots.mjs   # 聊天槽位、预设与 ACP 开关
 node tools/test-chat-presets.mjs       # 预设集与酒馆预设导入
 node tools/test-tavern-helper.mjs      # 酒馆助手接口
 node tools/test-mvu.mjs                # 初始变量、楼层回放、EJS 和状态栏

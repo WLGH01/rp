@@ -111,6 +111,12 @@ Open **设置 → 生图设置 → 画面设置** and select **批量管理** ne
 
 Reference images are for visual comparison only. RP-Hub does not send them to the model during image generation. Saving a preset stores originals separately in your account's media archive or in the current browser when offline. Removing a reference from a preset leaves its archived original intact.
 
+## Image history and pending uploads
+
+In Advanced Settings, the image history limit applies to both the server index and the browser's on-demand cache of image records. The default is 20,000 entries. Lowering it can evict older records.
+
+In server mode, the browser keeps downloaded images in IndexedDB for the current account until both the file and its index entry are saved. Network failures trigger retries after 10, 30 and 120 seconds. If you reach your quota, free up space or increase the quota, then retry the upload in the image history settings. Retrying does not generate another image. Check for pending uploads before clearing browser data.
+
 ## Reference
 
 [Server and API](./server/README.md) · [ACP setup](./docs/ANTIGRAVITY-ACP.md) · [Legacy sync](./sync-server/README.md) · [Environment template](./.env.example)
@@ -157,6 +163,8 @@ node tools/verify-offline.mjs          # Verify zero remote CDN references
 node tools/test-server-multitenant.mjs # Multi-tenant auth, IDOR, AES-256-GCM, SSE, proxy & migration
 node tools/test-acp-provider.mjs       # Native Antigravity ACP provider & desktop bridge
 node tools/test-image-pipeline.mjs     # Image pipelines, presets & tag rules
+node tools/test-image-archive.mjs      # Task cleanup, cache limits and upload recovery
+node tools/test-chat-model-slots.mjs   # Model slots, presets and ACP switching
 node tools/test-chat-presets.mjs       # Chat preset sets & SillyTavern preset import
 node tools/test-tavern-helper.mjs      # TavernHelper API
 node tools/test-mvu.mjs                # Initial state, message replay, EJS and panels

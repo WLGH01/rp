@@ -202,12 +202,12 @@
         });
     };
 
-    const archiveImage = async ({ url, data, character, prompt, model, size, source, jobId } = {}) => {
+    const archiveImage = async ({ url, data, character, prompt, model, size, source, jobId, expectedUserId } = {}) => {
         try {
             let payloadData = data;
             if (!payloadData && url) payloadData = await fetchAsDataUrl(url);
             if (!payloadData) return { ok: false, skipped: true, error: '没有图片数据' };
-            const body = { data: payloadData, character, prompt, model, size, source, jobId };
+            const body = { data: payloadData, character, prompt, model, size, source, jobId, expectedUserId };
             try {
                 const result = await apiRequest('/v1/files/images', { method: 'POST', body, timeoutMs: 60_000 });
                 return {
@@ -218,7 +218,9 @@
                     url: result?.url || result?.apiUrl || '',
                     apiUrl: result?.apiUrl || result?.url || ''
                 };
-            } catch {
+            } catch (error) {
+                // 待归档队列统一安排重试，不重复提交超额或已切换账号的请求。
+                if (expectedUserId || error.status === 413) throw error;
                 await new Promise(resolve => setTimeout(resolve, 1200));
                 const result = await apiRequest('/v1/files/images', { method: 'POST', body, timeoutMs: 60_000 });
                 return {
@@ -232,8 +234,8 @@
                 };
             }
         } catch (error) {
-            console.warn('生图归档失败（已忽略）:', error.message);
-            return { ok: false, error: error.message };
+            console.warn('生图归档失败:', error.message);
+            return { ok: false, error: error.message, status: error.status };
         }
     };
 
@@ -248,14 +250,14 @@
 
     // --- 历史图缓存：服务端按需查询与单条增量写入（不再每次全量拉取/同步几万条）---
     const getImageCacheStats = () => apiRequest('/v1/image-cache/stats', { timeoutMs: 10_000 });
-    const lookupImageCache = (keys = []) => apiRequest('/v1/image-cache/lookup', {
+    const lookupImageCache = (keys = [], expectedUserId) => apiRequest('/v1/image-cache/lookup', {
         method: 'POST',
-        body: { keys },
+        body: { keys, expectedUserId },
         timeoutMs: 10_000
     });
-    const upsertImageCacheEntry = (key, entry, maxEntries = 20000) => apiRequest('/v1/image-cache/entry', {
+    const upsertImageCacheEntry = (key, entry, maxEntries = 20000, expectedUserId) => apiRequest('/v1/image-cache/entry', {
         method: 'PUT',
-        body: { key, entry, maxEntries },
+        body: { key, entry, maxEntries, expectedUserId },
         timeoutMs: 15_000
     });
     const pruneImageCache = (maxEntries = 20000) => apiRequest('/v1/image-cache/prune', {
@@ -672,7 +674,7 @@
         adminUpdateSystem,
         adminCreateInvite,
         adminDeleteInvite,
-        archiveImage,
+        archiveImage, fetchAsDataUrl,
         imageStats,
         getImageCacheStats,
         lookupImageCache,
