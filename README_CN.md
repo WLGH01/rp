@@ -73,22 +73,6 @@ SYNC_PORT=8791 node tools/serve.mjs 8788
 
 在 [Google AI Studio](https://aistudio.google.com/apikey) 创建 Gemini API Key。在设置中选择 **Google AI Studio (Gemini)**，填入密钥并保存。获取模型列表后选择支持文本对话的 Gemini 模型。内置地址已配置好，无需追加 `/v1`，也无需登录 Antigravity ACP。
 
-## 本地 TTSHub
-
-在运行浏览器的电脑上启动 TTSHub，选择 IndexTTS、Qwen3-TTS 或 MOSS-TTS，也可以启用自动切换。网关默认端口为 9880。
-
-新版 TTSHub 通过网关直接支持网页访问，无需单独启动 Node 服务。默认允许通过 HTTP 访问 localhost 或 127.0.0.1 的 18080、8788 端口。使用 NAS、局域网 IP 或域名时，在 TTSHub 的 **设置 → 浏览器跨域访问** 中添加 RP-HUB 网页地址（含协议和端口），每行一个，保存后立即生效。浏览器询问时允许访问本地网络。若浏览器限制非安全页面访问本机，请通过 HTTPS 打开 RP-HUB。
-
-在 **设置 → TTS 语音设置** 启用语音，在 MiMo 后选择对应引擎和朗读语言。**API 地址** 默认使用 `http://127.0.0.1:9880`，也可粘贴完整合成地址。三个模型共用根地址和密钥，切换模型时下方的 **当前合成地址** 会自动更新。清空地址可恢复本机默认值。仅在网关开启鉴权时填写 API Key。
-
-在 **选择音色与试听** 上传 WAV 或 MP3（单个最大 5 MB），输入名称后点 **保存音色**。选中已有音色可试听、改名、删除或绑定角色。三个模型共享音色和绑定，改名不影响绑定。Qwen 可按音色填写原文，MOSS 可选推理层数。连接测试只检查网关状态，试听才会触发合成。
-
-参考音频随设置保存并在合成时作为文件发送给指定 API，Docker 无需挂载参考音频目录。请使用可信的 API，建议上传短样本以减少同步和传输开销。旧版已保存的路径仍需在引擎所在电脑上可读。
-
-自动语音世界书中，三个引擎均可使用 `[[tone:诶]]` 和 `[[ono:咚咚]]` 朗读字音。IndexTTS 支持单句情绪，例如 `[[voice:小雨|happy]]『[[tone:诶]]，有人敲门啦！』[[/voice]]`。可选 happy、angry、sad、fearful、disgusted、downcast、surprised、neutral，省略时沿用参考音频。当前 TTSHub 的 Qwen 和 MOSS 接口没有单独的情绪参数，使用标点和措辞表达语气。
-
-可运行 `node tools/test-ttshub.mjs` 测试模拟网关。开启 TTSHub 自动切换后，运行 `node tools/test-ttshub-live.mjs D:/ref.wav ./samples indextts qwentts mosstts` 可通过 RP-HUB 实际合成，结果保存到指定目录的同名 WAV 文件，已有同名文件会被覆盖。
-
 ## 角色与对话
 
 **切换开局**　点击聊天顶部的角色名，在「切换开局」中选择开场白。首次发送前也可以用消息下方的左右箭头切换。手动修改的楼层变量随开场白分别保存。已有后续消息时，确认后会从所选开场白创建新分支，原对话仍可通过分支列表返回。
