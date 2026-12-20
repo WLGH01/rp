@@ -1,4 +1,4 @@
-# 每次推送到 main（或打 tag / 手动触发）就构建镜像并发布到 GitHub Container Registry。
+# 推送到 main 时跳过仅修改 Markdown、docs 目录或 LICENSE 的提交，保留 v* 标签和手动触发。
 #
 # 拉取与运行（公开包可匿名拉取）：
 #   docker pull ghcr.io/wlgh01/rp:latest
@@ -20,6 +20,10 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'LICENSE'
   workflow_dispatch:
     inputs:
       cleanup_only:
