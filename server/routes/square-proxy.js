@@ -32,7 +32,9 @@ const toProxiedPath = (rawPath, publicPrefix) => {
     if (!str.startsWith('/') || str.startsWith('//')) return str;
     if (str === publicPrefix || str.startsWith(`${publicPrefix}/`)) return str;
     if (STATIC_EXT_RE.test(str)) {
-        return `${publicPrefix}/_asset?p=${encodeURIComponent(str)}`;
+        // 让已缓存过原始脚本的浏览器也能拿到登录路径修复。
+        const revision = /^\/square-hub\.js(?:[?#]|$)/.test(str) ? '&shim=2' : '';
+        return `${publicPrefix}/_asset?p=${encodeURIComponent(str)}${revision}`;
     }
     return `${publicPrefix}${str}`;
 };
@@ -170,6 +172,10 @@ const buildBootstrapScript = (publicPrefix) => {
   };
   var rewriteUrl = function(raw) {
     if (typeof raw !== 'string') return raw;
+    // 新版广场通过 new URL(path, location.origin) 构造接口地址。
+    // 先还原站内路径，再检查代理前缀，避免重复代理。
+    if (raw.startsWith(window.location.origin + '//')) return raw;
+    if (raw.startsWith(window.location.origin + '/')) raw = raw.slice(window.location.origin.length);
     if (raw.startsWith(PREFIX + '/') || raw === PREFIX) return raw;
     if (raw.startsWith('/') && !raw.startsWith('//')) return toProxyPath(raw);
     if (raw.startsWith(UPSTREAM + '/')) return toProxyPath(raw.slice(UPSTREAM.length));
@@ -204,9 +210,19 @@ const buildBootstrapScript = (publicPrefix) => {
     var origOpen = window.XMLHttpRequest.prototype.open;
     window.XMLHttpRequest.prototype.open = function(method, url) {
       var args = Array.prototype.slice.call(arguments);
-      if (typeof url === 'string') args[1] = rewriteUrl(url);
+      if (typeof url === 'string' || url instanceof URL) args[1] = rewriteUrl(String(url));
       return origOpen.apply(this, args);
     };
+  }
+  // Vue 通过 DOM 属性动态设置封面和头像，绕过 fetch。
+  if (typeof HTMLImageElement !== 'undefined') {
+    var proto = HTMLImageElement.prototype;
+    var srcDesc = Object.getOwnPropertyDescriptor(proto, 'src');
+    if (srcDesc && srcDesc.set && srcDesc.configurable) {
+      Object.defineProperty(proto, 'src', Object.assign({}, srcDesc, {
+        set: function(value) { return srcDesc.set.call(this, rewriteUrl(value)); }
+      }));
+    }
   }
   if (window.history) {
     ['pushState', 'replaceState'].forEach(function(fnName) {
@@ -339,6 +355,10 @@ export const rewriteSquareCss = (css, publicPrefix = DEFAULT_PUBLIC_PREFIX) => {
     );
 };
 
+// 登录弹窗的 src 也用于匹配 storage 事件的来源，须在广场记录地址前改写。
+export const rewriteSquareHub = (script, publicPrefix = DEFAULT_PUBLIC_PREFIX) =>
+    script.replace(/(["'])\/studio\.html(?=[?#"'])/g, (_, quote) => quote + publicPrefix + '/studio.html');
+
 const readRequestBuffer = (req, limitBytes = MAX_REQUEST_BODY_BYTES) => new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
@@ -389,6 +409,7 @@ export const createSquareProxyHandler = ({ config, usersRepo }) => async (req, r
     }
     const upstreamUrl = `${UPSTREAM_ORIGIN}${upstreamPathAndQuery}`;
 
+    const isSquareHub = new URL(upstreamUrl).pathname === '/square-hub.js';
     const forwardHeaders = {};
     const passthroughNames = [
         'accept',
@@ -402,6 +423,7 @@ export const createSquareProxyHandler = ({ config, usersRepo }) => async (req, r
         'x-requested-with'
     ];
     for (const name of passthroughNames) {
+        if (isSquareHub && ['if-none-match', 'if-modified-since', 'range'].includes(name)) continue;
         const val = req.headers[name];
         if (typeof val === 'string' && val.trim()) {
             forwardHeaders[name] = val;
@@ -466,6 +488,16 @@ export const createSquareProxyHandler = ({ config, usersRepo }) => async (req, r
     if (req.method === 'HEAD' || upstreamRes.status === 204 || upstreamRes.status === 304) {
         res.writeHead(upstreamRes.status, outHeaders);
         res.end();
+        return true;
+    }
+
+    if (isSquareHub && contentType.includes('javascript')) {
+        const rewritten = rewriteSquareHub(await upstreamRes.text(), publicPrefix);
+        delete outHeaders.etag;
+        delete outHeaders['last-modified'];
+        outHeaders['cache-control'] = 'no-store';
+        res.writeHead(upstreamRes.status, outHeaders);
+        res.end(rewritten);
         return true;
     }
 
