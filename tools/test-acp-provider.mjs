@@ -1603,6 +1603,28 @@ try {
         } finally { await guard.dispose(); }
     });
 
+    await checkAsync('按字节读取本轮日志，补齐半行不重复累计，截断后回退 RPC', async () => {
+        const file = path.join(transcriptTmp, 'cursor.jsonl');
+        const bridge = Object.create(AcpRuntimeBridge.prototype);
+        bridge._resolveSessionTranscriptPath = () => file;
+        const step = (status, tokens) => JSON.stringify({
+            type: 'PLANNER_RESPONSE', status, input_tokens: 20, output_tokens: tokens, text: '中文🌏'
+        });
+        await fs.writeFile(file, step('DONE', 999) + '\r\n');
+        const cursor = await bridge._transcriptCursor('test');
+        assert.equal(cursor.size, (await fs.stat(file)).size);
+        const end = Buffer.from(step('DONE', 7));
+        await fs.appendFile(file, step('RUNNING', 3) + '\n');
+        await fs.appendFile(file, end.subarray(0, -4));
+        const usage = bridge._enrichUsageFromTranscript(cursor);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        await fs.appendFile(file, end.subarray(-4));
+        assert.equal((await usage).completion_tokens, 10);
+        await fs.writeFile(file, '');
+        const fallback = await bridge._enrichUsageFromTranscript(cursor, { inputTokens: 5, outputTokens: 2 });
+        assert.equal(fallback.completion_tokens, 2);
+    });
+
     await checkAsync('当 ACP RPC 返回 cachedReadTokens=0 时，自动从 agy transcript.jsonl 回补真实 cache_read_tokens', async () => {
         const isolatedHome = path.join(transcriptTmp, 'isolated-home');
         const transcriptBridge = new AcpRuntimeBridge({

@@ -16,6 +16,7 @@ services:
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       DATA_DIR: /data
+      RP_HUB_LOW_MEMORY: "${RP_HUB_LOW_MEMORY:-true}"
       ALLOW_REGISTRATION: "${ALLOW_REGISTRATION:-false}"
       TRUST_PROXY: "${TRUST_PROXY:-true}"
       APP_SECRET_KEY: "${APP_SECRET_KEY:-}"

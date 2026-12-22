@@ -7,6 +7,7 @@
 //   providerId 的密钥并直接流式透传上游响应（显式关闭输出缓冲）。
 
 import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { buildCorsHeaders } from '../config.js';
 import { readJsonBody, sendJson } from '../http-utils.js';
 
@@ -257,15 +258,9 @@ export const createLlmProxyHandler = ({ config, dataRepo }) => {
                     return true;
                 }
                 const nodeStream = Readable.fromWeb(upstream.body);
-                nodeStream.on('data', (chunk) => {
-                    touch();
-                    if (!res.writableEnded && !res.destroyed) res.write(chunk);
-                });
-                await new Promise((resolve, reject) => {
-                    nodeStream.on('end', resolve);
-                    nodeStream.on('error', reject);
-                });
-                if (!res.writableEnded) res.end();
+                // 下游读取慢时暂停上游，避免在响应写队列累积整份结果。
+                nodeStream.on('data', touch);
+                await pipeline(nodeStream, res);
                 return true;
             } catch (error) {
                 if (timedOut && !res.headersSent) {

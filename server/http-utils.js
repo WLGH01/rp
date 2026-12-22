@@ -1,4 +1,5 @@
 // HTTP 请求体解析、JSON/Cookie 响应与鉴权中间件辅助工具（零外部依赖）。
+import { StringDecoder } from 'node:string_decoder';
 import { buildCorsHeaders, isSecureRequest } from './config.js';
 import { sha256Hex, verifyJwt } from './security/crypto.js';
 
@@ -38,12 +39,15 @@ export const sendJson = (req, res, config, status, body, extraHeaders = {}) => {
 };
 
 export const readJsonBody = (req, limitBytes = 16 * 1024 * 1024) => new Promise((resolve, reject) => {
-    const chunks = [];
+    // 按字节计限，分块解码跨包 UTF-8，避免原始块和拼接后的 Buffer 同时驻留。
+    const decoder = new StringDecoder('utf8');
+    let text = '';
     let size = 0;
     let settled = false;
     const fail = (error) => {
         if (settled) return;
         settled = true;
+        text = '';
         reject(error);
     };
     req.on('data', (chunk) => {
@@ -54,12 +58,13 @@ export const readJsonBody = (req, limitBytes = 16 * 1024 * 1024) => new Promise(
             req.resume();
             return;
         }
-        chunks.push(chunk);
+        text += decoder.write(chunk);
     });
     req.on('end', () => {
         if (settled) return;
         settled = true;
-        const raw = Buffer.concat(chunks).toString('utf8').trim();
+        const raw = (text + decoder.end()).trim();
+        text = '';
         if (!raw) return resolve({});
         try {
             resolve(JSON.parse(raw));

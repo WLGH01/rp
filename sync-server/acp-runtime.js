@@ -631,71 +631,64 @@ export class AcpRuntimeBridge {
         if (this.connectionEpoch > 0) this.loadedEpoch.set(key, this.connectionEpoch);
     }
 
-    async _readTranscriptLines(transcriptPath) {
-        if (!transcriptPath) return null;
+    // 每轮只记文件位置。按字节定位，不必解码或保留整个历史会话。
+    async _transcriptCursor(sessionId) {
+        const file = this._resolveSessionTranscriptPath(sessionId);
+        if (!file) return null;
         try {
-            const raw = await fs.readFile(transcriptPath, 'utf8');
-            return raw.split(/\r?\n/).filter(Boolean);
-        } catch {
-            return null;
+            const { dev, ino, size } = await fs.stat(file);
+            return { file, dev, ino, size };
+        } catch (error) {
+            return error.code === 'ENOENT' ? { file, size: 0 } : null;
         }
     }
 
-    async _countTranscriptLines(sessionId) {
-        const lines = await this._readTranscriptLines(this._resolveSessionTranscriptPath(sessionId));
-        return Array.isArray(lines) ? lines.length : 0;
-    }
-
-    async _enrichUsageFromTranscript(sessionId, prevLineCount = 0, rpcUsage = null) {
+    async _enrichUsageFromTranscript(cursor, rpcUsage = null) {
         const currentNormalized = normalizeAcpUsage(rpcUsage);
-        if (currentNormalized && (currentNormalized.prompt_tokens_details?.cached_tokens || 0) > 0) {
-            return currentNormalized;
-        }
-        const transcriptPath = this._resolveSessionTranscriptPath(sessionId);
-        if (!transcriptPath) return currentNormalized;
+        if (!cursor || currentNormalized?.prompt_tokens_details?.cached_tokens > 0) return currentNormalized;
 
-        const parseSteps = (lines) => {
-            const steps = [];
-            for (const line of lines.slice(Math.max(0, Number(prevLineCount) || 0))) {
-                try {
-                    const entry = JSON.parse(line);
-                    if (entry?.type === 'PLANNER_RESPONSE') steps.push(entry);
-                } catch {
-                    // 忽略半行/非 JSON
+        let lastStep = null;
+        let outputSum = 0;
+        let previousSize = -1;
+        for (let attempt = 0; attempt < 3; attempt++) {
+            if (attempt) await new Promise(resolve => setTimeout(resolve, 40));
+            let handle;
+            try {
+                handle = await fs.open(cursor.file, 'r');
+                const { dev, ino, size } = await handle.stat();
+                // 文件被替换或截断后旧偏移失效，回退到本轮 RPC，避免混入历史用量。
+                if (size < cursor.size || (cursor.ino !== undefined && (dev !== cursor.dev || ino !== cursor.ino))) {
+                    return currentNormalized;
                 }
+                if (size === cursor.size || size === previousSize) continue;
+                previousSize = size;
+                // 末行可能尚在写入。重试只重读本轮范围，重新累计以免重复计费。
+                lastStep = null;
+                outputSum = 0;
+                let done = false;
+                for await (const line of handle.readLines({ start: cursor.size, end: size - 1, autoClose: false })) {
+                    let step;
+                    try { step = JSON.parse(line); } catch { continue; }
+                    if (step?.type !== 'PLANNER_RESPONSE') continue;
+                    if (!Number.isFinite(step.input_tokens) && !Number.isFinite(step.cache_read_tokens)
+                        && !Number.isFinite(step.output_tokens)) continue;
+                    lastStep = step;
+                    outputSum += Number(step.output_tokens) || 0;
+                    if (step.status === 'DONE') done = true;
+                }
+                if (done) break;
+            } catch (error) {
+                if (error.code !== 'ENOENT') return currentNormalized;
+            } finally {
+                await handle?.close().catch(() => {});
             }
-            return steps;
-        };
-
-        let lines = await this._readTranscriptLines(transcriptPath);
-        if (!lines) return currentNormalized;
-
-        let steps = parseSteps(lines);
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-            const hasDoneWithTokens = steps.some(s => (
-                s.status === 'DONE'
-                && (Number.isFinite(s.input_tokens) || Number.isFinite(s.cache_read_tokens) || Number.isFinite(s.output_tokens))
-            ));
-            if (hasDoneWithTokens) break;
-            await new Promise(resolve => setTimeout(resolve, 40));
-            const nextLines = await this._readTranscriptLines(transcriptPath);
-            if (!nextLines) break;
-            lines = nextLines;
-            steps = parseSteps(lines);
         }
-
-        const doneSteps = steps.filter(s => (
-            Number.isFinite(s.input_tokens) || Number.isFinite(s.cache_read_tokens) || Number.isFinite(s.output_tokens)
-        ));
-        if (!doneSteps.length) return currentNormalized;
-
-        const lastStep = doneSteps[doneSteps.length - 1];
+        if (!lastStep) return currentNormalized;
         const uncachedInput = Number(lastStep.input_tokens) || 0;
         const cacheRead = Number(lastStep.cache_read_tokens) || 0;
         const cacheWrite = Number(lastStep.cache_write_tokens ?? lastStep.cache_creation_tokens)
             || Number(currentNormalized?.prompt_tokens_details?.cache_write_tokens)
             || 0;
-        const outputSum = doneSteps.reduce((sum, s) => sum + (Number(s.output_tokens) || 0), 0);
         const rpcInput = currentNormalized ? Math.max(0, (Number(currentNormalized.prompt_tokens) || 0) - (Number(currentNormalized.prompt_tokens_details?.cached_tokens) || 0)) : 0;
         const finalUncached = uncachedInput || rpcInput;
         // 补缓存时日志可能只写入了部分步骤，优先保留本轮 RPC 上报的输出。
@@ -2353,7 +2346,7 @@ export class AcpRuntimeBridge {
             }
 
             try {
-                const prevTranscriptLines = await this._countTranscriptLines(sessionId);
+                const transcriptCursor = await this._transcriptCursor(sessionId);
                 const hasSafetyError = watchTranscriptSafety(this._resolveSessionTranscriptPath(sessionId));
                 const checkSafety = () => {
                     if (cancelSent || softErrorText || !hasSafetyError()) return;
@@ -2424,7 +2417,7 @@ export class AcpRuntimeBridge {
                 const upstreamStopReason = typeof promptResult?.stopReason === 'string' ? promptResult.stopReason.trim() : '';
                 const cancelledTurn = upstreamStopReason === 'cancelled' || cancelSent || Boolean(signal?.aborted);
                 const stopReason = upstreamStopReason || (cancelledTurn ? 'cancelled' : 'end_turn');
-                const usage = await this._enrichUsageFromTranscript(sessionId, prevTranscriptLines, promptResult?.usage);
+                const usage = await this._enrichUsageFromTranscript(transcriptCursor, promptResult?.usage);
                 if (usage && !cancelledTurn) onEvent?.({ type: 'usage', usage });
 
                 if (cancelledTurn) {

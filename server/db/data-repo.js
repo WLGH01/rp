@@ -378,10 +378,10 @@ export const createDataRepo = (db, config) => {
         'SELECT uuid AS remote_id, name FROM characters WHERE user_id = ?'
     ).all(String(userId));
 
-    const listCharacters = (userId, { summary = false } = {}) => db.prepare(`
+    const listCharacters = (userId, { summary = false } = {}) => Array.from(prep(`
         SELECT uuid, name, avatar_file, card_json, is_favorite, sort_order, updated_at
         FROM characters WHERE user_id = ? ORDER BY sort_order ASC, created_at ASC
-    `).all(String(userId)).map(row => {
+    `).iterate(String(userId)), row => {
         const card = safeJsonParse(row.card_json, {});
         if (summary) return buildCharacterSummary(card, row);
         return { ...card, uuid: row.uuid, name: card.name || row.name };
@@ -573,8 +573,8 @@ export const createDataRepo = (db, config) => {
             FROM chat_messages
             WHERE user_id = ? AND character_uuid = ? AND branch_id = ?
             ORDER BY seq ASC
-        `).all(String(userId), charUuid, branchId);
-        return rows.map(mapChatRow);
+        `).iterate(String(userId), charUuid, branchId);
+        return Array.from(rows, mapChatRow);
     };
 
     const getChatMessagesPage = (userId, scopeId, { limit = 60, beforeSeq = null } = {}) => {
@@ -623,15 +623,12 @@ export const createDataRepo = (db, config) => {
 
         return runTransaction(db, () => {
             checkRevision(uid, 'chat', scopeId, expected);
-            const existingRows = prep(`
-                SELECT id, seq, role, name, content, reasoning, meta_json
+            // 利用 idx_messages_scope 逐条比对，避免把整份旧聊天和元数据再复制到 JS 堆。
+            const compareStmt = prep(`
+                SELECT id, (role = ? AND name = ? AND content = ? AND reasoning = ? AND meta_json = ?) AS unchanged
                 FROM chat_messages
-                WHERE user_id = ? AND character_uuid = ? AND branch_id = ?
-                ORDER BY seq ASC
-            `).all(uid, charUuid, branchId);
-
-            const existingBySeq = new Map();
-            for (const row of existingRows) existingBySeq.set(Number(row.seq), row);
+                WHERE user_id = ? AND character_uuid = ? AND branch_id = ? AND seq = ?
+            `);
 
             const insertStmt = prep(`
                 INSERT INTO chat_messages (id, user_id, character_uuid, branch_id, seq, role, name, content, reasoning, meta_json, created_at, updated_at)
@@ -655,15 +652,9 @@ export const createDataRepo = (db, config) => {
                 const reasoningStr = String(reasoning || '');
                 const metaStr = JSON.stringify(rest);
 
-                const prev = existingBySeq.get(seq);
+                const prev = compareStmt.get(roleStr, nameStr, contentStr, reasoningStr, metaStr, uid, charUuid, branchId, seq);
                 if (prev) {
-                    if (
-                        prev.role !== roleStr
-                        || prev.name !== nameStr
-                        || prev.content !== contentStr
-                        || prev.reasoning !== reasoningStr
-                        || prev.meta_json !== metaStr
-                    ) {
+                    if (!prev.unchanged) {
                         changed = true;
                         updateStmt.run(roleStr, nameStr, contentStr, reasoningStr, metaStr, now, prev.id, uid);
                     }
@@ -674,13 +665,11 @@ export const createDataRepo = (db, config) => {
                 }
             }
 
-            if (existingRows.length > validCount) {
-                changed = true;
-                prep(`
-                    DELETE FROM chat_messages
-                    WHERE user_id = ? AND character_uuid = ? AND branch_id = ? AND seq >= ?
-                `).run(uid, charUuid, branchId, validCount);
-            }
+            const removed = prep(`
+                DELETE FROM chat_messages
+                WHERE user_id = ? AND character_uuid = ? AND branch_id = ? AND seq >= ?
+            `).run(uid, charUuid, branchId, validCount);
+            if (removed.changes > 0) changed = true;
             return { count: validCount, updatedAt: now, changed, revision: changed ? bumpChat(uid, scopeId) : revisionOf(uid, 'chat', scopeId) };
         });
     };
@@ -702,12 +691,12 @@ export const createDataRepo = (db, config) => {
 
     const getMemories = (userId, scopeId) => {
         const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
-        return db.prepare(`
+        return Array.from(prep(`
             SELECT id, turn, summary, enabled, embedding_json, meta_json
             FROM memories
             WHERE user_id = ? AND character_uuid = ? AND branch_id = ?
             ORDER BY turn ASC, created_at ASC
-        `).all(String(userId), charUuid, branchId).map(row => {
+        `).iterate(String(userId), charUuid, branchId), row => {
             const meta = safeJsonParse(row.meta_json, {});
             const emb = row.embedding_json ? safeJsonParse(row.embedding_json, null) : null;
             return {
@@ -787,8 +776,8 @@ export const createDataRepo = (db, config) => {
     // --- 5. 生图缓存 ---
     const getImageCache = (userId, limit = 3000) => {
         const cap = Math.max(100, Math.min(25000, Number(limit) || 3000));
-        const rows = db.prepare('SELECT tag_key, entry_json FROM image_cache_entries WHERE user_id = ? ORDER BY last_used_at DESC LIMIT ?')
-            .all(String(userId), cap);
+        const rows = prep('SELECT tag_key, entry_json FROM image_cache_entries WHERE user_id = ? ORDER BY last_used_at DESC LIMIT ?')
+            .iterate(String(userId), cap);
         const out = {};
         for (const row of rows) out[row.tag_key] = safeJsonParse(row.entry_json, null);
         return out;
@@ -811,7 +800,7 @@ export const createDataRepo = (db, config) => {
         const placeholders = uniqueKeys.map(() => '?').join(', ');
         const rows = db.prepare(
             `SELECT tag_key, entry_json, last_used_at FROM image_cache_entries WHERE user_id = ? AND tag_key IN (${placeholders})`
-        ).all(uid, ...uniqueKeys);
+        ).iterate(uid, ...uniqueKeys);
         const out = {};
         const now = Date.now();
         const staleKeys = [];

@@ -45,9 +45,14 @@ trap shutdown TERM INT
 
 # 后台守护多租户 C/S 服务端：只监听回环地址，由 nginx 反代 /api 访问，不对外暴露端口。
 start_node_loop() {
+    # NAS 常驻服务优先回收大请求产生的临时对象，不设置可能导致导入失败的堆硬上限。
+    set --
+    if [ "${RP_HUB_LOW_MEMORY:-true}" = "true" ] && node --optimize-for-size -e '' 2>/dev/null; then
+        set -- --optimize-for-size
+    fi
     while [ ! -f "${STOP_FILE}" ]; do
         echo "[entrypoint] 启动 RP-Hub 多租户服务端 (127.0.0.1:${SYNC_PORT})"
-        PORT="${SYNC_PORT}" HOST=127.0.0.1 DATA_DIR="${DATA_DIR}" node /app/server/index.js &
+        PORT="${SYNC_PORT}" HOST=127.0.0.1 DATA_DIR="${DATA_DIR}" node "$@" /app/server/index.js &
         NPID=$!
         echo "${NPID}" > "${NODE_PID_FILE}"
         wait "${NPID}" || {
