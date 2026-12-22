@@ -31,7 +31,7 @@ Official Google Antigravity ACP Runtime (agy acp --stdio --agent acp-text-agent 
 ## 2. Two Connection Modes (Switchable in Settings)
 
 ### Mode 1: Container Built-in / Local Server Mode (Default)
-- The Docker image (`ghcr.io/wlgh01/rp:latest`) bundles the official `agy` CLI (`linux_amd64_musl` / `linux_arm64_musl`) at build time.
+- The Debian-based Docker image (`ghcr.io/wlgh01/rp:latest`) bundles the official glibc build of `agy` (`linux_amd64` / `linux_arm64`).
 - **Permission Control**: The first Super Admin has built-in ACP enabled by default; admins can grant or revoke built-in ACP per account in **Settings → Advanced Settings → Super Admin Panel**.
 - **In-Browser Headless Login (No SSH Required on Unraid/Docker)**:
   1. Open **Settings → API Connection → Google Antigravity ACP** → choose **Mode 1**.

@@ -10,21 +10,26 @@
 # 直接拉取预构建镜像（本仓库推送到 main 时自动构建）：
 #   docker pull ghcr.io/wlgh01/rp:latest
 
-FROM nginx:alpine
+FROM node:24-bookworm-slim AS node-runtime
+FROM nginx:stable
 
 LABEL net.unraid.docker.icon="https://github.com/WLGH01.png" \
       net.unraid.docker.webui="http://[IP]:[PORT:80]/"
 
 # 同步服务只用 Node 内置模块（零 npm 依赖）；基础系统依赖独立成层，长期命中构建缓存。
-RUN apk add --no-cache nodejs bash curl ca-certificates tar libstdc++ libgcc \
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends bash curl ca-certificates tar gzip libstdc++6 \
+    && rm -rf /var/lib/apt/lists/* \
+    && node -e "require('node:sqlite')" \
     && mkdir -p /data /app /usr/local/bin
 
-# 通过 Google 官方安装脚本内置 Antigravity CLI（agy，官方自动匹配 linux_amd64_musl / linux_arm64_musl 并校验 SHA-512），
+# 官方 Linux CLI 依赖 glibc，使用 Debian 版 nginx，安装脚本按架构校验 SHA-512，
 # 让 Unraid / Docker 容器开箱即可使用原生 Google Antigravity ACP Provider。
 # 每次构建由 BuildKit 检查官方平台清单，版本或校验值变化后自动重新执行安装层。
 # 保留 AGY_CACHE_BUST 供本地手动强制重装。清单地址与官方 install.sh 一致。
 ARG TARGETARCH
-ADD https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_${TARGETARCH}_musl.json /tmp/agy-release.json
+ADD https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_${TARGETARCH}.json /tmp/agy-release.json
 ARG AGY_CACHE_BUST=local
 RUN echo "Installing official agy CLI (cache-bust=${AGY_CACHE_BUST})..." \
     && node -e "const m=require('/tmp/agy-release.json'); if (!m.version || !m.sha512) process.exit(1); console.log('Official agy release:', m.version)" \
@@ -64,6 +69,6 @@ VOLUME ["/data"]
 EXPOSE 80
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD wget -qO- http://127.0.0.1/api/v1/health >/dev/null 2>&1 || exit 1
+    CMD curl -fsS http://127.0.0.1/api/v1/health >/dev/null 2>&1 || exit 1
 
 ENTRYPOINT ["/entrypoint.sh"]

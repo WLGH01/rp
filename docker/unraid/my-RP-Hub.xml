@@ -56,7 +56,7 @@
 
 【说明】
 同步服务未内置认证，仅建议内网使用；如需公网访问，请在前置反向代理上另行启用认证。
-镜像基于 nginx:alpine，容器启动时由 entrypoint 同时拉起同步服务与 nginx。</Overview>
+镜像基于 Debian 版 nginx，容器启动时由 entrypoint 同时拉起同步服务与 nginx。</Overview>
   <Category>Tools:Other</Category>
   <WebUI>http://[IP]:[PORT:18080]/</WebUI>
   <TemplateURL/>

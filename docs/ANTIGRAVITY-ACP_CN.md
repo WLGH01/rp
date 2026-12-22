@@ -39,7 +39,7 @@ RPHub 多租户服务端 (server/acp/acp-pool.js → 按 user_id 隔离的 AcpRu
 ## 2. 两种连接方式（设置页一键切换）
 
 ### 方案一：容器内置 / 本机模式（默认，不依赖电脑开机）
-- 官方 Docker 镜像（`ghcr.io/wlgh01/rp:latest`）构建时已内置官方 `agy`（自动匹配 `linux_amd64_musl` / `linux_arm64_musl`）。
+- 官方 Docker 镜像（`ghcr.io/wlgh01/rp:latest`）基于 Debian，内置 glibc 版 `agy`（自动匹配 `linux_amd64` / `linux_arm64`）。
 - **权限管控**：首个超级管理员默认启用服务端内置 ACP；其余账号需由管理员在 **设置 → 高级设置 → 超级管理员后台** 显式开启，或自行使用方案二。
 - **网页内完成无浏览器 / Docker 官方授权（无需 SSH 进容器）**：
   1. 打开 RPHub → **设置 → API 连接与服务 → 选择 `Google Antigravity ACP`** → 保持 **方案一**；

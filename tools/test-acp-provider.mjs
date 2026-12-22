@@ -1362,7 +1362,8 @@ await checkAsync('index.html / app.js / docker 配置接线完整', async () => 
     }
     assert.ok(dockerfile.includes('https://antigravity.google/cli/install.sh') && dockerfile.includes('ACP_BINARY=/usr/local/bin/agy'), 'Dockerfile 必须通过官方安装脚本内置 agy');
     assert.ok(dockerfile.includes('ARG AGY_CACHE_BUST') && dockerfile.includes('/usr/local/bin/agy --version'), 'Dockerfile 必须支持 AGY_CACHE_BUST 刷新并打印 agy 版本');
-    const manifestStep = dockerfile.indexOf('/manifests/linux_${TARGETARCH}_musl.json');
+    assert.ok(!/^FROM .*alpine/im.test(dockerfile), '官方 agy Linux 版需要 glibc');
+    const manifestStep = dockerfile.indexOf('/manifests/linux_${TARGETARCH}.json');
     assert.ok(dockerfile.includes('ARG TARGETARCH') && manifestStep > 0 && manifestStep < dockerfile.indexOf('https://antigravity.google/cli/install.sh'),
         '安装 agy 前应按目标架构检查官方清单，避免新版发布后复用旧安装层');
     const acpPoolSrc = await fs.readFile(path.join(ROOT, 'server/acp/acp-pool.js'), 'utf8');
