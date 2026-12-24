@@ -1711,14 +1711,16 @@ assertTrue('批量弹窗与事件在 index.html 接线',
     mainIndex.includes('<batch-import-character-modal') && mainIndex.includes('@import-character-batch="openBatchCharacterImport($event)"'));
 assertTrue('app.js 引入批量弹窗组件', appJs.includes('BatchImportCharacterModal,'));
 assertTrue('弹窗拖拽高亮过滤内部元素', uiJs.includes('isInsideDropZone(event)'));
-assertTrue('批量导入复用单张解析（parseCharacterCardFile）', appJs.includes('const parseCharacterCardFile = async (file) =>'));
-assertTrue('File 以 markRaw 存放（否则 FileReader 拒绝代理对象）', appJs.includes('file: markRaw(file)'));
-assertTrue('重复判定用「名称 + 开场白」指纹', appJs.includes('const characterCardFingerprint = (char) =>'));
+const batchImportJs = readFileSync(join(root, 'assets/js/modules/character-batch-import.js'), 'utf8');
+assertTrue('app.js 接入批量导入控制器模块', appJs.includes('characterBatchImport.createCharacterBatchImportController'));
+assertTrue('批量导入复用单张解析（parseCharacterCardFile）', batchImportJs.includes('const parseCharacterCardFile = async (file) =>'));
+assertTrue('File 以 markRaw 存放（否则 FileReader 拒绝代理对象）', batchImportJs.includes('file: markRaw(file)'));
+assertTrue('重复判定用「名称 + 开场白」指纹', batchImportJs.includes('export const characterCardFingerprint = (char) =>'));
 assertTrue('单张导入新增 save 开关供批量复用',
     /const importCharacterData = async \(rawData, avatarUrl, \{ askImageGeneration = true, activate = true, save = true \} = \{\}\)/.test(appJs));
-assertTrue('批量导入不逐张落盘（save: false）', appJs.includes('save: false'));
-assertTrue('整批只落盘一次并在失败时回滚', appJs.includes('const rollback = new Set(importedUuids);'));
-assertTrue('顺序处理且逐张让出主线程', appJs.includes('for (const item of queue)') && appJs.includes('await new Promise(resolve => setTimeout(resolve, 0));'));
+assertTrue('批量导入不逐张落盘（save: false）', batchImportJs.includes('save: false'));
+assertTrue('整批只落盘一次并在失败时回滚', batchImportJs.includes('const rollback = new Set(importedUuids);'));
+assertTrue('顺序处理且逐张让出主线程', batchImportJs.includes('for (const item of queue)') && batchImportJs.includes('await new Promise(resolve => setTimeout(resolve, 0));'));
 
 // --- 17. 生图风格：自定义画师串的命名预设（保存 / 删除）---
 // 需求：把自定义画师串存成命名预设（存「可爱风格」→ 下拉显示「可爱风格(自定义)」），

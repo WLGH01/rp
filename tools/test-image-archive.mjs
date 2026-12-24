@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { randomUUID } from 'node:crypto';
+import { createServerAuthAdminController } from '../assets/js/modules/server-auth-admin.js';
 
 const source = file => readFileSync(new URL('../assets/js/' + file, import.meta.url), 'utf8');
 const app = source('app.js');
@@ -323,25 +324,46 @@ assert.equal(await api.queue.lookup('old'), null);
 console.log('✓ 延迟重试采用服务端已有的新版并清理旧队列');
 
 let reloads = 0;
-context.window.location.reload = () => { reloads++; };
-context._bootstrappedAppData = true;
-context.serverClient.fetchMe = async () => { throw Object.assign(new Error('expired'), { status: 401 }); };
-context.serverClient.disconnectEvents = () => {};
-context.serverClient.login = async () => ({ user: { id: 'B' } });
-const auth = vm.runInContext([
-    between('const refreshServerAccountInfo =', 'let pendingCardSave ='),
-    between('const submitServerAuth =', 'const logoutServerAccount ='),
-    '({ refreshServerAccountInfo, submitServerAuth })'
-].join('\n'), context);
-await auth.refreshServerAccountInfo();
-assert.equal(serverAuth.showAuthGate, true);
-assert.equal(api.queue, null);
-assert.equal(cache.size, 0);
-serverAuth.form = { username: 'B', password: 'example' };
-await auth.submitServerAuth();
-assert.equal(reloads, 1);
-assert.equal(serverAuth.user, null);
-console.log('✓ 登录失效关闭旧队列并清空热缓存，切换账号重新加载工作区');
+const prevWindow = globalThis.window;
+globalThis.window = { location: { reload: () => { reloads++; } } };
+try {
+    let bootstrapped = true;
+    const authController = createServerAuthAdminController({
+        Vue: { reactive: x => x, computed: fn => ({ get value() { return fn(); } }) },
+        serverClient: {
+            fetchMe: async () => { throw Object.assign(new Error('expired'), { status: 401 }); },
+            disconnectEvents: () => {},
+            login: async () => ({ user: { id: 'B' } }),
+            register: async () => ({ user: { id: 'B' } }),
+            getSecretStatus: () => null
+        },
+        settings: { apiProviderId: '', apiKey: '', apiProviderKeys: {} },
+        selectedApiProvider: { value: { id: '' } },
+        providerModelCache: {},
+        enableServerStorage: () => {},
+        showToast: () => {},
+        isBootstrapped: () => bootstrapped,
+        activateServerSessionAndLoad: async () => {},
+        onAccountMismatch: () => { reloads++; },
+        onSessionExpired: () => {
+            vm.runInContext('imageArchiveQueue?.close(); imageArchiveQueue = null; completedImageJobsByTag.clear(); missingServerImageTagKeys.clear();', context);
+        }
+    });
+    authController.serverAuth.enabled = true;
+    authController.serverAuth.user = { id: 'A' };
+    await authController.refreshServerAccountInfo();
+    assert.equal(authController.serverAuth.showAuthGate, true);
+    assert.equal(api.queue, null);
+    assert.equal(cache.size, 0);
+    authController.serverAuth.form = { username: 'B', password: 'example', rememberMe: false };
+    await authController.submitServerAuth();
+    assert.equal(reloads, 1);
+    assert.equal(authController.serverAuth.user, null);
+    console.log('✓ 登录失效关闭旧队列并清空热缓存，切换账号重新加载工作区');
+} finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+}
 
 let state;
 const queue = create({

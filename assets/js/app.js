@@ -395,6 +395,18 @@ const app = createApp({
         const modelSearchQuery = ref('');
         const activeModelTag = ref('all');
         const characterSearchQuery = ref('');
+        const characterCategoryFilter = ref('');
+        const characterSelectedTags = ref([]);
+        const characterTagMatchMode = ref('all');
+        const characterFavoritesOnly = ref(false);
+        const showCharacterTagFilterBar = ref(false);
+        const showBatchTaxonomyModal = ref(false);
+        const batchTaxonomyForm = reactive({
+            setCategory: false,
+            category: '',
+            addTagsText: '',
+            removeTagsText: ''
+        });
         const CHARACTER_SORT_STORAGE_KEY = 'rphub_character_sort_mode';
         const normalizeSortMode = (mode) => (
             window.RPHubModules?.characterSort?.normalizeCharacterSortMode
@@ -1302,137 +1314,103 @@ let removedProviderConfigCleared = false;
                 || { id: '', name: '未选择地址', apiUrl: String(settings.apiUrl || ''), icon: '', builtin: false };
         });
         const isCustomApiProvider = computed(() => isCustomApiProviderId(selectedApiProvider.value.id));
-        // --- C/S 服务端多租户认证、管理与实时同步状态 ---
-        const savedLoginUsername = (() => {
-            try { return localStorage.getItem('rphub_saved_username') || ''; } catch { return ''; }
-        })();
-        const serverAuth = reactive({
-            enabled: false,
-            checked: false,
-            showAuthGate: false,
-            showPassword: false,
-            mode: 'login', // 'login' | 'register'
-            needsFirstAdmin: false,
-            allowRegistration: false,
-            user: null,
-            currentSessionId: '',
-            sessions: [],
-            syncConflict: false,
-            sseStatus: 'disconnected', // 'connected' | 'reconnecting' | 'disconnected'
-            busy: false,
-            error: '',
-            form: { username: savedLoginUsername, displayName: '', password: '', confirmPassword: '', inviteCode: '', rememberMe: true },
-            passwordForm: { currentPassword: '', newPassword: '', confirmPassword: '' },
-            secretStatus: { top: {}, apiProviderKeys: {} }
+        // --- 模型目录缓存（提前声明供服务端认证与 ACP 控制器共享，避免 TDZ）---
+        const providerModelCache = reactive({});
+        // --- C/S 服务端多租户认证、管理与实时同步状态（实现已拆分至 assets/js/modules/server-auth-admin.js）---
+        let _bootstrappedAppData = false;
+        const {
+            serverAuth,
+            adminState,
+            syncSecretStatusFromServer,
+            currentProviderMaskedKey,
+            clearCurrentProviderSecret,
+            mediaUsageLabel,
+            refreshAdminPanel,
+            refreshServerAccountInfo,
+            submitServerAuth,
+            logoutServerAccount,
+            submitChangePassword,
+            revokeServerSession,
+            adminToggleRegistration,
+            copyTextSafely,
+            adminCopyCardvaultSyncKey,
+            adminSaveCardvaultSyncKey,
+            adminRotateCardvaultSyncKey,
+            adminCreateUserAccount,
+            adminPatchUser,
+            adminResetUserPassword,
+            adminGenerateInvite,
+            adminRevokeInvite
+        } = window.RPHubModules.serverAuthAdmin.createServerAuthAdminController({
+            Vue,
+            serverClient,
+            settings,
+            selectedApiProvider,
+            providerModelCache,
+            enableServerStorage,
+            showToast: (...args) => showToast(...args),
+            isBootstrapped: () => _bootstrappedAppData,
+            activateServerSessionAndLoad: () => activateServerSessionAndLoad(),
+            onAccountMismatch: () => {
+                // 另一标签页切换了账号，不能把新身份装到旧的聊天和归档队列上。
+                serverClient.disconnectEvents();
+                imageArchiveQueue?.close();
+                window.location.reload();
+            },
+            onSessionExpired: () => {
+                serverClient.disconnectEvents();
+                imageArchiveQueue?.close();
+                imageArchiveQueue = null;
+                completedImageJobsByTag.clear();
+                missingServerImageTagKeys.clear();
+            }
         });
         const { rows: naiTimings, record: recordNaiTiming } = window.RPHubNaiDownloads.useHistory(
             () => serverAuth.user?.id ?? 'local'
         );
-        const adminState = reactive({
-            loading: false,
-            users: [],
-            invites: [],
-            allowRegistration: false,
-            activeAcpUsers: 0,
-            cardvaultSyncKey: '',
-            cardvaultSyncKeyDraft: '',
-            showCardvaultSyncKey: false,
-            savingCardvaultSyncKey: false,
-            defaultStorageQuotaMb: 0,
-            newUser: { username: '', displayName: '', password: '', role: 'user', acpEnabled: false, storageQuotaMb: '' },
-            newInviteNote: ''
+
+        // --- PWA 安装与离线壳状态（assets/js/modules/pwa-register.js）---
+        const pwaState = reactive({
+            supported: false,
+            standalone: false,
+            canInstall: false,
+            registered: false,
+            offlineReady: false
         });
-        let _bootstrappedAppData = false;
-        const syncSecretStatusFromServer = () => {
-            const st = serverClient?.getSecretStatus?.();
-            if (st) serverAuth.secretStatus = JSON.parse(JSON.stringify(st));
-        };
-        const currentProviderMaskedKey = computed(() => {
-            if (!serverAuth.enabled) return '';
-            const pid = String(settings.apiProviderId || selectedApiProvider.value?.id || '').trim();
-            const entry = serverAuth.secretStatus?.apiProviderKeys?.[pid];
-            return entry?.configured ? entry.masked : '';
-        });
-        const clearCurrentProviderSecret = async () => {
-            const pid = String(settings.apiProviderId || selectedApiProvider.value?.id || '').trim();
-            if (!pid || !serverAuth.enabled) return;
-            try {
-                await serverClient.clearSettingsSecret(`apiProviderKeys.${pid}`);
-                syncSecretStatusFromServer();
-                settings.apiKey = '';
-                if (settings.apiProviderKeys) settings.apiProviderKeys[pid] = '';
-                delete providerModelCache[pid];
-                showToast('已清除该提供商的服务端加密密钥', 'success');
-            } catch (error) {
-                showToast(error?.message || '清除密钥失败', 'error');
-            }
-        };
-        const mediaUsageLabel = account => {
-            const quota = account.storageQuotaMb;
-            const limit = quota ? quota + ' MB' : '无限制';
-            if (account.storageUsedBytes == null) return '媒体配额 ' + limit;
-            const mb = account.storageUsedBytes / 1048576;
-            const used = mb > 0 && mb < 0.01 ? '< 0.01' : mb.toFixed(2);
-            const remaining = quota ? Math.max(0, quota - mb).toFixed(2) + ' MB' : '无限制';
-            return '媒体已用 ' + used + ' MB · 剩余 ' + remaining + (quota ? ' · 配额 ' + limit : '');
-        };
-        const refreshAdminPanel = async () => {
-            if (serverAuth.user?.role !== 'admin') return;
-            adminState.loading = true;
-            try {
-                const res = await serverClient.adminListUsers();
-                adminState.users = (res.users || []).map(u => ({ ...u, quotaDraft: u.storageQuotaMb }));
-                adminState.defaultStorageQuotaMb = res.system?.defaultStorageQuotaMb ?? 0;
-                adminState.invites = Array.isArray(res.invites) ? res.invites : [];
-                adminState.allowRegistration = Boolean(res.system?.allowRegistration);
-                adminState.activeAcpUsers = Number(res.system?.activeAcpUsers) || 0;
-                adminState.cardvaultSyncKey = String(res.system?.cardvaultSyncApiKey || '');
-                adminState.cardvaultSyncKeyDraft = adminState.cardvaultSyncKey;
-            } catch (error) {
-                showToast(error?.message || '加载管理员列表失败', 'error');
-            } finally {
-                adminState.loading = false;
-            }
-        };
-        const refreshServerAccountInfo = async () => {
-            if (!serverAuth.enabled || !serverAuth.user) return;
-            const owner = serverAuth.user.id;
-            try {
-                const me = await serverClient.fetchMe();
-                if (serverAuth.user?.id !== owner) return;
-                if (me.user?.id !== owner) {
-                    // 另一标签页切换了账号，不能把新身份装到旧的聊天和归档队列上。
-                    serverClient.disconnectEvents();
-                    imageArchiveQueue?.close();
-                    window.location.reload();
-                    return;
-                }
-                serverAuth.user = me.user;
-                serverAuth.currentSessionId = me.currentSessionId || '';
-                serverAuth.sessions = Array.isArray(me.sessions) ? me.sessions : [];
-                serverAuth.allowRegistration = Boolean(me.system?.allowRegistration);
-                if (me.user?.role === 'admin') await refreshAdminPanel();
-            } catch (error) {
-                if (error?.status === 401 && serverAuth.user?.id === owner) {
-                    serverAuth.user = null;
-                    serverAuth.showAuthGate = true;
-                    serverClient.disconnectEvents();
-                    imageArchiveQueue?.close();
-                    imageArchiveQueue = null;
-                    completedImageJobsByTag.clear();
-                    missingServerImageTagKeys.clear();
-                }
+        if (window.RPHubModules?.pwa?.subscribePwaState) {
+            window.RPHubModules.pwa.subscribePwaState((nextState) => {
+                Object.assign(pwaState, nextState || {});
+            });
+        }
+        const installPwaApp = async () => {
+            const pwaMod = window.RPHubModules?.pwa;
+            if (!pwaMod?.promptPwaInstall) return;
+            const result = await pwaMod.promptPwaInstall();
+            if (result?.outcome === 'accepted') {
+                showToast('正在安装 RP-Hub 到主屏幕', 'success');
+            } else if (result?.outcome === 'unavailable') {
+                showToast('请通过浏览器菜单选择「添加到主屏幕」或「安装应用」', 'info');
             }
         };
         let pendingCardSave = false;
+        let pendingCardSaveToken = 0;
         let pendingLocalSettings = false;
+        let pendingLocalSettingsToken = 0;
+        const dirtyCharacterVersions = new Map();
+        let dirtyCharacterVersionSeq = 0;
+        const markCharacterDirty = (uuid) => {
+            const clean = String(uuid || '').trim();
+            if (!clean) return;
+            dirtyCharacterVersionSeq += 1;
+            dirtyCharacterVersions.set(clean, dirtyCharacterVersionSeq);
+        };
         const handleRemoteSyncEvent = window.createRemoteSync({
             stopped: () => serverAuth.syncConflict,
-            busy: () => !_initComplete || pendingCardSave || pendingLocalSettings
+            busy: () => !_initComplete || pendingCardSave || dirtyCharacterVersions.size > 0 || pendingLocalSettings
                 || serverClient.hasPendingWrites() || chatHistorySaveTimer || _isApplyingCharacterScopedData
                 || storyBranchSwitching.value || switchingCharacterIndex.value !== -1 || isConversationBusy.value || isClassicBatchExtracting.value
-                || suspendCharacterAutoSave,
-            version: () => [serverClient.writeEpoch(), _characterSwitchEpoch, getCurrentStoryBranchScopeId()].join('/'),
+                || isCharacterAutoSaveSuspended(),
+            version: () => [serverClient.writeEpoch(), dirtyCharacterVersionSeq, pendingCardSaveToken, _characterSwitchEpoch, getCurrentStoryBranchScopeId()].join('/'),
             warn: error => {
                 console.warn('Remote sync failed', error);
                 showToast('同步暂时失败，将自动重试', 'warning');
@@ -1441,7 +1419,7 @@ let removedProviderConfigCleared = false;
             activeId: () => currentCharacter.value?.uuid,
             apply: async ({ id, cards, detail, bundle, session }) => {
                 _isApplyingCharacterScopedData = true;
-                suspendCharacterAutoSave = true;
+                beginSuspendCharacterAutoSave();
                 try {
                     if (cards) {
                         const list = cards.characters;
@@ -1476,1275 +1454,120 @@ let removedProviderConfigCleared = false;
                     }
                 } finally {
                     await nextTick();
-                    suspendCharacterAutoSave = false;
+                    endSuspendCharacterAutoSave();
                     _isApplyingCharacterScopedData = false;
                 }
                 if (session) await scrollChatToBottom();
             }
         });
-        const submitServerAuth = async () => {
-            if (serverAuth.busy) return;
-            const { username, displayName, password, confirmPassword, inviteCode, rememberMe } = serverAuth.form;
-            if (!String(username || '').trim() || !String(password || '')) {
-                serverAuth.error = '请填写用户名和密码';
-                return;
-            }
-            const isRegister = serverAuth.mode === 'register' || serverAuth.needsFirstAdmin;
-            if (isRegister && password !== confirmPassword) {
-                serverAuth.error = '两次输入的密码不一致';
-                return;
-            }
-            serverAuth.busy = true;
-            serverAuth.error = '';
-            try {
-                const res = isRegister
-                    ? await serverClient.register({ username, displayName, password, inviteCode, rememberMe: Boolean(rememberMe) })
-                    : await serverClient.login({ username, password, rememberMe: Boolean(rememberMe) });
-                try {
-                    if (rememberMe) localStorage.setItem('rphub_saved_username', String(username).trim());
-                    else localStorage.removeItem('rphub_saved_username');
-                } catch { }
-                // 过期后重新登录需要重新挂载整个工作区，不能复用已启动的旧账号。
-                if (_bootstrappedAppData) {
-                    window.location.reload();
-                    return;
-                }
-                serverAuth.user = res.user;
-                serverAuth.needsFirstAdmin = false;
-                serverAuth.showAuthGate = false;
-                serverAuth.showPassword = false;
-                serverAuth.form.password = '';
-                serverAuth.form.confirmPassword = '';
-                serverAuth.form.inviteCode = '';
-                await activateServerSessionAndLoad();
-                showToast(isRegister ? `欢迎，${res.user.displayName || res.user.username}！` : `已登录：${res.user.displayName || res.user.username}`, 'success');
-            } catch (error) {
-                serverAuth.error = error?.message || '认证失败';
-            } finally {
-                serverAuth.busy = false;
-            }
-        };
-        const logoutServerAccount = async () => {
-            try { await serverClient.logout(); } catch { }
-            serverClient.disconnectEvents();
-            enableServerStorage(null);
-            window.location.reload();
-        };
-        const submitChangePassword = async () => {
-            const { currentPassword, newPassword, confirmPassword } = serverAuth.passwordForm;
-            if (!currentPassword || !newPassword) {
-                showToast('请填写当前密码和新密码', 'warning');
-                return;
-            }
-            if (newPassword !== confirmPassword) {
-                showToast('两次输入的新密码不一致', 'warning');
-                return;
-            }
-            try {
-                await serverClient.changePassword({ currentPassword, newPassword });
-                serverAuth.passwordForm.currentPassword = '';
-                serverAuth.passwordForm.newPassword = '';
-                serverAuth.passwordForm.confirmPassword = '';
-                showToast('密码已修改，其它设备已自动下线', 'success');
-                await refreshServerAccountInfo();
-            } catch (error) {
-                showToast(error?.message || '修改密码失败', 'error');
-            }
-        };
-        const revokeServerSession = async (sid) => {
-            try {
-                await serverClient.revokeSession(sid);
-                showToast('已将该设备下线', 'success');
-                await refreshServerAccountInfo();
-            } catch (error) {
-                showToast(error?.message || '操作失败', 'error');
-            }
-        };
-        const adminToggleRegistration = async () => {
-            try {
-                const res = await serverClient.adminUpdateSystem({ allowRegistration: !adminState.allowRegistration });
-                adminState.allowRegistration = Boolean(res.system?.allowRegistration);
-                serverAuth.allowRegistration = adminState.allowRegistration;
-                showToast(adminState.allowRegistration ? '已开启公开注册' : '已关闭公开注册', 'success');
-            } catch (error) {
-                showToast(error?.message || '更新注册开关失败', 'error');
-            }
-        };
-        const copyTextSafely = async (text) => {
-            if (!text) return false;
-            try {
-                if (navigator.clipboard?.writeText) {
-                    await navigator.clipboard.writeText(text);
-                    return true;
-                }
-            } catch { }
-            try {
-                const ta = document.createElement('textarea');
-                ta.value = text;
-                ta.style.position = 'fixed';
-                ta.style.opacity = '0';
-                document.body.appendChild(ta);
-                ta.select();
-                const ok = document.execCommand('copy');
-                document.body.removeChild(ta);
-                return ok;
-            } catch {
-                return false;
-            }
-        };
-        const adminCopyCardvaultSyncKey = async () => {
-            const key = String(adminState.cardvaultSyncKey || '').trim();
-            if (!key) {
-                showToast('尚未生成同步密钥', 'warning');
-                return;
-            }
-            const ok = await copyTextSafely(key);
-            showToast(ok ? '已复制 CardVault 同步密钥' : '当前环境不支持自动复制，请显示后手动复制', ok ? 'success' : 'warning');
-        };
-        const adminSaveCardvaultSyncKey = async () => {
-            const trimmed = String(adminState.cardvaultSyncKeyDraft || '').trim();
-            if (trimmed.length < 12 || trimmed.length > 256) {
-                showToast('同步密钥长度需为 12-256 位', 'warning');
-                return;
-            }
-            adminState.savingCardvaultSyncKey = true;
-            try {
-                const res = await serverClient.adminUpdateSystem({ cardvaultSyncApiKey: trimmed });
-                adminState.cardvaultSyncKey = String(res.system?.cardvaultSyncApiKey || trimmed);
-                adminState.cardvaultSyncKeyDraft = adminState.cardvaultSyncKey;
-                showToast('已保存 CardVault 同步密钥并立即生效', 'success');
-            } catch (error) {
-                showToast(error?.message || '保存同步密钥失败', 'error');
-            } finally {
-                adminState.savingCardvaultSyncKey = false;
-            }
-        };
-        const adminRotateCardvaultSyncKey = async () => {
-            if (!window.confirm('重置后旧密钥会立即失效，需要在 CardVault 中更新为新密钥，确定继续？')) {
-                return;
-            }
-            adminState.savingCardvaultSyncKey = true;
-            try {
-                const res = await serverClient.adminUpdateSystem({ rotateCardvaultSyncKey: true });
-                adminState.cardvaultSyncKey = String(res.system?.cardvaultSyncApiKey || '');
-                adminState.cardvaultSyncKeyDraft = adminState.cardvaultSyncKey;
-                const copied = await copyTextSafely(adminState.cardvaultSyncKey);
-                showToast(copied ? '已重置同步密钥并复制到剪贴板' : '已重置同步密钥并立即生效', 'success');
-            } catch (error) {
-                showToast(error?.message || '重置同步密钥失败', 'error');
-            } finally {
-                adminState.savingCardvaultSyncKey = false;
-            }
-        };
-        const adminCreateUserAccount = async () => {
-            const u = adminState.newUser;
-            if (!u.username.trim() || !u.password) {
-                showToast('请填写新账号的用户名和初始密码', 'warning');
-                return;
-            }
-            try {
-                await serverClient.adminCreateUser({ ...u, storageQuotaMb: u.storageQuotaMb === '' ? undefined : u.storageQuotaMb });
-                adminState.newUser.storageQuotaMb = '';
-                adminState.newUser.username = '';
-                adminState.newUser.displayName = '';
-                adminState.newUser.password = '';
-                showToast('账号创建成功', 'success');
-                await refreshAdminPanel();
-            } catch (error) {
-                showToast(error?.message || '创建账号失败', 'error');
-            }
-        };
-        const adminPatchUser = async (targetUser, patch) => {
-            try {
-                await serverClient.adminUpdateUser(targetUser.id, patch);
-                showToast('账号状态已更新', 'success');
-                if (targetUser.id === serverAuth.user?.id) await refreshServerAccountInfo();
-                else await refreshAdminPanel();
-            } catch (error) {
-                showToast(error?.message || '更新账号失败', 'error');
-            }
-        };
-        const adminResetUserPassword = async (targetUser) => {
-            const nextPwd = window.prompt(`为账号「${targetUser.username}」设置新密码（至少 6 位）：`);
-            if (!nextPwd) return;
-            try {
-                await serverClient.adminResetPassword(targetUser.id, nextPwd);
-                showToast(`已重置 ${targetUser.username} 的密码并强制下线`, 'success');
-            } catch (error) {
-                showToast(error?.message || '重置密码失败', 'error');
-            }
-        };
-        const adminGenerateInvite = async () => {
-            try {
-                const res = await serverClient.adminCreateInvite({ note: adminState.newInviteNote, expiresInHours: 72 });
-                adminState.newInviteNote = '';
-                if (res?.invite?.code) {
-                    try { await navigator.clipboard.writeText(res.invite.code); } catch { }
-                    showToast(`邀请码已生成并复制：${res.invite.code}`, 'success');
-                }
-                await refreshAdminPanel();
-            } catch (error) {
-                showToast(error?.message || '生成邀请码失败', 'error');
-            }
-        };
-        const adminRevokeInvite = async (code) => {
-            try {
-                await serverClient.adminDeleteInvite(code);
-                await refreshAdminPanel();
-            } catch (error) {
-                showToast(error?.message || '删除邀请码失败', 'error');
-            }
-        };
+        // --- Google Antigravity ACP 控制台与长会话 Rollover（实现已拆分至 acp-console-controller.js / acp-rollover-controller.js）---
+        const {
+            isAcpApiProvider,
+            resolveAcpConnectionConfig,
+            resolveAcpEndpointUrl,
+            acpMixedContentWarning,
+            getAcpAuthMethodLabel,
+            acpState,
+            acpConsoleTab,
+            getAcpAccountEpoch,
+            bumpAcpAccountEpoch,
+            clearAcpAccountView,
+            clearPendingAcpLogin,
+            applyAcpStatusPayload,
+            refreshAcpStatus,
+            refreshAcpQuota,
+            setAcpConnectionMode,
+            setAcpTrailingDedupMode,
+            setAcpSessionPolicy,
+            normalizeBodyTarget,
+            sanitizeAcpNumberSettings,
+            saveAcpProxy,
+            startAcpLogin,
+            completeAcpLogin,
+            cancelAcpLogin,
+            copyAcpAuthUrl,
+            logoutAcp,
+            getCurrentAcpConversationKey,
+            pendingFreshAcpChats,
+            toggleFreshAcpChat,
+            resetCurrentAcpSession,
+            refreshAcpSessions,
+            resetAcpSessionByKey,
+            reconnectAcpRuntime,
+            openAcpPromptInspector,
+            closeAcpPromptInspector,
+            refreshAcpPromptLayers,
+            saveAcpPromptLayers,
+            toggleAcpPromptLayerTailTrigger,
+            toggleAcpKeepAliveNow,
+            refreshAcpUsageDashboard,
+            refreshAcpDiagnosticLogs,
+            clearAcpDiagnosticLogs,
+            toggleAcpDiagnosticDebug,
+            copyAcpDiagnosticReport
+        } = window.RPHubModules.acpConsole.createAcpConsoleController({
+            Vue,
+            acpProvider,
+            settings,
+            selectedApiProvider,
+            providerModelCache,
+            isGenerating,
+            getIsConversationBusy: () => isConversationBusy.value,
+            apiStatus,
+            getCurrentCharacter: () => currentCharacter.value,
+            getActiveStoryBranchId: () => activeStoryBranchId.value,
+            getRolloverBusy: () => acpRolloverBusy.value,
+            getRolloverStats: () => currentAcpRolloverStats.value,
+            fetchModels: (...args) => fetchModels(...args),
+            checkApiStatus: (...args) => checkApiStatus(...args),
+            showToast: (...args) => showToast(...args),
+            confirmAction: (...args) => confirmAction(...args)
+        });
 
-        const isAcpApiProvider = computed(() => selectedApiProvider.value?.kind === 'acp' || acpProvider.isAcpProviderId(selectedApiProvider.value?.id));
-        const resolveAcpConnectionConfig = () => !settings.acpEnabled ? { endpoint: '', bridgeToken: '' } : acpProvider.resolveAcpConnection({
-            mode: settings.acpConnectionMode,
-            localEndpoint: settings.acpEndpoint,
-            remoteUrl: settings.acpRemoteUrl,
-            remoteToken: settings.acpRemoteToken
+        const {
+            acpRolloverBusy,
+            showAcpRolloverModal,
+            acpRolloverModalMode,
+            acpRolloverDraft,
+            acpRolloverPendingPlan,
+            currentAcpRolloverState,
+            currentAcpRolloverStats,
+            resolveAcpRolloverSummaryTarget,
+            requestAcpRolloverSummaryText,
+            commitAcpRolloverState,
+            undoLastAcpRollover,
+            runManualAcpRollover,
+            openAcpRolloverSummaryEditor,
+            confirmAcpRolloverModal,
+            clearAcpRolloverSummary,
+            maybeAutoAcpRolloverBeforeSend
+        } = window.RPHubModules.acpRollover.createAcpRolloverController({
+            Vue,
+            settings,
+            getMemorySettings: () => memorySettings,
+            user,
+            getChatHistory: () => chatHistory.value,
+            getCurrentCharacter: () => currentCharacter.value,
+            getCurrentStoryBranch: () => currentStoryBranch.value,
+            getIsConversationBusy: () => isConversationBusy.value,
+            getIsCurrentChatModelAcp: () => isCurrentChatModelAcp.value,
+            acpState,
+            pendingFreshAcpChats,
+            getCurrentAcpConversationKey,
+            resetCurrentAcpSession,
+            resolveProviderRequestTarget: (...args) => resolveProviderRequestTarget(...args),
+            isProviderTargetReady: (...args) => isProviderTargetReady(...args),
+            requestTrackedChatCompletion: (...args) => requestTrackedChatCompletion(...args),
+            saveStoryBranchesForCharacter: (...args) => saveStoryBranchesForCharacter(...args),
+            ensureConversationMessageIds: (...args) => ensureConversationMessageIds(...args),
+            normalizeAcpRolloverState,
+            createEmptyAcpRolloverState,
+            resolveAcpRolloverActiveHistory,
+            collectRpHubRolloverPlan,
+            buildRpHubRolloverSummaryMessages,
+            stripAcpRolloverThinking,
+            showToast: (...args) => showToast(...args)
         });
-        const resolveAcpEndpointUrl = () => resolveAcpConnectionConfig().endpoint;
-        const acpMixedContentWarning = computed(() => {
-            if (settings.acpConnectionMode !== 'remote') return false;
-            const endpoint = resolveAcpEndpointUrl();
-            return typeof window !== 'undefined'
-                && window.location?.protocol === 'https:'
-                && /^http:\/\//i.test(endpoint);
-        });
-        const getAcpAuthMethodLabel = (method) => acpProvider.getAuthMethodLabel(method);
-        const acpState = reactive({
-            status: 'unknown', // 'unknown' | 'checking' | 'ready' | 'unauthenticated' | 'binary_missing' | 'bridge_unauthorized' | 'error'
-            installed: false,
-            authenticated: false,
-            runtimeName: '',
-            runtimeVersion: '',
-            tierName: '',
-            authMethods: [],
-            selectedAuthMethod: 'oauth-personal',
-            modelsCount: 0,
-            activeSessions: 0,
-            connectionEpoch: 0,
-            persistedSessions: 0,
-            sessions: [],
-            freshnessHint: null,
-            pendingKeepAliveNow: false,
-            pendingKeepAliveKeys: [],
-            pendingTailTrigger: false,
-            reconnecting: false,
-            quota: null,
-            proxyProtocol: '',
-            proxyBusy: false,
-            proxyEnabled: false,
-            quotaUpdatedAt: 0,
-            quotaLoading: false,
-            quotaError: '',
-            quotaCooldownUntil: 0,
-            quotaCooldownNotice: '',
-            bridgeMode: '',
-            pendingAuthUrl: '',
-            pendingLoginSessionId: '',
-            pendingAuthInput: '',
-            pendingAuthMessage: '',
-            lastSessionId: '',
-            lastSessionReused: false,
-            lastContextUsage: null,
-            lastTurnMeta: null,
-            cacheFreshness: null,
-            usageDashboard: null,
-            diagnosticLogs: [],
-            diagnosticErrorCount: 0,
-            diagnosticDebug: false,
-            diagnosticLoading: false,
-            diagnosticLevelFilter: 'all',
-            diagnosticCategoryFilter: 'all',
-            promptInspector: {
-                open: false,
-                loading: false,
-                error: '',
-                data: null,
-                targetLabel: ''
-            },
-            promptLayers: {
-                loading: false,
-                saving: false,
-                loaded: false,
-                config: {
-                    version: 1,
-                    agents: [],
-                    systemPrompt: [],
-                    tail: { mode: 'off', intervalTurns: 5, refs: [], ownItems: [] }
-                },
-                compiled: { agentsBytes: 0, systemPromptBytes: 0, tailBytes: 0, agentsMaxBytes: 24000 },
-                pendingManualTrigger: false,
-                systemPromptNeedsSessionRefresh: false
-            },
-            loading: false,
-            authBusy: false,
-            error: ''
-        });
-        let acpQuotaCooldownHintTimer = null;
-        const acpConsoleTab = ref((() => {
-            try {
-                const saved = localStorage.getItem('rphub_usage_console_tab');
-                return ['overview', 'details', 'images', 'control', 'prompts', 'logs'].includes(saved) ? saved : 'overview';
-            } catch (_) {
-                return 'overview';
-            }
-        })());
-        watch(acpConsoleTab, (tab) => {
-            try { localStorage.setItem('rphub_usage_console_tab', tab); } catch (_) { }
-        });
-        let acpAccountEpoch = 0;
-        const clearAcpAccountView = () => {
-            acpAccountEpoch++;
-            delete providerModelCache[acpProvider.ACP_PROVIDER_ID];
-            Object.assign(acpState, {
-                authenticated: false, status: 'unauthenticated', tierName: '', modelsCount: 0,
-                sessions: [], activeSessions: 0, persistedSessions: 0, lastSessionId: '', lastSessionReused: false,
-                lastContextUsage: null, lastTurnMeta: null, freshnessHint: null, cacheFreshness: null,
-                usageDashboard: null, diagnosticLogs: [], diagnosticErrorCount: 0,
-                quota: null, quotaUpdatedAt: 0, quotaCooldownUntil: 0, quotaCooldownNotice: '', quotaError: '',
-                pendingKeepAliveNow: false, pendingKeepAliveKeys: [], pendingTailTrigger: false
-            });
-            Object.assign(acpState.promptInspector, { open: false, data: null, error: '', targetLabel: '' });
-        };
-        const clearPendingAcpLogin = () => {
-            acpState.pendingAuthUrl = '';
-            acpState.pendingLoginSessionId = '';
-            acpState.pendingAuthInput = '';
-            acpState.pendingAuthMessage = '';
-        };
-        const applyAcpStatusPayload = (payload) => {
-            if (!payload || typeof payload !== 'object') return;
-            if (!acpState.proxyBusy && payload.proxyProtocol !== undefined) {
-                acpState.proxyProtocol = payload.proxyProtocol;
-                acpState.proxyEnabled = payload.proxyEnabled ?? Boolean(payload.proxyProtocol);
-            }
-            acpState.status = String(payload.status || (payload.authenticated ? 'ready' : 'error'));
-            acpState.installed = Boolean(payload.installed);
-            acpState.authenticated = Boolean(payload.authenticated);
-            acpState.runtimeName = String(payload.runtime?.name || '');
-            acpState.runtimeVersion = String(payload.runtime?.version || '');
-            acpState.tierName = String(payload.tier?.name || '');
-            acpState.bridgeMode = String(payload.bridgeMode || '');
-            acpState.authMethods = Array.isArray(payload.authMethods) ? payload.authMethods : [];
-            if (acpState.authMethods.length && !acpState.authMethods.some(m => m.id === acpState.selectedAuthMethod)) {
-                acpState.selectedAuthMethod = acpState.authMethods[0].id;
-            }
-            acpState.modelsCount = Number(payload.modelsCount) || 0;
-            acpState.activeSessions = Number(payload.activeSessions) || 0;
-            if (Number.isFinite(Number(payload.connectionEpoch))) {
-                acpState.connectionEpoch = Number(payload.connectionEpoch);
-            }
-            if (Number.isFinite(Number(payload.persistedSessions))) {
-                acpState.persistedSessions = Number(payload.persistedSessions);
-            }
-            if (Array.isArray(payload.sessions)) {
-                acpState.sessions = payload.sessions;
-            }
-            if (payload.freshnessHint !== undefined) {
-                acpState.freshnessHint = payload.freshnessHint || null;
-            }
-            if (typeof payload.pendingKeepAliveNow === 'boolean') {
-                acpState.pendingKeepAliveNow = payload.pendingKeepAliveNow;
-                acpState.pendingKeepAliveKeys = payload.pendingKeepAliveKeys || [];
-            }
-            if (typeof payload.pendingTailTrigger === 'boolean') {
-                acpState.pendingTailTrigger = payload.pendingTailTrigger;
-                acpState.promptLayers.pendingManualTrigger = payload.pendingTailTrigger;
-            }
-            if (Array.isArray(payload.quota)) {
-                acpState.quota = payload.quota;
-                acpState.quotaError = '';
-            } else if (payload.authenticated === false || payload.status === 'unauthenticated') {
-                acpState.quota = null;
-                acpState.quotaUpdatedAt = 0;
-                acpState.quotaError = '';
-            }
-            if (Number.isFinite(Number(payload.quotaCachedAt)) && Number(payload.quotaCachedAt) > 0) {
-                acpState.quotaUpdatedAt = Number(payload.quotaCachedAt);
-            }
-            if (Array.isArray(payload.sessions) && !isGenerating.value) {
-                const current = payload.sessions.find(s => s.conversationKey === getCurrentAcpConversationKey());
-                acpState.lastContextUsage = current?.contextUsage || null;
-            }
-            if (typeof payload.debugLogging === 'boolean') {
-                acpState.diagnosticDebug = payload.debugLogging;
-            }
-            acpState.error = String(payload.error || '');
-            if (acpState.authenticated) clearPendingAcpLogin();
-        };
-        const refreshAcpStatus = async ({ includeQuota = false, refresh = false, forceQuota = false, silent = false } = {}) => {
-            if (!settings.acpEnabled) return null;
-            const conn = resolveAcpConnectionConfig();
-            if (!conn.endpoint) {
-                acpState.status = 'error';
-                acpState.authenticated = false;
-                acpState.error = '请先填写电脑端局域网桥接地址（例如 http://192.168.1.50:8791/v1/acp）';
-                if (!silent) showToast(acpState.error, 'warning');
-                return null;
-            }
-            acpState.loading = true;
-            if (!silent) acpState.error = '';
-            try {
-                const epoch = acpAccountEpoch;
-                const payload = await acpProvider.fetchStatus({
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken,
-                    includeQuota: Boolean(includeQuota),
-                    refresh: Boolean(refresh),
-                    forceQuota: Boolean(forceQuota)
-                });
-                if (epoch !== acpAccountEpoch) return null;
-                applyAcpStatusPayload(payload);
-                return payload;
-            } catch (error) {
-                acpState.status = error?.acpStatus || 'error';
-                acpState.authenticated = false;
-                acpState.error = error?.message || '无法连接 Antigravity ACP 桥接服务';
-                if (!silent) showToast(acpState.error, 'error');
-                return null;
-            } finally {
-                acpState.loading = false;
-            }
-        };
-        // 仅在用户主动点击按钮时手动查询 ACP 额度，绝不自动轮询或后台调用 agy usage CLI。
-        const refreshAcpQuota = async ({ silent = false } = {}) => {
-            if (!settings.acpEnabled || acpState.quotaLoading) return null;
-            const now = Date.now();
-            if (acpState.quotaCooldownUntil > now) {
-                acpState.quotaCooldownNotice = `${Math.ceil((acpState.quotaCooldownUntil - now) / 1000)} 秒后可再次查询`;
-                clearTimeout(acpQuotaCooldownHintTimer);
-                acpQuotaCooldownHintTimer = setTimeout(() => {
-                    acpState.quotaCooldownNotice = '';
-                }, 2800);
-                if (!silent) showToast(acpState.quotaCooldownNotice, 'info');
-                return null;
-            }
-            const conn = resolveAcpConnectionConfig();
-            if (!conn.endpoint) {
-                acpState.quotaError = '请先配置 ACP 连接地址';
-                if (!silent) showToast(acpState.quotaError, 'warning');
-                return null;
-            }
-            acpState.quotaLoading = true;
-            acpState.quotaError = '';
-            acpState.quotaCooldownNotice = '';
-            try {
-                const epoch = acpAccountEpoch;
-                const payload = await acpProvider.fetchStatus({
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken,
-                    includeQuota: true,
-                    refresh: false,
-                    forceQuota: true
-                });
-                if (epoch !== acpAccountEpoch) return null;
-                applyAcpStatusPayload(payload);
-                acpState.quotaCooldownUntil = Date.now() + 30_000;
-                if (Array.isArray(payload?.quota) && payload.quota.length) {
-                    acpState.quotaUpdatedAt = Number(payload.quotaCachedAt) || Date.now();
-                    if (!silent) showToast('已更新 Google Antigravity ACP 额度', 'success');
-                } else if (payload?.authenticated === false) {
-                    acpState.quotaError = payload?.error || 'Google Antigravity 尚未登录';
-                    if (!silent) showToast(acpState.quotaError, 'warning');
-                } else {
-                    acpState.quotaError = '未能从 agy CLI 获取额度信息（可能当前版本或桥接配置已禁用 usage 查询）';
-                    if (!silent) showToast(acpState.quotaError, 'warning');
-                }
-                return payload;
-            } catch (error) {
-                acpState.quotaError = error?.message || '查询 ACP 额度失败';
-                if (!silent) showToast(acpState.quotaError, 'error');
-                return null;
-            } finally {
-                acpState.quotaLoading = false;
-            }
-        };
-        const setAcpConnectionMode = (mode) => {
-            const next = mode === 'remote' ? 'remote' : 'local';
-            if (settings.acpConnectionMode === next) return;
-            settings.acpConnectionMode = next;
-            clearPendingAcpLogin();
-            acpState.error = '';
-            acpState.status = 'unknown';
-            if (next === 'local' || resolveAcpEndpointUrl()) {
-                refreshAcpStatus({ includeQuota: false, refresh: false, silent: true });
-            }
-        };
-        const setAcpTrailingDedupMode = (mode) => {
-            const next = ['off', 'balanced', 'full'].includes(mode) ? mode : 'off';
-            settings.acpTrailingDedupMode = next;
-            settings.acpDeduplicateTrailingNotes = next !== 'off';
-        };
-        const setAcpSessionPolicy = (policy) => {
-            const next = ['sticky', 'auto_clean', 'stateless'].includes(policy) ? policy : 'sticky';
-            settings.acpSessionPolicy = next;
-            const labels = { sticky: '常规增量（推荐）', auto_clean: '严格校验', stateless: '每轮无状态（实验）' };
-            showToast(`已切换会话保鲜策略：${labels[next]}`, 'success');
-        };
-        const normalizeBodyTarget = value => Number.isSafeInteger(value) && value > 0 && value <= 100000 ? value : 1500;
-        const sanitizeAcpNumberSettings = () => {
-            const parsedRefresh = Math.round(Number(settings.acpTrailingRefreshInterval));
-            settings.acpTrailingRefreshInterval = Number.isFinite(parsedRefresh) ? Math.max(0, Math.min(50, parsedRefresh)) : 0;
-            const parsedInterval = Math.round(Number(settings.acpRolloverFloorInterval));
-            settings.acpRolloverFloorInterval = Number.isFinite(parsedInterval) ? Math.max(4, Math.min(500, parsedInterval)) : 30;
-            const parsedKeep = Math.round(Number(settings.acpRolloverKeepFloors));
-            settings.acpRolloverKeepFloors = Number.isFinite(parsedKeep) ? Math.max(0, Math.min(20, parsedKeep)) : 4;
-        };
-        const saveAcpProxy = async (form, action = 'save') => {
-            if (acpState.proxyBusy || acpState.authBusy) return;
-            const toggle = action === 'toggle';
-            const proxy = toggle ? undefined : action === 'clear' ? '' : form.elements.proxy.value.trim();
-            if (action === 'save' && !proxy) return showToast('请填写代理地址', 'warning');
-            const enabled = toggle ? !acpState.proxyEnabled : action !== 'clear' && (!acpState.proxyProtocol || acpState.proxyEnabled);
-            const conn = resolveAcpConnectionConfig();
-            if (!conn.endpoint) return showToast('请先填写桥接地址', 'warning');
-            acpState.proxyBusy = true;
-            try {
-                const result = await acpProvider.setProxy({ ...conn, proxy, enabled });
-                acpState.proxyProtocol = result.proxyProtocol;
-                acpState.proxyEnabled = result.proxyEnabled;
-                acpState.quota = null;
-                acpState.quotaUpdatedAt = acpState.quotaCooldownUntil = 0;
-                if (!toggle) form.elements.proxy.value = '';
-                showToast(!result.proxyProtocol ? '已清除代理配置' : result.proxyEnabled ? '已启用代理，连接失败将阻止请求' : '代理已关闭，配置已保留', 'success');
-            } catch (error) {
-                showToast(error.message || '代理保存失败', 'error');
-            } finally {
-                acpState.proxyBusy = false;
-            }
-        };
-        const startAcpLogin = async (options = {}) => {
-            if (acpState.authBusy) return;
-            const forceCodeFlow = Boolean(options?.forceCodeFlow);
-            const conn = resolveAcpConnectionConfig();
-            if (!conn.endpoint) {
-                showToast('请先填写电脑端局域网桥接地址（例如 http://192.168.1.50:8791/v1/acp）', 'warning');
-                return;
-            }
-            acpState.authBusy = true;
-            acpState.error = '';
-            clearPendingAcpLogin();
-            clearAcpAccountView();
-            const epoch = acpAccountEpoch;
-            showToast(forceCodeFlow
-                ? '正在获取 Google 官方授权码登录链接...'
-                : '正在调用官方 Google Antigravity 授权流程...', 'info');
-            try {
-                const result = await acpProvider.startLogin({
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken,
-                    methodId: acpState.selectedAuthMethod || 'oauth-personal',
-                    forceCodeFlow
-                });
-                if (epoch !== acpAccountEpoch) return;
-                if (result?.status) applyAcpStatusPayload(result.status);
-                if (result?.needsCodeInput && result?.authUrl) {
-                    acpState.pendingAuthUrl = String(result.authUrl);
-                    acpState.pendingLoginSessionId = String(result.loginSessionId || '');
-                    acpState.pendingAuthInput = '';
-                    acpState.pendingAuthMessage = String(result.message || '请打开下方 Google 官方链接完成登录，并将页面显示的授权码或完整回调 URL 粘贴到下方提交。');
-                    showToast('已生成 Google 官方授权链接，请按下方两步完成登录', 'info');
-                    return;
-                }
-                if (result?.ok) {
-                    clearPendingAcpLogin();
-                    showToast('Google Antigravity 授权成功，正在刷新模型列表...', 'success');
-                    await fetchModels(false);
-                    checkApiStatus();
-                } else {
-                    const msg = result?.status?.error || '未完成 Google Antigravity 授权，请重试';
-                    acpState.error = msg;
-                    showToast(msg, 'warning');
-                }
-            } catch (error) {
-                if (epoch !== acpAccountEpoch) return;
-                acpState.error = error?.message || 'Google Antigravity 授权失败';
-                showToast(acpState.error, 'error');
-            } finally {
-                acpState.authBusy = false;
-            }
-        };
-        const completeAcpLogin = async () => {
-            if (!settings.acpEnabled) return;
-            const epoch = acpAccountEpoch;
-            if (acpState.authBusy) return;
-            const codeOrUrl = String(acpState.pendingAuthInput || '').trim();
-            if (!codeOrUrl) {
-                showToast('请先粘贴 Google 授权页面返回的授权码或完整 URL', 'warning');
-                return;
-            }
-            const conn = resolveAcpConnectionConfig();
-            acpState.authBusy = true;
-            acpState.error = '';
-            try {
-                const result = await acpProvider.completeLogin({
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken,
-                    loginSessionId: acpState.pendingLoginSessionId,
-                    codeOrUrl
-                });
-                if (epoch !== acpAccountEpoch) return;
-                if (result?.status) applyAcpStatusPayload(result.status);
-                if (result?.ok) {
-                    clearPendingAcpLogin();
-                    showToast('Google Antigravity 授权成功，正在刷新模型列表...', 'success');
-                    await fetchModels(false);
-                    checkApiStatus();
-                } else {
-                    const msg = result?.status?.error || '授权尚未生效，请重试';
-                    acpState.error = msg;
-                    showToast(msg, 'warning');
-                }
-            } catch (error) {
-                if (epoch !== acpAccountEpoch) return;
-                acpState.error = error?.message || '提交官方授权码失败';
-                showToast(acpState.error, 'error');
-            } finally {
-                acpState.authBusy = false;
-            }
-        };
-        const cancelAcpLogin = async () => {
-            const conn = resolveAcpConnectionConfig();
-            clearPendingAcpLogin();
-            if (conn.endpoint) {
-                acpProvider.cancelLogin({ endpoint: conn.endpoint, bridgeToken: conn.bridgeToken }).catch(() => {});
-            }
-        };
-        const copyAcpAuthUrl = async () => {
-            if (!acpState.pendingAuthUrl) return;
-            try {
-                await navigator.clipboard.writeText(acpState.pendingAuthUrl);
-                showToast('已复制 Google 官方授权链接', 'success');
-            } catch (_) {
-                showToast('复制失败，请直接点击「打开 Google 官方授权页」', 'warning');
-            }
-        };
-        const logoutAcp = async () => {
-            if (acpState.authBusy) return;
-            confirmAction('确定要退出当前 Google Antigravity 账号吗？退出后需要重新完成官方登录才能继续使用 ACP 模型。', async () => {
-                acpState.authBusy = true;
-                try {
-                    const conn = resolveAcpConnectionConfig();
-                    await acpProvider.logout({ endpoint: conn.endpoint, bridgeToken: conn.bridgeToken });
-                    clearPendingAcpLogin();
-                    clearAcpAccountView();
-                    acpState.error = '已退出登录，请重新授权';
-                    if (isAcpApiProvider.value) apiStatus.value = 'error';
-                    showToast('已退出 Google Antigravity 登录', 'success');
-                } catch (error) {
-                    showToast(error?.message || '退出登录失败', 'error');
-                } finally {
-                    acpState.authBusy = false;
-                }
-            });
-        };
-        const getCurrentAcpConversationKey = () => `${currentCharacter.value?.uuid || 'global'}::${activeStoryBranchId.value || 'main'}`;
-        const pendingFreshAcpChats = reactive(new Set());
-        const toggleFreshAcpChat = () => {
-            if (!currentCharacter.value?.uuid || isConversationBusy.value || acpRolloverBusy.value) return;
-            const key = getCurrentAcpConversationKey();
-            if (pendingFreshAcpChats.delete(key)) {
-                showToast('已取消强制新开', 'info');
-            } else {
-                pendingFreshAcpChats.add(key);
-                showToast('本分支下次 ACP 主对话将新开会话，跳过一次自动总结', 'success');
-            }
-        };
-        const resetCurrentAcpSession = async (silent = false) => {
-            try {
-                const conn = resolveAcpConnectionConfig();
-                if (!conn.endpoint) return;
-                await acpProvider.resetSession({
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken,
-                    conversationKey: getCurrentAcpConversationKey()
-                });
-                acpState.lastSessionId = '';
-                acpState.lastSessionReused = false;
-                acpState.lastContextUsage = null;
-                await refreshAcpSessions({ silent: true });
-                if (!silent) showToast('已重置当前对话的 Antigravity ACP 会话，下一条消息将重新同步完整上下文', 'success');
-            } catch (error) {
-                if (!silent) showToast(error?.message || '重置 ACP 会话失败', 'error');
-            }
-        };
-        const refreshAcpSessions = async ({ silent = true } = {}) => {
-            const conn = resolveAcpConnectionConfig();
-            if (!conn.endpoint || !acpProvider.fetchSessions) return null;
-            try {
-                const epoch = acpAccountEpoch;
-                const data = await acpProvider.fetchSessions({
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken
-                });
-                if (epoch !== acpAccountEpoch) return null;
-                if (data && data.ok !== false) {
-                    acpState.sessions = Array.isArray(data.sessions) ? data.sessions : [];
-                    acpState.activeSessions = acpState.sessions.length;
-                    acpState.persistedSessions = acpState.sessions.length;
-                    if (Number.isFinite(Number(data.connectionEpoch))) {
-                        acpState.connectionEpoch = Number(data.connectionEpoch);
-                    }
-                }
-                return data;
-            } catch (error) {
-                if (!silent) showToast(error?.message || '刷新 ACP 会话列表失败', 'warning');
-                return null;
-            }
-        };
-        const resetAcpSessionByKey = async (conversationKey = '') => {
-            const conn = resolveAcpConnectionConfig();
-            if (!conn.endpoint) return;
-            try {
-                const res = await acpProvider.resetSession({
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken,
-                    conversationKey: String(conversationKey || '')
-                });
-                if (!conversationKey || conversationKey === getCurrentAcpConversationKey()) {
-                    acpState.lastSessionId = '';
-                    acpState.lastSessionReused = false;
-                    acpState.lastContextUsage = null;
-                }
-                await refreshAcpSessions({ silent: true });
-                showToast(
-                    conversationKey
-                        ? '已关闭并重置该对话的 ACP 会话'
-                        : `已重置全部空闲 ACP 会话（共 ${Number(res?.closed) || 0} 个）`,
-                    'success'
-                );
-            } catch (error) {
-                showToast(error?.message || '重置 ACP 会话失败', 'error');
-            }
-        };
-        const reconnectAcpRuntime = async () => {
-            if (acpState.reconnecting) return;
-            const conn = resolveAcpConnectionConfig();
-            if (!conn.endpoint || !acpProvider.reconnect) {
-                showToast('请先配置 ACP 连接地址', 'warning');
-                return;
-            }
-            acpState.reconnecting = true;
-            try {
-                const res = await acpProvider.reconnect({
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken
-                });
-                if (Number.isFinite(Number(res?.connectionEpoch))) {
-                    acpState.connectionEpoch = Number(res.connectionEpoch);
-                }
-                await refreshAcpStatus({ includeQuota: false, refresh: false, silent: true });
-                await refreshAcpSessions({ silent: true });
-                showToast(`ACP 子进程已重连就绪（代际 #${acpState.connectionEpoch || 1}）`, 'success');
-            } catch (error) {
-                showToast(error?.message || '重连 ACP 子进程失败', 'error');
-            } finally {
-                acpState.reconnecting = false;
-            }
-        };
-        const openAcpPromptInspector = async (record = null) => {
-            const conn = resolveAcpConnectionConfig();
-            if (!conn.endpoint || !acpProvider.fetchPromptInspect) {
-                showToast('当前连接不支持提示词检视', 'warning');
-                return;
-            }
-            const sessionId = String(record?.acpSessionId || record?.shortSessionId || acpState.lastSessionId || '').trim();
-            const turnId = String(record?.turnId || '').trim();
-            acpState.promptInspector.open = true;
-            acpState.promptInspector.loading = true;
-            acpState.promptInspector.error = '';
-            acpState.promptInspector.data = null;
-            acpState.promptInspector.targetLabel = record?.model
-                ? `${record.model}${record.shortSessionId ? ` · #${record.shortSessionId.slice(0, 8)}` : ''}`
-                : '当前 ACP 会话';
-            try {
-                const epoch = acpAccountEpoch;
-                const data = await acpProvider.fetchPromptInspect({
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken,
-                    sessionId,
-                    conversationKey: sessionId ? '' : getCurrentAcpConversationKey(),
-                    turnId
-                });
-                if (epoch !== acpAccountEpoch) return null;
-                acpState.promptInspector.data = data;
-            } catch (error) {
-                acpState.promptInspector.error = error?.message || '读取本轮提示词失败';
-            } finally {
-                acpState.promptInspector.loading = false;
-            }
-        };
-        const closeAcpPromptInspector = () => {
-            acpState.promptInspector.open = false;
-        };
-        const refreshAcpPromptLayers = async ({ silent = true } = {}) => {
-            const conn = resolveAcpConnectionConfig();
-            if (!conn.endpoint || !acpProvider.fetchPromptLayers) return null;
-            acpState.promptLayers.loading = true;
-            try {
-                const data = await acpProvider.fetchPromptLayers({
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken
-                });
-                if (data && data.ok !== false && data.config) {
-                    acpState.promptLayers.config = data.config;
-                    if (data.compiled) acpState.promptLayers.compiled = data.compiled;
-                    acpState.promptLayers.pendingManualTrigger = Boolean(data.pendingManualTrigger);
-                    acpState.promptLayers.systemPromptNeedsSessionRefresh = Boolean(data.systemPromptNeedsSessionRefresh);
-                    acpState.promptLayers.loaded = true;
-                    if (typeof data.pendingKeepAliveNow === 'boolean') {
-                        acpState.pendingKeepAliveNow = data.pendingKeepAliveNow;
-                        acpState.pendingKeepAliveKeys = data.pendingKeepAliveKeys || [];
-                    }
-                }
-                return data;
-            } catch (error) {
-                if (!silent) showToast(error?.message || '读取三层提示词编排失败', 'warning');
-                return null;
-            } finally {
-                acpState.promptLayers.loading = false;
-            }
-        };
-        const saveAcpPromptLayers = async (nextConfig) => {
-            const conn = resolveAcpConnectionConfig();
-            if (!conn.endpoint || !acpProvider.savePromptLayers) {
-                showToast('请先配置 ACP 连接地址', 'warning');
-                return false;
-            }
-            acpState.promptLayers.saving = true;
-            try {
-                const data = await acpProvider.savePromptLayers({
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken,
-                    config: nextConfig
-                });
-                if (data && data.ok !== false && data.config) {
-                    acpState.promptLayers.config = data.config;
-                    if (data.compiled) acpState.promptLayers.compiled = data.compiled;
-                    acpState.promptLayers.pendingManualTrigger = Boolean(data.pendingManualTrigger);
-                    acpState.promptLayers.systemPromptNeedsSessionRefresh = Boolean(data.systemPromptNeedsSessionRefresh);
-                    acpState.promptLayers.loaded = true;
-                    showToast('已保存三层提示词编排', 'success');
-                    return true;
-                }
-                return false;
-            } catch (error) {
-                showToast(error?.message || '保存三层提示词编排失败', 'error');
-                return false;
-            } finally {
-                acpState.promptLayers.saving = false;
-            }
-        };
-        const toggleAcpPromptLayerTailTrigger = async () => {
-            const conn = resolveAcpConnectionConfig();
-            if (!conn.endpoint || !acpProvider.triggerPromptLayerTail) return;
-            const next = !acpState.promptLayers.pendingManualTrigger;
-            try {
-                const res = await acpProvider.triggerPromptLayerTail({
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken,
-                    enabled: next
-                });
-                acpState.promptLayers.pendingManualTrigger = Boolean(res?.pendingManualTrigger);
-                acpState.pendingTailTrigger = acpState.promptLayers.pendingManualTrigger;
-                showToast(
-                    acpState.promptLayers.pendingManualTrigger ? '已预约下轮发送尾部提醒' : '已取消下轮尾部提醒预约',
-                    'success'
-                );
-            } catch (error) {
-                showToast(error?.message || '切换下轮尾部提醒失败', 'error');
-            }
-        };
-        const toggleAcpKeepAliveNow = async () => {
-            const conn = resolveAcpConnectionConfig();
-            if (!conn.endpoint || !acpProvider.setKeepAliveNow) return;
-            const conversationKey = acpState.pendingKeepAliveNow ? '' : getCurrentAcpConversationKey();
-            const next = !currentAcpRolloverStats.value.pendingRefresh;
-            try {
-                const res = await acpProvider.setKeepAliveNow({
-                    conversationKey,
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken,
-                    enabled: next
-                });
-                if (Array.isArray(res?.pendingKeepAliveKeys)) acpState.pendingKeepAliveKeys = res.pendingKeepAliveKeys;
-                else acpState.pendingKeepAliveNow = Boolean(res?.pendingKeepAliveNow);
-                showToast(
-                    res?.pendingKeepAliveNow ? '已预约下轮刷新完整尾注' : '已取消尾注刷新',
-                    'success'
-                );
-            } catch (error) {
-                showToast(error?.message || '设置立刻保活失败', 'error');
-            }
-        };
-        const refreshAcpUsageDashboard = async ({ period = 'today', silent = true } = {}) => {
-            const conversationKey = getCurrentAcpConversationKey();
-            const conn = resolveAcpConnectionConfig();
-            if (!conn.endpoint || !acpProvider.fetchUsageDashboard) return null;
-            try {
-                const epoch = acpAccountEpoch;
-                const data = await acpProvider.fetchUsageDashboard({
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken,
-                    period,
-                    model: String(settings.model || ''),
-                    conversationKey
-                });
-                if (epoch !== acpAccountEpoch) return null;
-                if (data && data.ok !== false && conversationKey === getCurrentAcpConversationKey()) {
-                    acpState.usageDashboard = data;
-                    if (data.cacheFreshness) acpState.cacheFreshness = data.cacheFreshness;
-                    acpState.lastContextUsage = data.contextUsage?.size > 0 ? data.contextUsage : null;
-                }
-                return data;
-            } catch (error) {
-                if (!silent) showToast(error?.message || '读取 ACP 用量详情失败', 'warning');
-                return null;
-            }
-        };
-        const refreshAcpDiagnosticLogs = async ({ level, category, silent = true } = {}) => {
-            const conn = resolveAcpConnectionConfig();
-            if (!conn.endpoint || !acpProvider.fetchDiagnosticLogs) return null;
-            acpState.diagnosticLoading = true;
-            try {
-                const epoch = acpAccountEpoch;
-                const data = await acpProvider.fetchDiagnosticLogs({
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken,
-                    level: level ?? acpState.diagnosticLevelFilter,
-                    category: category ?? acpState.diagnosticCategoryFilter,
-                    limit: 200
-                });
-                if (epoch !== acpAccountEpoch) return null;
-                if (data && data.ok !== false) {
-                    acpState.diagnosticLogs = Array.isArray(data.entries) ? data.entries : [];
-                    acpState.diagnosticErrorCount = Number(data.errorCount) || 0;
-                    acpState.diagnosticDebug = Boolean(data.debugEnabled);
-                }
-                return data;
-            } catch (error) {
-                if (!silent) showToast(error?.message || '读取 ACP 诊断日志失败', 'warning');
-                return null;
-            } finally {
-                acpState.diagnosticLoading = false;
-            }
-        };
-        const clearAcpDiagnosticLogs = async () => {
-            const conn = resolveAcpConnectionConfig();
-            if (!conn.endpoint || !acpProvider.clearDiagnosticLogs) return;
-            try {
-                const res = await acpProvider.clearDiagnosticLogs({
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken
-                });
-                acpState.diagnosticLogs = [];
-                acpState.diagnosticErrorCount = 0;
-                if (typeof res?.debugEnabled === 'boolean') acpState.diagnosticDebug = res.debugEnabled;
-                showToast('已清空 ACP 诊断日志', 'success');
-            } catch (error) {
-                showToast(error?.message || '清空诊断日志失败', 'error');
-            }
-        };
-        const toggleAcpDiagnosticDebug = async (enabled) => {
-            const conn = resolveAcpConnectionConfig();
-            if (!conn.endpoint || !acpProvider.setDiagnosticDebug) return;
-            const prev = acpState.diagnosticDebug;
-            acpState.diagnosticDebug = Boolean(enabled);
-            try {
-                const res = await acpProvider.setDiagnosticDebug({
-                    endpoint: conn.endpoint,
-                    bridgeToken: conn.bridgeToken,
-                    enabled: Boolean(enabled)
-                });
-                acpState.diagnosticDebug = Boolean(res?.debugEnabled);
-                await refreshAcpDiagnosticLogs({ silent: true });
-                showToast(acpState.diagnosticDebug ? '已开启 Debug 详细诊断日志' : '已关闭 Debug 详细诊断日志', 'info');
-            } catch (error) {
-                acpState.diagnosticDebug = prev;
-                showToast(error?.message || '切换 Debug 日志开关失败', 'error');
-            }
-        };
-        const copyAcpDiagnosticReport = async () => {
-            const lines = [
-                '=== RPHub ACP 诊断报告 ===',
-                `时间: ${new Date().toLocaleString('zh-CN', { hour12: false })}`,
-                `状态: ${acpState.status} | 已登录: ${acpState.authenticated ? '是' : '否'} | 套餐: ${acpState.tierName || '未知'}`,
-                `Runtime: ${acpState.runtimeName || 'agy'} ${acpState.runtimeVersion || ''} | 代际: #${acpState.connectionEpoch || 0} | 连接方式: ${settings.acpConnectionMode || 'local'}`,
-                `当前模型: ${settings.model || '未选择'} | 会话策略: ${settings.acpSessionPolicy || 'sticky'} | Debug日志: ${acpState.diagnosticDebug ? '开启' : '关闭'}`,
-                `当前会话: ${acpState.lastSessionId ? acpState.lastSessionId.slice(0, 12) : '无'} (${acpState.lastSessionReused ? '复用' : '新建'}) | 持久化会话数: ${acpState.persistedSessions || acpState.activeSessions || 0}`,
-                `上下文占用: ${acpState.lastContextUsage ? `${acpState.lastContextUsage.used}/${acpState.lastContextUsage.size}` : '未知'}`,
-                '',
-                `--- 诊断日志 (${acpState.diagnosticLogs.length} 条) ---`
-            ];
-            for (const entry of acpState.diagnosticLogs) {
-                const t = new Date(entry.ts).toLocaleTimeString('zh-CN', { hour12: false });
-                const codePart = entry.errorCode ? ` [${entry.errorCode}]` : '';
-                const metaPart = entry.meta ? ` ${JSON.stringify(entry.meta)}` : '';
-                lines.push(`[${t}] [${String(entry.level || 'info').toUpperCase()}] [${entry.category || 'system'}]${codePart} ${entry.summary}${metaPart}`);
-                if (entry.errorExplanation) {
-                    lines.push(`  排查建议: ${entry.errorExplanation}`);
-                }
-            }
-            try {
-                await navigator.clipboard.writeText(lines.join('\n'));
-                showToast('已复制 ACP 诊断报告到剪贴板', 'success');
-            } catch (_) {
-                showToast('复制诊断报告失败，请检查浏览器剪贴板权限', 'warning');
-            }
-        };
-        const acpRolloverBusy = ref(false);
-        const showAcpRolloverModal = ref(false);
-        const acpRolloverModalMode = ref('manual');
-        const acpRolloverDraft = ref('');
-        const acpRolloverPendingPlan = ref(null);
-        const currentAcpRolloverState = computed(() => normalizeAcpRolloverState(currentStoryBranch.value?.acpRollover));
-        const currentAcpRolloverStats = computed(() => {
-            const rollover = currentAcpRolloverState.value;
-            const resolved = resolveAcpRolloverActiveHistory(chatHistory.value, rollover);
-            const unarchivedVisibleFloors = resolved.activeMessages.filter(
-                msg => msg && ['user', 'assistant'].includes(msg.role) && msg.hidden !== true
-            ).length;
-            return {
-                unarchivedVisibleFloors,
-                pendingFresh: pendingFreshAcpChats.has(getCurrentAcpConversationKey()),
-                pendingRefresh: acpState.pendingKeepAliveNow || acpState.pendingKeepAliveKeys.includes(getCurrentAcpConversationKey()),
-                generating: isConversationBusy.value,
-                readyToArchive: Math.max(0, unarchivedVisibleFloors - settings.acpRolloverKeepFloors),
-                archivedFloors: rollover.archivedFloors,
-                summaryLength: rollover.summary.length,
-                hasSummary: Boolean(rollover.summary),
-                hasUndoSnapshot: Boolean(rollover.previousSnapshot),
-                isActive: resolved.isActive
-            };
-        });
-        const resolveAcpRolloverSummaryTarget = () => {
-            const classicModel = String(memorySettings.classicModel || '').trim();
-            if (classicModel) {
-                const classicTarget = resolveProviderRequestTarget(classicModel, memorySettings.classicModelProviderId);
-                if (classicTarget.kind !== 'acp' && isProviderTargetReady(classicTarget)) {
-                    return { model: classicModel, providerId: memorySettings.classicModelProviderId, target: classicTarget };
-                }
-            }
-            const mainModel = String(settings.model || '').trim();
-            const mainTarget = resolveProviderRequestTarget(mainModel, settings.modelProviderId);
-            if (!isProviderTargetReady(mainTarget)) {
-                throw new Error('请先配置可用的模型接口');
-            }
-            if (!mainModel) throw new Error('请先选择用于总结的模型');
-            return { model: mainModel, providerId: settings.modelProviderId, target: mainTarget };
-        };
-        const requestAcpRolloverSummaryText = async (plan) => {
-            const sourceKey = getCurrentAcpConversationKey();
-            const { model, providerId, target } = resolveAcpRolloverSummaryTarget();
-            const messagesToSummarize = plan.summarizeIndices.map(idx => chatHistory.value[idx]).filter(Boolean);
-            const requestMessages = buildRpHubRolloverSummaryMessages({
-                existingSummary: currentAcpRolloverState.value.summary,
-                messagesToSummarize,
-                charName: String(currentCharacter.value?.name || '角色').trim(),
-                userName: String(user.name || '用户').trim(),
-                promptTemplate: settings.acpRolloverSummaryPrompt
-            });
-            const result = await requestTrackedChatCompletion({
-                providerId,
-                model,
-                temperature: 0.2,
-                stream: false,
-                messages: requestMessages,
-                allowUserInitiatedAcpRollover: true,
-                ...(target.kind === 'acp' ? { reasoningEffort: 'minimal', resetSession: true } : {})
-            }, 'acp_rollover');
-            if (sourceKey !== getCurrentAcpConversationKey()) throw new Error('已切换角色或分支，未写入本次总结');
-            const cleaned = stripAcpRolloverThinking(result?.content || '');
-            if (!cleaned) throw new Error('模型未返回有效的前情总结内容');
-            return cleaned;
-        };
-        const commitAcpRolloverState = async ({ summary = '', archivedUntilMessageId = '', addedFloors = 0, resetSession = true } = {}) => {
-            const branch = currentStoryBranch.value;
-            if (!branch) return;
-            const prev = normalizeAcpRolloverState(branch.acpRollover);
-            const prevSnap = (summary || prev.summary || prev.archivedUntilMessageId || prev.archivedFloors > 0)
-                ? {
-                    summary: prev.summary,
-                    archivedUntilMessageId: prev.archivedUntilMessageId,
-                    archivedFloors: prev.archivedFloors,
-                    updatedAt: prev.updatedAt || Date.now()
-                }
-                : null;
-            const cleanSummary = String(summary || '').trim();
-            branch.acpRollover = cleanSummary
-                ? {
-                    summary: cleanSummary,
-                    archivedUntilMessageId: String(archivedUntilMessageId || prev.archivedUntilMessageId || '').trim(),
-                    archivedFloors: Math.max(0, prev.archivedFloors + Math.max(0, Number(addedFloors) || 0)),
-                    updatedAt: Date.now(),
-                    previousSnapshot: prevSnap
-                }
-                : { ...createEmptyAcpRolloverState(), previousSnapshot: prevSnap };
-            await saveStoryBranchesForCharacter(currentCharacter.value);
-            if (settings.acpEnabled && resetSession && (isCurrentChatModelAcp.value || acpState.authenticated)) {
-                await resetCurrentAcpSession(true);
-            }
-        };
-        const undoLastAcpRollover = async () => {
-            const branch = currentStoryBranch.value;
-            if (!branch) return;
-            const cur = normalizeAcpRolloverState(branch.acpRollover);
-            if (!cur.previousSnapshot) {
-                showToast('当前没有可撤销的上一次总结快照', 'warning');
-                return;
-            }
-            acpRolloverBusy.value = true;
-            try {
-                branch.acpRollover = {
-                    summary: cur.previousSnapshot.summary,
-                    archivedUntilMessageId: cur.previousSnapshot.archivedUntilMessageId,
-                    archivedFloors: cur.previousSnapshot.archivedFloors,
-                    updatedAt: cur.previousSnapshot.updatedAt || Date.now(),
-                    previousSnapshot: null
-                };
-                await saveStoryBranchesForCharacter(currentCharacter.value);
-                if (settings.acpEnabled && (isCurrentChatModelAcp.value || acpState.authenticated)) {
-                    await resetCurrentAcpSession(true);
-                }
-                showToast('已撤销上一次长会话总结并恢复之前归档点', 'success');
-            } catch (error) {
-                showToast(error?.message || '撤销长会话总结失败', 'error');
-            } finally {
-                acpRolloverBusy.value = false;
-            }
-        };
-        const runManualAcpRollover = async () => {
-            if (acpRolloverBusy.value) return;
-            if (!currentCharacter.value || chatHistory.value.length === 0) {
-                showToast('当前没有可总结的对话内容', 'warning');
-                return;
-            }
-            acpRolloverBusy.value = true;
-            try {
-                await ensureConversationMessageIds();
-                const plan = collectRpHubRolloverPlan(chatHistory.value, {
-                    charName: currentCharacter.value?.name || '角色',
-                    userName: user.name || '用户',
-                    existingRollover: currentAcpRolloverState.value,
-                    keepFloors: settings.acpRolloverKeepFloors,
-                    triggerInterval: 0,
-                    excludeLastUserMessage: false,
-                    includeManual: true
-                });
-                if (plan.oversized) throw new Error('首条待归档正文超过 6 万字符，已保留原文，未移动归档点');
-                if (!plan.shouldRollover) {
-                    showToast(`当前未归档楼层仅 ${plan.visibleCount} 条，尚无早于「保留最近 ${settings.acpRolloverKeepFloors} 条」的对话可归档`, 'warning');
-                    return;
-                }
-                showToast(`正在总结前 ${plan.summarizeIndices.length} 条对话（完成后可编辑确认）...`, 'info');
-                const draftSummary = await requestAcpRolloverSummaryText(plan);
-                acpRolloverPendingPlan.value = plan;
-                acpRolloverModalMode.value = 'manual';
-                acpRolloverDraft.value = draftSummary;
-                showAcpRolloverModal.value = true;
-            } catch (error) {
-                showToast(error?.message || '生成前情总结失败', 'error');
-            } finally {
-                acpRolloverBusy.value = false;
-            }
-        };
-        const openAcpRolloverSummaryEditor = () => {
-            if (!currentCharacter.value) {
-                showToast('请先选择一个角色', 'warning');
-                return;
-            }
-            acpRolloverPendingPlan.value = null;
-            acpRolloverModalMode.value = 'edit';
-            acpRolloverDraft.value = currentAcpRolloverState.value.summary;
-            showAcpRolloverModal.value = true;
-        };
-        const confirmAcpRolloverModal = async () => {
-            const clean = String(acpRolloverDraft.value || '').trim();
-            if (!clean) {
-                showToast('前情总结不能为空；如需清除请点击「清空前情总结」', 'warning');
-                return;
-            }
-            acpRolloverBusy.value = true;
-            try {
-                if (acpRolloverModalMode.value === 'manual' && acpRolloverPendingPlan.value) {
-                    const plan = acpRolloverPendingPlan.value;
-                    await commitAcpRolloverState({
-                        summary: clean,
-                        archivedUntilMessageId: plan.nextArchivedUntilMessageId,
-                        addedFloors: plan.summarizeIndices.length,
-                        resetSession: true
-                    });
-                    showToast(`已归档前 ${plan.summarizeIndices.length} 条对话并重置 ACP 会话（聊天窗口完整原文保留）`, 'success');
-                } else {
-                    await commitAcpRolloverState({
-                        summary: clean,
-                        archivedUntilMessageId: currentAcpRolloverState.value.archivedUntilMessageId,
-                        addedFloors: 0,
-                        resetSession: true
-                    });
-                    showToast('已更新前情总结并重置 ACP 会话', 'success');
-                }
-                showAcpRolloverModal.value = false;
-                acpRolloverPendingPlan.value = null;
-            } catch (error) {
-                showToast(error?.message || '保存前情总结失败', 'error');
-            } finally {
-                acpRolloverBusy.value = false;
-            }
-        };
-        const clearAcpRolloverSummary = async () => {
-            acpRolloverBusy.value = true;
-            try {
-                await commitAcpRolloverState({ summary: '', archivedUntilMessageId: '', addedFloors: 0, resetSession: true });
-                showAcpRolloverModal.value = false;
-                acpRolloverPendingPlan.value = null;
-                showToast('已清空当前分支的前情归档并重置 ACP 会话', 'info');
-            } catch (error) {
-                showToast(error?.message || '清空前情总结失败', 'error');
-            } finally {
-                acpRolloverBusy.value = false;
-            }
-        };
-        const maybeAutoAcpRolloverBeforeSend = async () => {
-            if (pendingFreshAcpChats.has(getCurrentAcpConversationKey())) return;
-            if (!settings.acpAutoRolloverEnabled || acpRolloverBusy.value || !currentCharacter.value) return;
-            if (!isCurrentChatModelAcp.value) return;
-            await ensureConversationMessageIds();
-            const plan = collectRpHubRolloverPlan(chatHistory.value, {
-                charName: currentCharacter.value?.name || '角色',
-                userName: user.name || '用户',
-                existingRollover: currentAcpRolloverState.value,
-                keepFloors: settings.acpRolloverKeepFloors,
-                triggerInterval: settings.acpRolloverFloorInterval,
-                excludeLastUserMessage: true,
-                includeManual: false,
-                contextUsage: acpState.lastContextUsage
-            });
-            if (plan.oversized) showToast('待归档单条消息超长，本次保留原文并跳过总结', 'warning');
-            if (!plan.shouldRollover) return;
-
-            acpRolloverBusy.value = true;
-            const triggerDesc = plan.triggeredBy === 'context_watermark'
-                ? 'ACP 上下文占用已达高位水位'
-                : `未归档对话已达 ${plan.priorVisibleCount} 条`;
-            showToast(`${triggerDesc}，正在静默总结前 ${plan.summarizeIndices.length} 条并开启新 ACP 会话...`, 'info');
-            try {
-                const summary = await requestAcpRolloverSummaryText(plan);
-                await commitAcpRolloverState({
-                    summary,
-                    archivedUntilMessageId: plan.nextArchivedUntilMessageId,
-                    addedFloors: plan.summarizeIndices.length,
-                    resetSession: true
-                });
-                showToast(`已自动总结前 ${plan.summarizeIndices.length} 条并无缝开启新 ACP 会话（保留最近 ${plan.retainedIndices.length} 条原文）`, 'success');
-            } catch (error) {
-                showToast(`自动总结开启新会话未完成，本次保留原上下文继续发送：${error?.message || '未知错误'}`, 'warning');
-            } finally {
-                acpRolloverBusy.value = false;
-            }
-        };
         const selectApiProvider = (provider) => {
             if (!provider) return;
             syncCurrentApiKeyToProvider();
@@ -2785,9 +1608,7 @@ let removedProviderConfigCleared = false;
         }, { deep: true });
 
         // --- 模型目录：所有地址的模型 ---
-        // providerId -> 最近一次成功拉到的模型列表。界面上的「模型列表」是这一份拼出来的，
-        // 因此记忆总结模型 / Tag 工具模型都能选到**任意地址**的模型，并在选中时记住地址。
-        const providerModelCache = reactive({});
+        // providerId -> 最近一次成功拉到的模型列表（providerModelCache 已提前声明供各控制器共享）。
         const providerModelIds = (providerId) => (providerModelCache[providerId] || [])
             .map(model => String(model?.id || '').trim())
             .filter(Boolean);
@@ -3081,13 +1902,13 @@ let removedProviderConfigCleared = false;
                     if (providerId && acpProvider.isAcpProviderId(providerId)) {
                         const conn = resolveAcpConnectionConfig();
                         if (conn.endpoint) {
-                            const epoch = acpAccountEpoch;
+                            const epoch = getAcpAccountEpoch();
                             const data = await acpProvider.fetchModels({
                                 endpoint: conn.endpoint,
                                 bridgeToken: conn.bridgeToken,
                                 refresh: Boolean(event.data.force)
                             });
-                            if (epoch !== acpAccountEpoch) throw new Error('提供商状态已变化，请重新选择模型');
+                            if (epoch !== getAcpAccountEpoch()) throw new Error('提供商状态已变化，请重新选择模型');
                             if (Array.isArray(data?.models) && data.models.length) {
                                 providerModelCache[acpProvider.ACP_PROVIDER_ID] = data.models.map(item => ({ id: item.id, name: item.name || item.id }));
                             }
@@ -4252,6 +3073,9 @@ let removedProviderConfigCleared = false;
         const worldInfoSettings = reactive({
             scanDepth: 2,
             maxDepth: 0,
+            recursive: true,
+            maxRecursionSteps: 3,
+            tokenBudget: 0,
         });
 
         // Editing States
@@ -4261,12 +3085,22 @@ let removedProviderConfigCleared = false;
         const characterGridView = ref(false);
         const characterDeck = ref(null);
         const useCharacterDeck = computed(() => !isBatchDeleteMode.value && !characterGridView.value);
-        const selectedCharacterIndices = ref(new Set());
+        const selectedCharacterUuids = ref(new Set());
+        const selectedCharacterIndices = computed(() => {
+            const indices = new Set();
+            characters.value.forEach((char, idx) => {
+                if (char?.uuid && selectedCharacterUuids.value.has(char.uuid)) {
+                    indices.add(idx);
+                }
+            });
+            return indices;
+        });
         const editingPreset = reactive({ id: undefined, data: {} });
         const editingUiTemplate = reactive({ id: undefined, data: {}, tab: 'history' });
         const editingRegex = reactive({ id: undefined, data: {} });
         const editingWorldInfo = reactive({ id: undefined, data: {} });
         const worldInfoKeysText = ref('');
+        const worldInfoSecondaryKeysText = ref('');
         const editingActiveTool = reactive({ id: undefined, data: {} });
 
         const showContextViewerModal = ref(false);
@@ -4607,7 +3441,7 @@ let removedProviderConfigCleared = false;
             if (newView === 'characters') {
                 characterGridView.value = false;
                 isBatchDeleteMode.value = false;
-                selectedCharacterIndices.value.clear();
+                selectedCharacterUuids.value = new Set();
                 hasOpenedCharacterManager.value = true;
             } else if (newView === 'generator') {
                 isGeneratorLoading.value = true;
@@ -4729,7 +3563,14 @@ let removedProviderConfigCleared = false;
 
         const saveCharactersNow = async () => {
             if (!getMainDb()) await initDB();
+            const hasDirtyTracker = typeof dirtyCharacterVersionSeq === 'number' && typeof dirtyCharacterVersions !== 'undefined';
+            const savedSeq = hasDirtyTracker ? dirtyCharacterVersionSeq : 0;
             await setStoredValue('characters', unwrapForStorage(characters.value), { clone: false });
+            if (hasDirtyTracker) {
+                for (const [uuid, ver] of dirtyCharacterVersions.entries()) {
+                    if (ver <= savedSeq) dirtyCharacterVersions.delete(uuid);
+                }
+            }
         };
 
         const saveData = async (options = {}) => {
@@ -5175,7 +4016,7 @@ let removedProviderConfigCleared = false;
                 normalizeActiveTools(savedActiveTools || activeTools.value);
 
                 if (savedWISettings) {
-                    ['scanDepth', 'maxDepth'].forEach(key => {
+                    ['scanDepth', 'maxDepth', 'recursive', 'maxRecursionSteps', 'tokenBudget'].forEach(key => {
                         if (savedWISettings[key] !== undefined) worldInfoSettings[key] = savedWISettings[key];
                     });
                 }
@@ -5807,370 +4648,44 @@ let removedProviderConfigCleared = false;
             showToast('已删除音色', 'success');
         };
 
-        // ===== MiMo-V2.5-TTS：音色设计 / 音色克隆 / 导演演绎 =====
-        //
-        // 三件事都是「素材 + 名字」的组合：
-        //   音色设计（voicedesign）→ 一段文字描述，模型据此凭空造一副嗓子
-        //   音色克隆（voiceclone） → 一段 mp3/wav 样本（DataURL），模型照它复刻
-        //   导演演绎（导演模式）   → 角色/场景/指导三段式风格指令，决定这个角色怎么开口
-        // 音色描述与导演演绎都可以直接让主模型代写（提示词在 built-in-content.js），
-        // 生成结果先落到 ttsState 草稿，用户确认后再写入 settings（避免半成品进世界书与资产重建）。
-        const describeCharacterForTts = (name) => {
-            const target = String(name || '').trim();
-            const card = (Array.isArray(characters.value) ? characters.value : [])
-                .find(item => String(item?.name || '').trim() === target);
-            if (!card) return `（角色库里没有叫「${target}」的角色卡，请只按这个名字与上面的补充要求推测一副合适的嗓子）`;
-            return [
-                card.description || card.char_persona || '',
-                card.personality ? `性格：${card.personality}` : '',
-                card.scenario ? `场景：${card.scenario}` : ''
-            ].filter(Boolean).join('\n').slice(0, 4000);
-        };
-
-        const requestTtsAssistantText = async ({ system, prompt, temperature = 0.9 }) => {
-            const target = resolveProviderRequestTarget(settings.model, settings.modelProviderId);
-            if (!isProviderTargetReady(target)) {
-                throw new Error('请先在「API 连接与服务」里配置可用的主模型');
-            }
-            if (target.kind === 'acp') {
-                if (!settings.acpAllowAuxTasks) {
-                    throw new Error('合规保护已拦截：TTS 音色/导演辅助生成默认不走 Google Antigravity ACP。请在「设置 → Google Antigravity ACP」中开启「允许辅助任务使用 ACP」或切换为 API Key 主模型。');
-                }
-                const result = await acpProvider.requestChatCompletion({
-                    endpoint: target.url,
-                    bridgeToken: target.bridgeToken || '',
-                    model: settings.model,
-                    reasoningEffort: String(settings.reasoningEffort || '').trim(),
-                    conversationKey: 'aux::tts_assistant',
-                    resetSession: true,
-                    stream: false,
-                    messages: [
-                        { role: 'system', content: system },
-                        { role: 'user', content: prompt }
-                    ]
-                });
-                return String(result?.content || '').trim();
-            }
-            const reasoningEffort = resolveRequestReasoningEffort(settings.model, settings.reasoningEffort, target.url);
-            const result = await requestChatCompletion({
-                url: buildApiEndpoint(target.url, 'chat/completions'),
-                apiKey: target.apiKey,
-                model: settings.model,
-                temperature,
-                ...(reasoningEffort ? { reasoningEffort } : {}),
-                messages: [
-                    { role: 'system', content: system },
-                    { role: 'user', content: prompt }
-                ]
-            });
-            return String(result?.content || '').trim();
-        };
-
-        // 删掉某条音色时，同时清掉引用它的一切（绑定表与默认音色），
-        // 否则会留下指向不存在音色的绑定，朗读时静默回落默认音色，很难排查。
-        const forgetMimoVoiceEverywhere = (value) => {
-            const target = String(value || '').trim();
-            settings.ttsVoiceBindings = (Array.isArray(settings.ttsVoiceBindings) ? settings.ttsVoiceBindings : [])
-                .filter(item => String(item?.voice || '').trim() !== target);
-            if (String(settings.ttsMimoVoice || '').trim() === target) {
-                settings.ttsMimoVoice = tts.mimoVoiceValue('preset', tts.MIMO_BUILTIN_VOICES[0].name);
-            }
-        };
-
-        // --- 音色设计 ---
-        const addMimoVoiceDesign = () => {
-            const name = String(ttsState.mimoDesignName || '').trim();
-            const description = String(ttsState.mimoDesignDescription || '').trim();
-            if (!name) {
-                showToast('请先填写音色名（通常就是角色名）', 'warning');
-                return;
-            }
-            if (!description) {
-                showToast('音色设计必须有一段音色描述，可以点「AI 生成描述」', 'warning');
-                return;
-            }
-            const list = Array.isArray(settings.ttsMimoVoiceDesigns) ? settings.ttsMimoVoiceDesigns : [];
-            const others = list.filter(item => String(item?.name || '').trim() !== name);
-            settings.ttsMimoVoiceDesigns = [...others, { name, description }];
-            settings.ttsMimoVoice = tts.mimoVoiceValue('design', name);
-            ttsState.mimoDesignName = '';
-            ttsState.mimoDesignDescription = '';
-            ttsState.mimoDesignHint = '';
-            showToast(`已保存设计音色「${name}」并设为默认音色`, 'success');
-        };
-
-        const removeMimoVoiceDesign = (name) => {
-            const target = String(name || '').trim();
-            const list = Array.isArray(settings.ttsMimoVoiceDesigns) ? settings.ttsMimoVoiceDesigns : [];
-            if (!list.some(item => String(item?.name || '').trim() === target)) {
-                showToast('这条音色不在设计库里', 'warning');
-                return;
-            }
-            settings.ttsMimoVoiceDesigns = list.filter(item => String(item?.name || '').trim() !== target);
-            forgetMimoVoiceEverywhere(tts.mimoVoiceValue('design', target));
-            showToast('已删除设计音色', 'success');
-        };
-
-        const generateMimoVoiceDesign = async () => {
-            const name = String(ttsState.mimoDesignName || '').trim();
-            if (!name) {
-                showToast('请先填写要设计的角色名或音色名', 'warning');
-                return;
-            }
-            ttsState.mimoGenerating = 'design';
-            try {
-                const prompt = BUILTIN_PROMPTS.buildMimoVoiceDesignPrompt({
-                    characterName: name,
-                    characterInfo: describeCharacterForTts(name),
-                    userName: String(user?.name || '').trim(),
-                    extra: String(ttsState.mimoDesignHint || '').trim()
-                });
-                const text = await requestTtsAssistantText({
-                    system: '你是资深配音导演，只输出可直接使用的音色描述正文，不要任何解释或引号。',
-                    prompt
-                });
-                if (!text) throw new Error('模型没有返回内容');
-                ttsState.mimoDesignDescription = text.replace(/^["'“”‘’\s]+|["'“”‘’\s]+$/g, '');
-                showToast('音色描述已生成，确认后点「保存音色」', 'success');
-            } catch (error) {
-                showToast(`AI 生成失败：${error?.message || error}`, 'error', 4000);
-            } finally {
-                ttsState.mimoGenerating = '';
-            }
-        };
-
-        // --- 音色克隆 ---
-        const readFileAsBase64 = (file) => new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => {
-                const result = String(reader.result || '');
-                const comma = result.indexOf(',');
-                resolve(comma >= 0 ? result.slice(comma + 1) : result);
-            };
-            reader.onerror = () => reject(new Error('读取音频文件失败'));
-            reader.readAsDataURL(file);
+        // ===== MiMo-V2.5-TTS 音色工作室与多角色音色绑定（实现已拆分至 assets/js/modules/tts-studio-controller.js）=====
+        const {
+            addMimoVoiceDesign,
+            removeMimoVoiceDesign,
+            generateMimoVoiceDesign,
+            hubDraft,
+            hubVoice,
+            resetHubDraft,
+            pickHubFile,
+            saveHubVoice,
+            removeHubVoice,
+            pickMimoCloneFile,
+            addMimoVoiceClone,
+            removeMimoVoiceClone,
+            addMimoDirection,
+            removeMimoDirection,
+            generateMimoDirection,
+            ttsVoiceBindingOptions,
+            addTtsVoiceBinding,
+            removeTtsVoiceBinding
+        } = window.RPHubModules.ttsStudio.createTtsStudioController({
+            Vue,
+            tts,
+            settings,
+            ttsState,
+            activeVoiceBindings,
+            characters,
+            user,
+            BUILTIN_PROMPTS,
+            acpProvider,
+            buildApiEndpoint,
+            requestChatCompletion,
+            resolveProviderRequestTarget: (...args) => resolveProviderRequestTarget(...args),
+            isProviderTargetReady: (...args) => isProviderTargetReady(...args),
+            resolveRequestReasoningEffort: (...args) => resolveRequestReasoningEffort(...args),
+            generateUUID,
+            showToast: (...args) => showToast(...args)
         });
-
-        const hubDraft = reactive({ file: null, name: '', busy: false });
-        const hubVoice = computed(() => settings.ttsHubVoices?.find(v => v.id === settings.ttsHubRefAudio));
-        const resetHubDraft = () => {
-            hubDraft.file = null;
-            hubDraft.name = hubVoice.value?.name || '';
-        };
-        watch(hubVoice, resetHubDraft, { immediate: true });
-        const pickHubFile = event => {
-            const file = event.target.files?.[0];
-            event.target.value = '';
-            if (!file) return;
-            if (!/\.(mp3|wav)$/i.test(file.name) || !file.size || file.size > 5 * 1024 * 1024) {
-                return showToast('请选择不超过 5 MB 的非空 WAV 或 MP3 文件', 'warning');
-            }
-            hubDraft.file = file;
-            hubDraft.name = file.name.replace(/\.[^.]+$/, '').slice(0, 60);
-        };
-        const saveHubVoice = async () => {
-            const { file, busy } = hubDraft;
-            const name = hubDraft.name.trim();
-            const current = hubVoice.value;
-            if (busy || (!file && !current)) return;
-            if (!name) return showToast('请输入音色名称', 'warning');
-            const list = settings.ttsHubVoices || [];
-            if (list.some(v => v.name === name && (file || v.id !== current.id))) {
-                return showToast('已有同名音色，请换一个名称', 'warning');
-            }
-            if (!file) {
-                current.name = name;
-                resetHubDraft();
-                return showToast('音色已重命名', 'success');
-            }
-            hubDraft.busy = true;
-            try {
-                const data = await readFileAsBase64(file);
-                if (file !== hubDraft.file) return;
-                const id = 'sample:' + generateUUID();
-                const ext = file.name.split('.').pop().toLowerCase();
-                settings.ttsHubVoices = [...list, { id, name, ext, data, text: '' }];
-                settings.ttsHubRefAudio = id;
-                resetHubDraft();
-                showToast('音色已保存并设为默认', 'success');
-            } catch (error) {
-                showToast('保存失败：' + error.message, 'error');
-            } finally {
-                hubDraft.busy = false;
-            }
-        };
-        const removeHubVoice = () => {
-            const voice = hubVoice.value;
-            if (!voice || !window.confirm('删除音色「' + voice.name + '」并解除相关角色绑定？')) return;
-            settings.ttsHubVoices = settings.ttsHubVoices.filter(v => v.id !== voice.id);
-            settings.ttsHubVoiceBindings = (settings.ttsHubVoiceBindings || []).filter(v => v.voice !== voice.id);
-            if (ttsState.newVoiceBindingVoice === voice.id) ttsState.newVoiceBindingVoice = '';
-            settings.ttsHubRefAudio = tts.listVoices(settings)[0]?.value || '';
-        };
-
-        const pickMimoCloneFile = async (event) => {
-            const input = event?.target;
-            const file = input?.files?.[0];
-            // 立刻清空 input：否则同一个文件第二次选择不会触发 change。
-            if (input) input.value = '';
-            if (!file) return;
-            if (!/\.(mp3|wav)$/i.test(file.name)) {
-                showToast('音色克隆只支持 mp3 / wav 音频样本', 'warning');
-                return;
-            }
-            if (file.size > tts.MIMO_VOICE_CLONE_MAX_BYTES) {
-                showToast(`音频样本不能超过 ${Math.round(tts.MIMO_VOICE_CLONE_MAX_BYTES / 1024 / 1024)} MB（官方限制）`, 'warning');
-                return;
-            }
-            ttsState.mimoCloneBusy = true;
-            try {
-                ttsState.mimoCloneData = await readFileAsBase64(file);
-                ttsState.mimoCloneMime = /\.mp3$/i.test(file.name) ? 'audio/mpeg' : 'audio/wav';
-                ttsState.mimoCloneFileName = file.name;
-                if (!String(ttsState.mimoCloneName || '').trim()) {
-                    ttsState.mimoCloneName = file.name.replace(/\.(mp3|wav)$/i, '');
-                }
-                showToast('音频样本已就绪，点「保存克隆音色」', 'success');
-            } catch (error) {
-                showToast(`读取音频失败：${error?.message || error}`, 'error', 4000);
-            } finally {
-                ttsState.mimoCloneBusy = false;
-            }
-        };
-
-        const addMimoVoiceClone = () => {
-            const name = String(ttsState.mimoCloneName || '').trim();
-            if (!name) {
-                showToast('请先给这个克隆音色起个名字', 'warning');
-                return;
-            }
-            if (!ttsState.mimoCloneData) {
-                showToast('请先选择一段 mp3 / wav 音频样本', 'warning');
-                return;
-            }
-            const list = Array.isArray(settings.ttsMimoVoiceClones) ? settings.ttsMimoVoiceClones : [];
-            const others = list.filter(item => String(item?.name || '').trim() !== name);
-            settings.ttsMimoVoiceClones = [...others, {
-                name,
-                mime: ttsState.mimoCloneMime || 'audio/wav',
-                data: ttsState.mimoCloneData
-            }];
-            settings.ttsMimoVoice = tts.mimoVoiceValue('clone', name);
-            ttsState.mimoCloneName = '';
-            ttsState.mimoCloneData = '';
-            ttsState.mimoCloneMime = '';
-            ttsState.mimoCloneFileName = '';
-            showToast(`已保存克隆音色「${name}」并设为默认音色`, 'success');
-        };
-
-        const removeMimoVoiceClone = (name) => {
-            const target = String(name || '').trim();
-            const list = Array.isArray(settings.ttsMimoVoiceClones) ? settings.ttsMimoVoiceClones : [];
-            if (!list.some(item => String(item?.name || '').trim() === target)) {
-                showToast('这条音色不在克隆库里', 'warning');
-                return;
-            }
-            settings.ttsMimoVoiceClones = list.filter(item => String(item?.name || '').trim() !== target);
-            forgetMimoVoiceEverywhere(tts.mimoVoiceValue('clone', target));
-            showToast('已删除克隆音色', 'success');
-        };
-
-        // --- 导演演绎 ---
-        const addMimoDirection = () => {
-            const name = String(ttsState.mimoDirectionName || '').trim();
-            const direction = String(ttsState.mimoDirectionDraft || '').trim();
-            if (!name) {
-                showToast('请先填写角色名（与卡片里的写法一致）', 'warning');
-                return;
-            }
-            if (!direction) {
-                showToast('导演演绎内容不能为空，可以点「AI 生成导演演绎」', 'warning');
-                return;
-            }
-            const list = Array.isArray(settings.ttsMimoDirections) ? settings.ttsMimoDirections : [];
-            const others = list.filter(item => String(item?.name || '').trim() !== name);
-            settings.ttsMimoDirections = [...others, { name, direction }];
-            ttsState.mimoDirectionName = '';
-            ttsState.mimoDirectionDraft = '';
-            ttsState.mimoDirectionHint = '';
-            showToast(`已为「${name}」保存导演演绎`, 'success');
-        };
-
-        const removeMimoDirection = (name) => {
-            const target = String(name || '').trim();
-            const list = Array.isArray(settings.ttsMimoDirections) ? settings.ttsMimoDirections : [];
-            if (!list.some(item => String(item?.name || '').trim() === target)) {
-                showToast('没有这条导演演绎', 'warning');
-                return;
-            }
-            settings.ttsMimoDirections = list.filter(item => String(item?.name || '').trim() !== target);
-            showToast('已删除导演演绎', 'success');
-        };
-
-        const generateMimoDirection = async () => {
-            const name = String(ttsState.mimoDirectionName || '').trim();
-            if (!name) {
-                showToast('请先填写要写导演演绎的角色名', 'warning');
-                return;
-            }
-            ttsState.mimoGenerating = 'direction';
-            try {
-                const prompt = BUILTIN_PROMPTS.buildMimoDirectionPrompt({
-                    characterName: name,
-                    characterInfo: describeCharacterForTts(name),
-                    userName: String(user?.name || '').trim(),
-                    userPersona: String(user?.description || user?.preferences || '').trim(),
-                    extra: String(ttsState.mimoDirectionHint || '').trim()
-                });
-                const text = await requestTtsAssistantText({
-                    system: '你是资深配音导演，只输出「角色：/场景：/指导：」三段式脚本正文，不要任何解释。',
-                    prompt,
-                    temperature: 1
-                });
-                if (!text) throw new Error('模型没有返回内容');
-                ttsState.mimoDirectionDraft = text;
-                showToast('导演演绎已生成，确认后点「保存导演演绎」', 'success');
-            } catch (error) {
-                showToast(`AI 生成失败：${error?.message || error}`, 'error', 4000);
-            } finally {
-                ttsState.mimoGenerating = '';
-            }
-        };
-
-        // 角色名 → 音色 的绑定表。没绑定的角色（含旁白）走设置里的默认音色。
-        const ttsVoiceBindingOptions = computed(() => {
-            const list = tts.listVoices(settings);
-            // 默认音色也要能显式绑给某个角色，因此把它并进来去重。
-            const fallback = tts.defaultVoiceFor(settings);
-            const values = list.map(item => item.value);
-            if (fallback && !values.includes(fallback)) {
-                list.unshift({ value: fallback, label: `${fallback}（当前默认）` });
-            }
-            return list;
-        });
-
-        const addTtsVoiceBinding = () => {
-            const name = String(ttsState.newVoiceBindingName || '').trim();
-            const voice = String(ttsState.newVoiceBindingVoice || '').trim();
-            if (!name) {
-                showToast('请先填写角色名', 'warning');
-                return;
-            }
-            if (!voice) {
-                showToast('请先选择音色', 'warning');
-                return;
-            }
-            const others = activeVoiceBindings.value.filter(item => String(item?.name || '').trim() !== name);
-            activeVoiceBindings.value = [...others, { name, voice }];
-            ttsState.newVoiceBindingName = '';
-            showToast(`已把「${name}」绑定到该音色`, 'success');
-        };
-
-        const removeTtsVoiceBinding = (name) => {
-            const target = String(name || '').trim();
-            activeVoiceBindings.value = activeVoiceBindings.value.filter(item => String(item?.name || '').trim() !== target);
-            showToast('已解除绑定', 'success');
-        };
 
         // 切会话 / 重新生成时打断朗读，避免上一段语音还在播。
         watch(() => chatHistory.value.length, () => {
@@ -8859,15 +7374,34 @@ let removedProviderConfigCleared = false;
             };
         };
 
-        // Debounced Save
-        const debouncedSave = debounce(() => {
-            saveData({ saveMemories: false, saveCharacters: false }).finally(() => { pendingLocalSettings = false; });
+        // Debounced Save（使用单调递增令牌，避免旧写入完成时提前清除新编辑的 pending 标志）
+        const _debouncedSaveImpl = debounce((token) => {
+            saveData({ saveMemories: false, saveCharacters: false }).finally(() => {
+                if (token === pendingLocalSettingsToken) pendingLocalSettings = false;
+            });
         }, 1000);
-        const debouncedCharacterSave = debounce(() => {
+        const debouncedSave = () => {
+            pendingLocalSettings = true;
+            const token = ++pendingLocalSettingsToken;
+            _debouncedSaveImpl(token);
+        };
+        const _debouncedCharacterSaveImpl = debounce((token) => {
             saveCharactersNow().catch(error => console.error('Save characters failed:', error))
-                .finally(() => { pendingCardSave = false; });
+                .finally(() => {
+                    if (token === pendingCardSaveToken) pendingCardSave = false;
+                });
         }, 1000);
-        let suspendCharacterAutoSave = false;
+        const debouncedCharacterSave = () => {
+            pendingCardSave = true;
+            const token = ++pendingCardSaveToken;
+            _debouncedCharacterSaveImpl(token);
+        };
+        let suspendCharacterAutoSaveCount = 0;
+        const isCharacterAutoSaveSuspended = () => suspendCharacterAutoSaveCount > 0;
+        const beginSuspendCharacterAutoSave = () => { suspendCharacterAutoSaveCount += 1; };
+        const endSuspendCharacterAutoSave = () => {
+            suspendCharacterAutoSaveCount = Math.max(0, suspendCharacterAutoSaveCount - 1);
+        };
 
         // Watch for changes to auto-save
         watch(() => characters.value.map(char => [
@@ -8875,16 +7409,17 @@ let removedProviderConfigCleared = false;
             char?.uuid,
             char?.favoriteAt,
             char?.rating,
+            char?.category,
+            Array.isArray(char?.tags) ? char.tags.join('\u0000') : '',
             char?.worldInfo,
             char?.regexScripts,
             char?.uiTemplates,
             char?.recentGenerationTimes
         ]), () => {
-            if (_initComplete && !suspendCharacterAutoSave) { pendingCardSave = true; debouncedCharacterSave(); }
+            if (_initComplete && !isCharacterAutoSaveSuspended()) { debouncedCharacterSave(); }
         });
-        watch([settings, presets, regexScripts, globalRegexScripts, worldInfo, globalWorldInfo, globalUiTemplates, activeTools, user, recentGenerationTimes], () => {
+        watch([settings, worldInfoSettings, presets, regexScripts, globalRegexScripts, worldInfo, globalWorldInfo, globalUiTemplates, activeTools, user, recentGenerationTimes], () => {
             if (!_initComplete || _isApplyingCharacterScopedData) return;
-            pendingLocalSettings = true;
             debouncedSave();
         }, { deep: true });
 
@@ -9352,7 +7887,11 @@ let removedProviderConfigCleared = false;
             return Number.isFinite(time) && time > 0 ? time : 0;
         };
 
-        const isCharacterFavorite = (char) => getCharacterFavoriteTime(char) > 0;
+        const isCharacterFavorite = (char) => {
+            const mod = _getCharacterTaxonomyMod();
+            if (mod?.isCharacterFavorited) return mod.isCharacterFavorited(char);
+            return getCharacterFavoriteTime(char) > 0;
+        };
 
         const getCharacterRating = (char) => {
             if (window.RPHubModules?.characterSort?.normalizeCharacterRating) {
@@ -9395,15 +7934,119 @@ let removedProviderConfigCleared = false;
             return String(bChar?.uuid || '').localeCompare(String(aChar?.uuid || ''));
         };
 
+        const _getCharacterTaxonomyMod = () => window.RPHubModules?.characterTaxonomy || null;
+        const normalizeCharacterCategoryLocal = (raw) => {
+            const mod = _getCharacterTaxonomyMod();
+            if (mod?.normalizeCharacterCategory) return mod.normalizeCharacterCategory(raw);
+            const clean = String(raw ?? '').trim().replace(/\s+/g, ' ');
+            return clean === '__uncategorized__' ? '' : clean.slice(0, 24);
+        };
+        const normalizeCharacterTagsLocal = (raw) => {
+            const mod = _getCharacterTaxonomyMod();
+            if (mod?.normalizeCharacterTags) return mod.normalizeCharacterTags(raw);
+            const list = Array.isArray(raw) ? raw : (typeof raw === 'string' ? raw.split(/[,，\n#]/) : []);
+            const seen = new Set();
+            const out = [];
+            for (const item of list) {
+                const tag = String(item ?? '').trim().replace(/\s+/g, ' ').slice(0, 24);
+                if (!tag) continue;
+                const key = tag.toLowerCase();
+                if (!seen.has(key) && out.length < 20) {
+                    seen.add(key);
+                    out.push(tag);
+                }
+            }
+            return out;
+        };
+
+        const characterTaxonomy = computed(() => {
+            const mod = _getCharacterTaxonomyMod();
+            if (mod?.collectCharacterTaxonomy) return mod.collectCharacterTaxonomy(characters.value);
+            const categoryCounts = new Map();
+            const tagCounts = new Map();
+            let uncategorizedCount = 0;
+            let favoriteCount = 0;
+            for (const c of characters.value) {
+                if (Number(c?.favoriteAt || 0) > 0 || c?.isFavorite || c?.favorite) favoriteCount += 1;
+                const cat = normalizeCharacterCategoryLocal(c?.category);
+                if (cat) categoryCounts.set(cat, (categoryCounts.get(cat) || 0) + 1);
+                else uncategorizedCount += 1;
+                for (const t of normalizeCharacterTagsLocal(c?.tags)) {
+                    tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+                }
+            }
+            return {
+                totalCount: characters.value.length,
+                favoriteCount,
+                uncategorizedCount,
+                categories: [...categoryCounts.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+                tags: [...tagCounts.entries()].map(([name, count]) => ({ name, key: name.toLowerCase(), count })).sort((a, b) => b.count - a.count)
+            };
+        });
+
+        const existingCharacterCategories = computed(() => characterTaxonomy.value.categories.map(item => item.name));
+        const existingCharacterTags = computed(() => characterTaxonomy.value.tags.map(item => item.name));
+        const hasActiveCharacterFilters = computed(() => Boolean(
+            characterSearchQuery.value.trim()
+            || characterCategoryFilter.value
+            || characterSelectedTags.value.length > 0
+            || characterFavoritesOnly.value
+        ));
+
+        const toggleCharacterTagFilter = (tag) => {
+            const clean = String(tag || '').trim();
+            if (!clean) return;
+            const lower = clean.toLowerCase();
+            const exists = characterSelectedTags.value.some(t => t.toLowerCase() === lower);
+            characterSelectedTags.value = exists
+                ? characterSelectedTags.value.filter(t => t.toLowerCase() !== lower)
+                : [...characterSelectedTags.value, clean];
+        };
+
+        const isCharacterTagSelected = (tag) => {
+            const lower = String(tag || '').trim().toLowerCase();
+            return characterSelectedTags.value.some(t => t.toLowerCase() === lower);
+        };
+
+        const clearCharacterFilters = () => {
+            characterSearchQuery.value = '';
+            characterCategoryFilter.value = '';
+            characterSelectedTags.value = [];
+            characterFavoritesOnly.value = false;
+        };
+
         const filteredCharacters = computed(() => {
             let result = characters.value.map((char, originalIndex) => ({ char, originalIndex }));
-
-            if (characterSearchQuery.value) {
-                const query = characterSearchQuery.value.toLowerCase();
-                result = result.filter(({ char }) =>
-                    String(char.name || '').toLowerCase().includes(query) ||
-                    String(char.description || '').toLowerCase().includes(query)
-                );
+            const mod = _getCharacterTaxonomyMod();
+            if (mod?.filterCharactersByTaxonomy) {
+                result = mod.filterCharactersByTaxonomy(result, {
+                    query: characterSearchQuery.value,
+                    category: characterCategoryFilter.value,
+                    tags: characterSelectedTags.value,
+                    tagMatchMode: characterTagMatchMode.value,
+                    favoritesOnly: characterFavoritesOnly.value
+                });
+            } else {
+                const q = characterSearchQuery.value.trim().toLowerCase();
+                result = result.filter(({ char }) => {
+                    if (characterFavoritesOnly.value && !(Number(char.favoriteAt || 0) > 0 || char.isFavorite || char.favorite)) return false;
+                    const cat = normalizeCharacterCategoryLocal(char.category);
+                    if (characterCategoryFilter.value === '__uncategorized__' && cat) return false;
+                    if (characterCategoryFilter.value && characterCategoryFilter.value !== '__uncategorized__' && cat !== characterCategoryFilter.value) return false;
+                    const cTags = normalizeCharacterTagsLocal(char.tags);
+                    if (characterSelectedTags.value.length > 0) {
+                        const tagSet = new Set(cTags.map(t => t.toLowerCase()));
+                        const ok = characterTagMatchMode.value === 'any'
+                            ? characterSelectedTags.value.some(t => tagSet.has(t.toLowerCase()))
+                            : characterSelectedTags.value.every(t => tagSet.has(t.toLowerCase()));
+                        if (!ok) return false;
+                    }
+                    if (!q) return true;
+                    return String(char.name || '').toLowerCase().includes(q)
+                        || String(char.description || char.descriptionPreview || '').toLowerCase().includes(q)
+                        || cat.toLowerCase().includes(q)
+                        || cTags.some(t => t.toLowerCase().includes(q));
+                });
             }
 
             result.sort((a, b) => compareCharacterCards(a.char, b.char));
@@ -9417,7 +8060,11 @@ let removedProviderConfigCleared = false;
                 uuid: char.uuid,
                 name: char.name,
                 avatar: char.avatar,
+                category: normalizeCharacterCategoryLocal(char.category),
+                tags: normalizeCharacterTagsLocal(char.tags),
                 favoriteAt: char.favoriteAt,
+                isFavorite: char.isFavorite,
+                favorite: char.favorite,
                 rating: getCharacterRating(char),
                 worldInfoCount: getCharacterWICount(char),
                 regexCount: getCharacterRegexCount(char)
@@ -9581,9 +8228,9 @@ let removedProviderConfigCleared = false;
         };
 
         // Reset limit when search query or sort mode changes
-        watch(characterSearchQuery, () => {
+        watch([characterSearchQuery, characterCategoryFilter, characterSelectedTags, characterTagMatchMode, characterFavoritesOnly], () => {
             characterDisplayLimit.value = 8;
-        });
+        }, { deep: true });
         watch(characterSortMode, (mode) => {
             characterDisplayLimit.value = 8;
             try {
@@ -9878,6 +8525,9 @@ let removedProviderConfigCleared = false;
                 worldInfoCount: getCharacterWICount(char),
                 regexCount: getCharacterRegexCount(char),
                 uiTemplateCount: Array.isArray(char.uiTemplates) ? char.uiTemplates.length : (Number(char.uiTemplateCount) || 0),
+                fingerprint: (typeof char.fingerprint === 'string' && char.fingerprint)
+                    ? char.fingerprint
+                    : [String(char.name || '').trim().toLowerCase(), String(char.first_mes || '').trim().slice(0, 160)].join('\u0000'),
                 _summary: true
             };
             if (char.isFavorite !== undefined) summary.isFavorite = char.isFavorite;
@@ -9910,9 +8560,13 @@ let removedProviderConfigCleared = false;
             }
             const activeUuid = characters.value[currentCharacterIndex.value]?.uuid || '';
             const editingUuid = showCharacterEditor.value ? (editingCharacter.data?.uuid || '') : '';
-            const protectedUuids = new Set([keepUuid, activeUuid, editingUuid].filter(Boolean));
-            const prevSuspend = suspendCharacterAutoSave;
-            suspendCharacterAutoSave = true;
+            const protectedUuids = new Set([keepUuid, activeUuid, editingUuid, ...dirtyCharacterVersions.keys()].filter(Boolean));
+            if (pendingCardSave) {
+                characters.value.forEach(c => {
+                    if (c?.uuid && !c._summary) protectedUuids.add(c.uuid);
+                });
+            }
+            beginSuspendCharacterAutoSave();
             try {
                 while (loadedCharacterLru.length > MAX_LOADED_FULL_CHARACTERS) {
                     const candidateIdx = loadedCharacterLru.findIndex(u => !protectedUuids.has(u));
@@ -9926,7 +8580,7 @@ let removedProviderConfigCleared = false;
                     }
                 }
             } finally {
-                nextTick(() => { suspendCharacterAutoSave = prevSuspend; });
+                nextTick(() => { endSuspendCharacterAutoSave(); });
             }
         };
 
@@ -9953,14 +8607,13 @@ let removedProviderConfigCleared = false;
             if (!full) return characters.value[index] || current;
             const liveIdx = characters.value.findIndex(c => c && c.uuid === uuid);
             if (liveIdx !== -1) {
-                const prevSuspend = suspendCharacterAutoSave;
-                suspendCharacterAutoSave = true;
+                beginSuspendCharacterAutoSave();
                 try {
                     if (full.uuid !== uuid) throw new Error('角色详情标识不匹配');
                     serverClient.acceptCardRepresentation(characters.value[liveIdx], full);
                     characters.value[liveIdx] = full;
                 } finally {
-                    nextTick(() => { suspendCharacterAutoSave = prevSuspend; });
+                    nextTick(() => { endSuspendCharacterAutoSave(); });
                 }
             }
             touchLoadedCharacterLru(uuid);
@@ -10337,18 +8990,18 @@ let removedProviderConfigCleared = false;
             if (isManual) showToast('正在获取全部已配置提供商的模型列表...', 'info');
             const results = await Promise.all(targets.map(async provider => {
                 if (provider.kind === 'acp') {
+                    const epoch = getAcpAccountEpoch();
                     const conn = resolveAcpConnectionConfig();
                     if (!conn.endpoint) {
-                        return { provider, models: null, error: new Error('请先填写电脑端局域网桥接地址'), silentSkip: !acpInUse };
+                        return { provider, models: null, error: new Error('请先填写电脑端局域网桥接地址'), silentSkip: !acpInUse, acpEpoch: epoch };
                     }
                     try {
-                        const epoch = acpAccountEpoch;
                         const data = await acpProvider.fetchModels({
                             endpoint: conn.endpoint,
                             bridgeToken: conn.bridgeToken,
                             refresh: isManual
                         });
-                        if (epoch !== acpAccountEpoch) return { provider, silentSkip: true };
+                        if (epoch !== getAcpAccountEpoch()) return { provider, silentSkip: true, acpEpoch: epoch };
                         acpState.authenticated = true;
                         acpState.installed = true;
                         acpState.status = 'ready';
@@ -10357,15 +9010,16 @@ let removedProviderConfigCleared = false;
                         if (data.runtime?.name) acpState.runtimeName = data.runtime.name;
                         if (data.runtime?.version) acpState.runtimeVersion = data.runtime.version;
                         acpState.error = '';
-                        return { provider, models: data.models, error: null, silentSkip: false };
+                        return { provider, models: data.models, error: null, silentSkip: false, acpEpoch: epoch };
                     } catch (error) {
+                        if (epoch !== getAcpAccountEpoch()) return { provider, models: null, error: null, silentSkip: true, acpEpoch: epoch };
                         // 如果用户并没有选用 ACP（只是顺带探测全部提供商），未安装/未登录时静默跳过，不干扰旧 Provider 用户。
                         const silentSkip = !acpInUse && !acpState.authenticated;
                         if (!silentSkip) {
                             acpState.error = error?.message || '获取 ACP 模型列表失败';
                             if (error?.acpStatus) acpState.status = error.acpStatus;
                         }
-                        return { provider, models: null, error, silentSkip };
+                        return { provider, models: null, error, silentSkip, acpEpoch: epoch };
                     }
                 }
                 try {
@@ -10384,8 +9038,9 @@ let removedProviderConfigCleared = false;
             const failed = [];
             let total = 0;
             let activeCount = 0;
-            results.forEach(({ provider, models, error, silentSkip }) => {
-                if (silentSkip || (!settings.acpEnabled && provider.kind === 'acp')) return;
+            results.forEach(({ provider, models, error, silentSkip, acpEpoch }) => {
+                if (silentSkip) return;
+                if (provider.kind === 'acp' && (!settings.acpEnabled || acpEpoch !== getAcpAccountEpoch())) return;
                 activeCount += 1;
                 if (models) {
                     providerModelCache[provider.id] = models;
@@ -10399,6 +9054,8 @@ let removedProviderConfigCleared = false;
             if (!isManual) return;
             if (failed.length) {
                 showToast(`已获取 ${total} 个模型；${failed.join('、')} 拉取失败`, 'warning');
+            } else if (activeCount === 0) {
+                showToast(settings.acpEnabled ? '请先填写 API 地址与 Key，或完成 Google Antigravity ACP 连接配置' : '请先填写 API 地址与 Key', 'info');
             } else {
                 showToast(`已从 ${activeCount} 个提供商获取 ${total} 个模型`, 'success');
             }
@@ -10587,7 +9244,7 @@ let removedProviderConfigCleared = false;
                     return;
                 }
                 await checkConnectionStatus(apiStatus, apiLatency, 'Antigravity ACP', async signal => {
-                    const epoch = acpAccountEpoch;
+                    const epoch = getAcpAccountEpoch();
                     const payload = await acpProvider.fetchStatus({
                         endpoint: conn.endpoint,
                         bridgeToken: conn.bridgeToken,
@@ -10595,7 +9252,7 @@ let removedProviderConfigCleared = false;
                         refresh: false,
                         signal
                     });
-                    if (epoch !== acpAccountEpoch) return null;
+                    if (epoch !== getAcpAccountEpoch()) return null;
                     applyAcpStatusPayload(payload);
                     return payload;
                 }, payload => Boolean(payload?.ok && payload?.authenticated));
@@ -14376,12 +13033,16 @@ let removedProviderConfigCleared = false;
                 .map(script => normalizeRegexScript({ ...script, scope: 'character' }, 'character'))
                 .filter(script => script.scope !== 'global');
             const normalizedRating = getCharacterRating(editingCharacter.data);
+            const normalizedCategory = normalizeCharacterCategoryLocal(editingCharacter.data.category);
+            const normalizedTags = normalizeCharacterTagsLocal(editingCharacter.data.tags);
             const normalizedCharacterData = {
                 ...editingCharacter.data,
                 alternate_greetings: cardUtils.normalizeAlternateGreetings(editingCharacter.data.alternate_greetings),
                 regexScripts: characterRegexScripts,
                 uiTemplates: (editingCharacter.data.uiTemplates || []).map(template => normalizeUiTemplate({ ...template, scope: 'character' }))
             };
+            normalizedCharacterData.category = normalizedCategory;
+            normalizedCharacterData.tags = normalizedTags;
             if (normalizedRating > 0) {
                 normalizedCharacterData.rating = normalizedRating;
             } else {
@@ -14392,6 +13053,8 @@ let removedProviderConfigCleared = false;
             } else {
                 characters.value.push(normalizedCharacterData);
             }
+            markCharacterDirty(normalizedCharacterData.uuid);
+            touchLoadedCharacterLru(normalizedCharacterData.uuid);
             showCharacterEditor.value = false;
             showToast('角色已保存', 'success');
         };
@@ -14618,7 +13281,7 @@ let removedProviderConfigCleared = false;
 
                     await deleteCharacterData(char, index);
 
-                    suspendCharacterAutoSave = true;
+                    beginSuspendCharacterAutoSave();
                     characters.value.splice(index, 1);
                     if (isCurrent) {
                         clearCurrentCharacterData();
@@ -14631,7 +13294,7 @@ let removedProviderConfigCleared = false;
                     console.error('Failed to delete character or associated data:', err);
                     showToast('删除角色失败', 'error');
                 } finally {
-                    suspendCharacterAutoSave = false;
+                    endSuspendCharacterAutoSave();
                 }
             });
         };
@@ -14641,13 +13304,18 @@ let removedProviderConfigCleared = false;
             if (!char) return;
 
             if (isCharacterFavorite(char)) {
-                const { favoriteAt, ...characterData } = char;
-                characters.value[index] = characterData;
+                characters.value[index] = {
+                    ...char,
+                    favoriteAt: 0,
+                    isFavorite: false,
+                    favorite: false
+                };
                 showToast('已取消收藏', 'info');
             } else {
                 characters.value[index] = {
                     ...char,
-                    favoriteAt: Date.now()
+                    favoriteAt: Date.now(),
+                    isFavorite: true
                 };
                 showToast('已收藏角色卡', 'success');
             }
@@ -14683,25 +13351,93 @@ let removedProviderConfigCleared = false;
 
         const toggleBatchDeleteMode = () => {
             isBatchDeleteMode.value = !isBatchDeleteMode.value;
-            selectedCharacterIndices.value.clear();
+            selectedCharacterUuids.value = new Set();
         };
 
         const toggleCharacterSelection = (index) => {
-            if (selectedCharacterIndices.value.has(index)) {
-                selectedCharacterIndices.value.delete(index);
-            } else {
-                selectedCharacterIndices.value.add(index);
+            const char = characters.value[index];
+            const uuid = char?.uuid;
+            if (!uuid) return;
+            const next = new Set(selectedCharacterUuids.value);
+            if (next.has(uuid)) next.delete(uuid);
+            else next.add(uuid);
+            selectedCharacterUuids.value = next;
+        };
+
+        const openBatchTaxonomyModal = () => {
+            if (selectedCharacterIndices.value.size === 0) return;
+            batchTaxonomyForm.setCategory = false;
+            batchTaxonomyForm.category = '';
+            batchTaxonomyForm.addTagsText = '';
+            batchTaxonomyForm.removeTagsText = '';
+            showBatchTaxonomyModal.value = true;
+        };
+
+        const applyBatchCharacterTaxonomy = async () => {
+            const targetUuids = Array.from(selectedCharacterUuids.value);
+            if (targetUuids.length === 0) return;
+            const mod = _getCharacterTaxonomyMod();
+            const addTags = normalizeCharacterTagsLocal(batchTaxonomyForm.addTagsText);
+            const removeTags = mod?.normalizeTagFilterList
+                ? mod.normalizeTagFilterList(batchTaxonomyForm.removeTagsText)
+                : normalizeCharacterTagsLocal(batchTaxonomyForm.removeTagsText);
+            if (!batchTaxonomyForm.setCategory && addTags.length === 0 && removeTags.length === 0) {
+                showToast('请先选择要修改的分组或标签', 'warning');
+                return;
             }
+            let updatedCount = 0;
+            let skippedMissing = 0;
+            for (const uuid of targetUuids) {
+                const index = characters.value.findIndex(c => c?.uuid === uuid);
+                if (index < 0) {
+                    skippedMissing += 1;
+                    continue;
+                }
+                const card = characters.value[index];
+                const patched = mod?.applyBatchTaxonomyPatch
+                    ? mod.applyBatchTaxonomyPatch(card, {
+                        setCategory: batchTaxonomyForm.setCategory,
+                        category: batchTaxonomyForm.category,
+                        addTags,
+                        removeTags
+                    })
+                    : (() => {
+                        const next = { ...card };
+                        if (batchTaxonomyForm.setCategory) {
+                            next.category = normalizeCharacterCategoryLocal(batchTaxonomyForm.category);
+                        }
+                        if (addTags.length || removeTags.length) {
+                            const rem = new Set(removeTags.map(t => t.toLowerCase()));
+                            next.tags = normalizeCharacterTagsLocal([
+                                ...normalizeCharacterTagsLocal(next.tags).filter(t => !rem.has(t.toLowerCase())),
+                                ...addTags
+                            ]);
+                        }
+                        return next;
+                    })();
+                characters.value[index] = patched;
+                updatedCount += 1;
+            }
+            showBatchTaxonomyModal.value = false;
+            if (updatedCount > 0) {
+                await saveCharactersNow();
+            }
+            const missingHint = skippedMissing > 0 ? `（跳过 ${skippedMissing} 张已在其他设备删除的角色）` : '';
+            showToast(
+                updatedCount > 0 ? `已更新 ${updatedCount} 张角色卡的分组与标签${missingHint}` : `所选角色卡均已不存在${missingHint}`,
+                updatedCount > 0 ? 'success' : 'warning'
+            );
+            toggleBatchDeleteMode();
         };
 
         const batchDeleteCharacters = () => {
-            if (selectedCharacterIndices.value.size === 0) return;
+            const targetUuids = Array.from(selectedCharacterUuids.value);
+            if (targetUuids.length === 0) return;
 
             confirmAction(`确定要删除选中的 ${selectedCharacterIndices.value.size} 个角色吗？此操作无法撤销。`, async () => {
                 try {
                     const currentUUID = currentCharacter.value ? currentCharacter.value.uuid : null;
-                    const indices = Array.from(selectedCharacterIndices.value).sort((a, b) => b - a);
-                    const deletingCurrent = indices.includes(currentCharacterIndex.value);
+                    const deletingCurrent = Boolean(currentUUID && targetUuids.includes(currentUUID));
                     if (deletingCurrent && !await stopCurrentCharacterWork()) return;
                     if (!getMainDb()) await initDB();
                     const storageKeys = (await Promise.all([
@@ -14709,7 +13445,11 @@ let removedProviderConfigCleared = false;
                         readStorageKeys(getLegacyDb())
                     ])).flat();
 
-                    suspendCharacterAutoSave = true;
+                    beginSuspendCharacterAutoSave();
+                    const indices = targetUuids
+                        .map(uuid => characters.value.findIndex(c => c?.uuid === uuid))
+                        .filter(idx => idx >= 0)
+                        .sort((a, b) => b - a);
                     for (const index of indices) {
                         const char = characters.value[index];
                         if (!char) continue;
@@ -14733,7 +13473,7 @@ let removedProviderConfigCleared = false;
                     console.error('Batch delete failed:', err);
                     showToast('删除失败', 'error');
                 } finally {
-                    suspendCharacterAutoSave = false;
+                    endSuspendCharacterAutoSave();
                 }
             });
         };
@@ -16033,9 +14773,27 @@ let removedProviderConfigCleared = false;
                 .join(', ');
         };
 
+        const setWorldInfoSecondaryKeysText = (keys = []) => {
+            worldInfoSecondaryKeysText.value = (Array.isArray(keys) ? keys : [])
+                .map(key => String(key || '').trim())
+                .filter(Boolean)
+                .join(', ');
+        };
+
         const updateEditingWorldInfoKeys = (text) => {
             worldInfoKeysText.value = String(text || '');
             editingWorldInfo.data.keys = parseWorldInfoKeysText(worldInfoKeysText.value, editingWorldInfo.data.useRegex);
+        };
+
+        const updateEditingWorldInfoSecondaryKeys = (text) => {
+            const hadKeys = Array.isArray(editingWorldInfo.data.secondaryKeys) && editingWorldInfo.data.secondaryKeys.length > 0;
+            worldInfoSecondaryKeysText.value = String(text || '');
+            const nextKeys = parseWorldInfoKeysText(worldInfoSecondaryKeysText.value, editingWorldInfo.data.useRegex);
+            editingWorldInfo.data.secondaryKeys = nextKeys;
+            // 仅在首次从空添加次级词且未显式配置 selective 时自动启用，保留用户显式的 selective: false。
+            if (!hadKeys && nextKeys.length > 0 && editingWorldInfo.data.selective === undefined) {
+                editingWorldInfo.data.selective = true;
+            }
         };
 
         const importCharacterData = async (rawData, avatarUrl, { askImageGeneration = true, activate = true, save = true } = {}) => {
@@ -16050,6 +14808,8 @@ let removedProviderConfigCleared = false;
                 scenario: imported.scenario,
                 mes_example: imported.mes_example,
                 creator_notes: imported.creator_notes,
+                ...(normalizeCharacterCategoryLocal(imported.category) ? { category: normalizeCharacterCategoryLocal(imported.category) } : {}),
+                ...(normalizeCharacterTagsLocal(imported.tags).length ? { tags: normalizeCharacterTagsLocal(imported.tags) } : {}),
                 worldInfo: imported.worldInfoEntries
                     .map(entry => normalizeWorldInfoEntry({ ...entry, scope: 'character' }))
                     .filter(entry => entry.scope !== 'global'),
@@ -16255,193 +15015,29 @@ let removedProviderConfigCleared = false;
             }
         };
 
-        // --- 批量导入角色卡（角色卡管理 → 添加角色卡 → 批量导入）---
-        const showBatchImportMenu = ref(false);
-        const batchImportItems = ref([]);
-        const batchImportRunning = ref(false);
-        const batchImportSkipDuplicates = ref(true);
-        let batchImportItemSeq = 0;
-
-        const isCharacterCardJsonFile = (file) => file.type === 'application/json' || /\.json$/i.test(file.name || '');
-        const isCharacterCardPngFile = (file) => file.type === 'image/png' || /\.png$/i.test(file.name || '');
-
-        const readCardFileAsText = (file) => new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = (event) => resolve(event.target.result);
-            reader.onerror = () => reject(new Error('文件读取失败'));
-            reader.readAsText(file);
+        // --- 批量导入角色卡（实现已拆分至 assets/js/modules/character-batch-import.js）---
+        const {
+            showBatchImportMenu,
+            batchImportItems,
+            batchImportRunning,
+            batchImportSkipDuplicates,
+            addBatchImportFiles,
+            openBatchCharacterImport,
+            clearBatchImportFiles,
+            closeBatchImportMenu,
+            startBatchCharacterImport
+        } = window.RPHubModules.characterBatchImport.createCharacterBatchImportController({
+            Vue,
+            cardUtils,
+            characters,
+            currentView,
+            characterSearchQuery,
+            showAddCharacterMenu,
+            shrinkAvatarDataUrl: (...args) => shrinkAvatarDataUrl(...args),
+            importCharacterData: (...args) => importCharacterData(...args),
+            saveCharactersNow: (...args) => saveCharactersNow(...args),
+            showToast: (...args) => showToast(...args)
         });
-
-        const readCardFileAsArrayBuffer = (file) => new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = (event) => resolve(event.target.result);
-            reader.onerror = () => reject(new Error('文件读取失败'));
-            reader.readAsArrayBuffer(file);
-        });
-
-        // 与 importCharacter 的单文件分支保持一致：PNG 取内置卡数据，并把头像压到适合保存的尺寸。
-        const parseCharacterCardFile = async (file) => {
-            if (isCharacterCardJsonFile(file)) {
-                const text = await readCardFileAsText(file);
-                try {
-                    return { rawData: JSON.parse(text), avatarUrl: null };
-                } catch (error) {
-                    throw new Error('JSON 格式错误');
-                }
-            }
-
-            if (isCharacterCardPngFile(file)) {
-                const buffer = await readCardFileAsArrayBuffer(file);
-                let rawData;
-                try {
-                    ({ data: rawData } = cardUtils.parsePngCharacterData(buffer));
-                } catch (error) {
-                    const wrapped = new Error('PNG 里没有角色卡数据');
-                    wrapped.chunks = error.chunks;
-                    throw wrapped;
-                }
-                const blob = new Blob([buffer], { type: 'image/png' });
-                return { rawData, avatarUrl: await shrinkAvatarDataUrl(await cardUtils.blobToDataUrl(blob)) };
-            }
-
-            throw new Error('不支持的格式（仅 .json / .png）');
-        };
-
-        const characterCardFingerprint = (char) => [
-            String(char?.name || '').trim().toLowerCase(),
-            String(char?.first_mes || '').trim().slice(0, 160)
-        ].join('\u0000');
-
-        const addBatchImportFiles = (fileList) => {
-            const files = Array.from(fileList || []);
-            if (!files.length) return;
-
-            const known = new Set(batchImportItems.value.map(item => `${item.name}|${item.size}|${item.lastModified}`));
-            const added = [];
-            let ignored = 0;
-
-            for (const file of files) {
-                const key = `${file.name}|${file.size}|${file.lastModified}`;
-                if (known.has(key)) {
-                    ignored += 1;
-                    continue;
-                }
-                known.add(key);
-                const supported = isCharacterCardJsonFile(file) || isCharacterCardPngFile(file);
-                added.push({
-                    id: ++batchImportItemSeq,
-                    name: file.name,
-                    // File 是平台对象，被 Vue 代理后 FileReader 会拒绝读取，所以标成 raw。
-                    file: markRaw(file),
-                    status: supported ? 'pending' : 'fail',
-                    message: supported ? '' : '不支持的格式（仅 .json / .png）'
-                });
-            }
-
-            if (added.length) batchImportItems.value = batchImportItems.value.concat(added);
-            if (ignored) showToast(`已忽略 ${ignored} 个重复选择的文件`, 'info');
-            if (!added.length && !ignored) showToast('没有可导入的文件', 'warning');
-        };
-
-        const openBatchCharacterImport = (event) => {
-            const files = Array.from(event?.target?.files || []);
-            if (event?.target) event.target.value = '';
-            showAddCharacterMenu.value = false;
-            if (files.length) addBatchImportFiles(files);
-            showBatchImportMenu.value = true;
-        };
-
-        const clearBatchImportFiles = () => {
-            if (batchImportRunning.value) return;
-            batchImportItems.value = [];
-        };
-
-        const closeBatchImportMenu = () => {
-            if (batchImportRunning.value) {
-                showToast('导入进行中，请稍候', 'warning');
-                return;
-            }
-            showBatchImportMenu.value = false;
-        };
-
-        const startBatchCharacterImport = async () => {
-            if (batchImportRunning.value) return;
-            const queue = batchImportItems.value.filter(item => item.status === 'pending');
-            if (!queue.length) {
-                showToast('没有待导入的文件', 'info');
-                return;
-            }
-
-            batchImportRunning.value = true;
-            const known = batchImportSkipDuplicates.value
-                ? new Set(characters.value.map(characterCardFingerprint))
-                : null;
-            const importedUuids = [];
-            let ok = 0;
-            let skip = 0;
-            let fail = 0;
-
-            try {
-                for (const item of queue) {
-                    try {
-                        const { rawData, avatarUrl } = await parseCharacterCardFile(item.file);
-                        const fingerprint = characterCardFingerprint(cardUtils.parseImportedCharacterCard(rawData));
-                        if (known && known.has(fingerprint)) {
-                            item.status = 'skip';
-                            item.message = '疑似重复';
-                            skip += 1;
-                        } else {
-                            // 批量时逐张激活/逐张追问生图会打断流程，整批结束再统一落盘。
-                            const char = await importCharacterData(rawData, avatarUrl, {
-                                askImageGeneration: false,
-                                activate: false,
-                                save: false
-                            });
-                            if (known) known.add(fingerprint);
-                            if (char?.uuid) importedUuids.push(char.uuid);
-                            item.status = 'ok';
-                            item.message = char?.name ? `名称：${char.name}` : '';
-                            ok += 1;
-                        }
-                    } catch (error) {
-                        item.status = 'fail';
-                        item.message = error?.message || '导入失败';
-                        fail += 1;
-                        console.error('批量导入角色卡失败:', item.name, error);
-                    }
-                    await nextTick();
-                    // 让出一帧，长批次导入时列表状态与进度能持续刷新。
-                    await new Promise(resolve => setTimeout(resolve, 0));
-                }
-
-                if (importedUuids.length) {
-                    try {
-                        await saveCharactersNow();
-                    } catch (error) {
-                        // 整批落盘失败（多为存储超限）：把这批已入列的卡全部撤回，不留「看着成功其实没存上」的假象。
-                        const rollback = new Set(importedUuids);
-                        characters.value = characters.value.filter(char => !rollback.has(char.uuid));
-                        batchImportItems.value.forEach(item => {
-                            if (item.status === 'ok') {
-                                item.status = 'fail';
-                                item.message = `保存失败：${error?.message || '存储写入失败'}`;
-                            }
-                        });
-                        fail += ok;
-                        ok = 0;
-                        console.error('批量导入角色卡保存失败:', error);
-                    }
-                }
-            } finally {
-                batchImportRunning.value = false;
-            }
-
-            if (ok > 0 && currentView.value === 'characters') characterSearchQuery.value = '';
-            showToast(
-                `批量导入完成：成功 ${ok}，跳过 ${skip}，失败 ${fail}`,
-                ok === 0 && fail > 0 ? 'error' : 'success'
-            );
-        };
 
         const buildCharacterExportData = (char) => cardUtils.buildCharacterCardData(char, {
             worldInfoMapper: (entry) => toWorldInfoExportEntry({ ...entry, scope: 'character' }),
@@ -17174,7 +15770,7 @@ let removedProviderConfigCleared = false;
         const acpConsoleExpanded = ref(false);
         watch(() => settings.acpEnabled, enabled => {
             if (enabled) return;
-            acpAccountEpoch++;
+            bumpAcpAccountEpoch();
             if (_initComplete && isProviderDisabled(settings.modelProviderId)) {
                 showToast('ACP 已关闭，发送前请重新选择聊天模型', 'info');
             }
@@ -18648,6 +17244,7 @@ let removedProviderConfigCleared = false;
             // 历史图缓存条数（设置页「高级设置 → 历史图缓存」显示用）
             imageCacheEntryCount, imageArchiveStatus, retryImageArchives,
             serverAuth, adminState, currentProviderMaskedKey, clearCurrentProviderSecret,
+            pwaState, installPwaApp,
             submitServerAuth, logoutServerAccount, submitChangePassword, revokeServerSession,
             refreshServerAccountInfo, refreshAdminPanel, adminToggleRegistration,
             adminCopyCardvaultSyncKey, adminSaveCardvaultSyncKey, adminRotateCardvaultSyncKey,
@@ -18756,6 +17353,10 @@ let removedProviderConfigCleared = false;
             createNewCharacter, editCharacter, saveCharacter, deleteCharacter, selectCharacter, toggleCharacterFavorite, isCharacterFavorite, setCharacterRating, getCharacterRating, setCharacterSortMode, toggleImportTimeSort,
             currentUiTemplates, activeUiTemplates, uiTemplateUpdateStatus, createUiTemplate, editUiTemplate, saveUiTemplate, deleteUiTemplate, importUiTemplates, updateUiTemplatesFromChat, renderEditingUiTemplatePreview, handleUiTemplateClick,
             isBatchDeleteMode, isNavigationOpen, selectedCharacterIndices, toggleBatchDeleteMode, toggleCharacterSelection, batchDeleteCharacters,
+            openBatchTaxonomyModal, applyBatchCharacterTaxonomy, showBatchTaxonomyModal, batchTaxonomyForm,
+            characterCategoryFilter, characterSelectedTags, characterTagMatchMode, characterFavoritesOnly, showCharacterTagFilterBar,
+            characterTaxonomy, existingCharacterCategories, existingCharacterTags, hasActiveCharacterFilters,
+            toggleCharacterTagFilter, isCharacterTagSelected, clearCharacterFilters,
             handleAvatarUpload, importCharacter,
             showBatchImportMenu, batchImportItems, batchImportRunning, batchImportSkipDuplicates,
             addBatchImportFiles, openBatchCharacterImport, clearBatchImportFiles, closeBatchImportMenu, startBatchCharacterImport,
@@ -19029,7 +17630,19 @@ let removedProviderConfigCleared = false;
                     order: 100,
 
                     // Matching Strategy
+                    secondaryKeys: [],
+                    selective: false,
+                    selectiveLogic: 0,
                     useRegex: false,
+                    caseSensitive: false,
+                    matchWholeWords: false,
+                    excludeRecursion: false,
+                    preventRecursion: false,
+                    delayUntilRecursion: false,
+                    sticky: 0,
+                    cooldown: 0,
+                    delay: 0,
+                    ignoreBudget: false,
                     scanDepth: 2,
                     probability: 100,
                     useProbability: true,
@@ -19037,6 +17650,7 @@ let removedProviderConfigCleared = false;
                     constant: false
                 };
                 setWorldInfoKeysText(editingWorldInfo.data.keys);
+                setWorldInfoSecondaryKeysText(editingWorldInfo.data.secondaryKeys);
                 showWorldInfoEditor.value = true;
             },
             editWorldInfo: (index) => {
@@ -19058,10 +17672,12 @@ let removedProviderConfigCleared = false;
 
                 editingWorldInfo.data = normalizeWorldInfoEntry(data);
                 setWorldInfoKeysText(editingWorldInfo.data.keys);
+                setWorldInfoSecondaryKeysText(editingWorldInfo.data.secondaryKeys);
                 showWorldInfoEditor.value = true;
             },
             saveWorldInfo: () => {
                 editingWorldInfo.data.keys = parseWorldInfoKeysText(worldInfoKeysText.value, editingWorldInfo.data.useRegex);
+                editingWorldInfo.data.secondaryKeys = parseWorldInfoKeysText(worldInfoSecondaryKeysText.value, editingWorldInfo.data.useRegex);
                 const data = normalizeWorldInfoEntry(editingWorldInfo.data);
                 if (editingWorldInfo.id !== undefined) {
                     worldInfo.value[editingWorldInfo.id] = data;
@@ -19080,7 +17696,7 @@ let removedProviderConfigCleared = false;
                 });
             },
 
-            showRegexEditor, showWorldInfoEditor, editingRegex, editingWorldInfo, worldInfoKeysText, updateEditingWorldInfoKeys,
+            showRegexEditor, showWorldInfoEditor, editingRegex, editingWorldInfo, worldInfoKeysText, worldInfoSecondaryKeysText, updateEditingWorldInfoKeys, updateEditingWorldInfoSecondaryKeys,
             worldInfoSettings, showWorldInfoSettings, showMemorySettings, settingsHelpTopic, showUiTemplateSettings, estimatedGenerationTime, currentWaitTime,
             globalConfirmModal,
 

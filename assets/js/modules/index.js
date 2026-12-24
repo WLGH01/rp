@@ -3,18 +3,48 @@
 import * as perfHelpers from './perf-helpers.js';
 import * as regexGroups from './regex-groups.js';
 import * as characterSort from './character-sort.js';
+import * as characterTaxonomy from './character-taxonomy.js';
+import * as lorebook from './lorebook-engine.js';
+import * as pwa from './pwa-register.js';
+import * as serverAuthAdmin from './server-auth-admin.js';
+import * as acpConsole from './acp-console-controller.js';
+import * as acpRollover from './acp-rollover-controller.js';
+import * as characterBatchImport from './character-batch-import.js';
+import * as ttsStudio from './tts-studio-controller.js';
 import { createCustomSelectComponent } from './ui/custom-select.js';
 
-export { perfHelpers, regexGroups, characterSort, createCustomSelectComponent };
+export {
+    perfHelpers,
+    regexGroups,
+    characterSort,
+    characterTaxonomy,
+    lorebook,
+    pwa,
+    serverAuthAdmin,
+    acpConsole,
+    acpRollover,
+    characterBatchImport,
+    ttsStudio,
+    createCustomSelectComponent
+};
 
 if (typeof window !== 'undefined') {
     window.RPHubModules = Object.freeze({
         perf: Object.freeze({ ...perfHelpers }),
         regexGroups: Object.freeze({ ...regexGroups }),
         characterSort: Object.freeze({ ...characterSort }),
+        characterTaxonomy: Object.freeze({ ...characterTaxonomy }),
+        lorebook: Object.freeze({ ...lorebook }),
+        pwa: Object.freeze({ ...pwa }),
+        serverAuthAdmin: Object.freeze({ ...serverAuthAdmin }),
+        acpConsole: Object.freeze({ ...acpConsole }),
+        acpRollover: Object.freeze({ ...acpRollover }),
+        characterBatchImport: Object.freeze({ ...characterBatchImport }),
+        ttsStudio: Object.freeze({ ...ttsStudio }),
         createCustomSelectComponent
     });
     if (!window.RPHubCustomSelect && window.Vue) {
         window.RPHubCustomSelect = createCustomSelectComponent(window.Vue);
     }
+    pwa.initPwa();
 }

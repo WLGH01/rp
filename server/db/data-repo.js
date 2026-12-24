@@ -309,6 +309,70 @@ export const createDataRepo = (db, config) => {
         return Math.min(10, Math.round(rating * 10) / 10);
     };
 
+    const normalizeCardTags = (raw) => {
+        const list = Array.isArray(raw)
+            ? raw
+            : (typeof raw === 'string' ? raw.split(/[,，\n#]/) : []);
+        const seen = new Set();
+        const out = [];
+        for (const item of list) {
+            const tag = String(item ?? '').trim().replace(/\s+/g, ' ').slice(0, 24);
+            if (!tag) continue;
+            const key = tag.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push(tag);
+            if (out.length >= 20) break;
+        }
+        return out;
+    };
+
+    const normalizeCardCategory = (raw) => {
+        const clean = String(raw ?? '').trim().replace(/\s+/g, ' ');
+        if (!clean || clean === '__uncategorized__') return '';
+        return clean.slice(0, 24);
+    };
+
+    const buildCardFingerprint = (src = {}, row = {}) => [
+        String(src.name || row.name || '').trim().toLowerCase(),
+        String(src.first_mes || '').trim().slice(0, 160)
+    ].join('\u0000');
+
+    const normalizeCardMetaFields = (candidate) => {
+        delete candidate._summary;
+        delete candidate.descriptionPreview;
+        delete candidate.worldInfoCount;
+        delete candidate.regexCount;
+        delete candidate.uiTemplateCount;
+        delete candidate.fingerprint;
+        if (candidate.rating !== undefined) {
+            const normalizedRating = normalizeCardRating(candidate.rating);
+            if (normalizedRating > 0) candidate.rating = normalizedRating;
+            else delete candidate.rating;
+        }
+        if (candidate.tags !== undefined) {
+            const normalizedTags = normalizeCardTags(candidate.tags);
+            if (normalizedTags.length) candidate.tags = normalizedTags;
+            else delete candidate.tags;
+        }
+        if (candidate.category !== undefined) {
+            const normalizedCategory = normalizeCardCategory(candidate.category);
+            if (normalizedCategory) candidate.category = normalizedCategory;
+            else delete candidate.category;
+        }
+        if (candidate.favoriteAt !== undefined) {
+            const favTime = Number(candidate.favoriteAt);
+            if (Number.isFinite(favTime) && favTime > 0) {
+                candidate.favoriteAt = favTime;
+            } else {
+                delete candidate.favoriteAt;
+                delete candidate.isFavorite;
+                delete candidate.favorite;
+            }
+        }
+        return candidate;
+    };
+
     const buildCharacterSummary = (card = {}, row = {}) => {
         const src = card && typeof card === 'object' ? card : {};
         const worldInfoCount = Array.isArray(src.worldInfo)
@@ -328,6 +392,7 @@ export const createDataRepo = (db, config) => {
             worldInfoCount,
             regexCount,
             uiTemplateCount,
+            fingerprint: buildCardFingerprint(src, row),
             _summary: true
         };
         if (src.isFavorite !== undefined) summary.isFavorite = src.isFavorite;
@@ -335,10 +400,12 @@ export const createDataRepo = (db, config) => {
         if (src.favoriteAt !== undefined) summary.favoriteAt = src.favoriteAt;
         const rating = normalizeCardRating(src.rating);
         if (rating > 0) summary.rating = rating;
-        if (Array.isArray(src.tags) && src.tags.length) summary.tags = src.tags;
+        const normalizedTags = normalizeCardTags(src.tags);
+        if (normalizedTags.length) summary.tags = normalizedTags;
         if (src.creator) summary.creator = src.creator;
         if (src.characterVersion) summary.characterVersion = src.characterVersion;
-        if (src.category) summary.category = src.category;
+        const normalizedCategory = normalizeCardCategory(src.category);
+        if (normalizedCategory) summary.category = normalizedCategory;
         if (src.pinned !== undefined) summary.pinned = src.pinned;
         if (Array.isArray(src.recentGenerationTimes) && src.recentGenerationTimes.length) {
             summary.recentGenerationTimes = src.recentGenerationTimes;
@@ -352,11 +419,21 @@ export const createDataRepo = (db, config) => {
         const base = existingCard && typeof existingCard === 'object' ? { ...existingCard } : {};
         const patchKeys = [
             'name', 'avatar', 'isFavorite', 'favorite', 'favoriteAt',
-            'createdAt', 'tags', 'creator', 'characterVersion', 'category',
+            'createdAt', 'creator', 'characterVersion',
             'pinned', 'recentGenerationTimes'
         ];
         for (const key of patchKeys) {
             if (summaryCard[key] !== undefined) base[key] = summaryCard[key];
+        }
+        if (summaryCard.tags !== undefined) {
+            const nextTags = normalizeCardTags(summaryCard.tags);
+            if (nextTags.length) base.tags = nextTags;
+            else delete base.tags;
+        }
+        if (summaryCard.category !== undefined) {
+            const nextCategory = normalizeCardCategory(summaryCard.category);
+            if (nextCategory) base.category = nextCategory;
+            else delete base.category;
         }
         if (summaryCard.rating !== undefined) {
             const nextRating = normalizeCardRating(summaryCard.rating);
@@ -366,12 +443,7 @@ export const createDataRepo = (db, config) => {
                 delete base.rating;
             }
         }
-        delete base._summary;
-        delete base.descriptionPreview;
-        delete base.worldInfoCount;
-        delete base.regexCount;
-        delete base.uiTemplateCount;
-        return base;
+        return normalizeCardMetaFields(base);
     };
 
     const characterInventory = userId => prep(
@@ -428,25 +500,12 @@ export const createDataRepo = (db, config) => {
                 const uuid = rawCard.uuid;
                 const idx = positions.get(uuid) ?? index;
                 const existing = db.prepare('SELECT id, card_json FROM characters WHERE user_id = ? AND uuid = ?').get(uid, uuid);
-                const candidate = (rawCard._summary && existing)
+                const candidate = normalizeCardMetaFields((rawCard._summary && existing)
                     ? mergeSummaryIntoExistingCard(safeJsonParse(existing.card_json, {}), rawCard)
-                    : { ...rawCard };
-                delete candidate._summary;
-                delete candidate.descriptionPreview;
-                delete candidate.worldInfoCount;
-                delete candidate.regexCount;
-                delete candidate.uiTemplateCount;
-                if (candidate.rating !== undefined) {
-                    const normalizedRating = normalizeCardRating(candidate.rating);
-                    if (normalizedRating > 0) {
-                        candidate.rating = normalizedRating;
-                    } else {
-                        delete candidate.rating;
-                    }
-                }
+                    : { ...rawCard });
                 const { card, avatarFile } = extractAvatarForCard(uid, { ...candidate, uuid });
                 const name = String(card.name || '未命名角色').slice(0, 120);
-                const isFav = card.isFavorite || card.favorite ? 1 : 0;
+                const isFav = (Number(card.favoriteAt) > 0 || card.isFavorite || card.favorite) ? 1 : 0;
                 if (existing) {
                     db.prepare(`
                         UPDATE characters SET name = ?, avatar_file = ?, card_json = ?, is_favorite = ?, sort_order = ?, updated_at = ?
@@ -472,25 +531,12 @@ export const createDataRepo = (db, config) => {
         const uuid = String(rawCard.uuid || crypto.randomUUID()).trim();
         if (!uuid) invalid('角色标识不能为空');
         const existing = db.prepare('SELECT id, sort_order, card_json FROM characters WHERE user_id = ? AND uuid = ?').get(uid, uuid);
-        const candidate = (rawCard?._summary && existing)
+        const candidate = normalizeCardMetaFields((rawCard?._summary && existing)
             ? mergeSummaryIntoExistingCard(safeJsonParse(existing.card_json, {}), rawCard)
-            : { ...(rawCard || {}) };
-        delete candidate._summary;
-        delete candidate.descriptionPreview;
-        delete candidate.worldInfoCount;
-        delete candidate.regexCount;
-        delete candidate.uiTemplateCount;
-        if (candidate.rating !== undefined) {
-            const normalizedRating = normalizeCardRating(candidate.rating);
-            if (normalizedRating > 0) {
-                candidate.rating = normalizedRating;
-            } else {
-                delete candidate.rating;
-            }
-        }
+            : { ...(rawCard || {}) });
         const { card, avatarFile } = extractAvatarForCard(uid, { ...candidate, uuid });
         const name = String(card.name || '未命名角色').slice(0, 120);
-        const isFav = card.isFavorite || card.favorite ? 1 : 0;
+        const isFav = (Number(card.favoriteAt) > 0 || card.isFavorite || card.favorite) ? 1 : 0;
         const now = Date.now();
         if (existing) {
             db.prepare(`

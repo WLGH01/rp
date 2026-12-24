@@ -44,6 +44,8 @@ RUN echo "Installing official agy CLI (cache-bust=${AGY_CACHE_BUST})..." \
 
 # 站点文件与 nginx 配置烘焙进镜像（bind mount 可覆盖它们）。
 COPY index.html /usr/share/nginx/html/index.html
+COPY manifest.webmanifest /usr/share/nginx/html/manifest.webmanifest
+COPY sw.js /usr/share/nginx/html/sw.js
 COPY assets /usr/share/nginx/html/assets
 COPY character /usr/share/nginx/html/character
 COPY novel /usr/share/nginx/html/novel

@@ -1167,6 +1167,27 @@ window.RPHubUtils = {
         if (typeof keys === 'string') keys = keys.split(/[,，]/).map(key => key.trim()).filter(Boolean);
         else if (!Array.isArray(keys)) keys = [];
 
+        let secondaryKeys = mergedEntry.secondaryKeys ?? mergedEntry.secondary_keys ?? mergedEntry.keysecondary ?? [];
+        if (typeof secondaryKeys === 'string') secondaryKeys = secondaryKeys.split(/[,，]/).map(key => key.trim()).filter(Boolean);
+        else if (!Array.isArray(secondaryKeys)) secondaryKeys = [];
+        else secondaryKeys = secondaryKeys.map(key => String(key || '').trim()).filter(Boolean);
+
+        const rawLogic = getValue(['selectiveLogic', 'selective_logic'], 0);
+        let selectiveLogic = 0;
+        if (typeof rawLogic === 'string') {
+            const lowerLogic = rawLogic.trim().toLowerCase().replace(/[\s-]+/g, '_');
+            if (lowerLogic === 'not_all' || lowerLogic === '1') selectiveLogic = 1;
+            else if (lowerLogic === 'not_any' || lowerLogic === '2') selectiveLogic = 2;
+            else if (lowerLogic === 'and_all' || lowerLogic === '3') selectiveLogic = 3;
+        } else {
+            const numLogic = Number(rawLogic);
+            if (numLogic === 1 || numLogic === 2 || numLogic === 3) selectiveLogic = numLogic;
+        }
+        const toNonNegInt = (val) => {
+            const n = toNumber(val, 0);
+            return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+        };
+
         const validPositions = ['system_top', 'global_note', 'before_char', 'after_char', 'at_depth', 'user_top', 'assistant_top'];
         const positionAliases = {
             before_character: 'before_char',
@@ -1200,8 +1221,20 @@ window.RPHubUtils = {
                 && !normalizeBoolean(getValue(['disable', 'disabled'], false), false),
             scope: systemNames.includes(comment) || getValue(['scope'], 'character') === 'global' ? 'global' : 'character',
             keys,
+            secondaryKeys,
+            selective: normalizeBoolean(getValue(['selective'], secondaryKeys.length > 0), secondaryKeys.length > 0),
+            selectiveLogic,
             useRegex: normalizeBoolean(getValue(['use_regex', 'useRegex'], false), false),
+            caseSensitive: normalizeBoolean(getValue(['case_sensitive', 'caseSensitive'], false), false),
+            matchWholeWords: normalizeBoolean(getValue(['match_whole_words', 'matchWholeWords'], false), false),
             constant: normalizeBoolean(getValue(['constant'], false), false),
+            excludeRecursion: normalizeBoolean(getValue(['exclude_recursion', 'excludeRecursion'], false), false),
+            preventRecursion: normalizeBoolean(getValue(['prevent_recursion', 'preventRecursion'], false), false),
+            delayUntilRecursion: normalizeBoolean(getValue(['delay_until_recursion', 'delayUntilRecursion'], false), false),
+            sticky: toNonNegInt(getValue(['sticky'], 0)),
+            cooldown: toNonNegInt(getValue(['cooldown'], 0)),
+            delay: toNonNegInt(getValue(['delay'], 0)),
+            ignoreBudget: normalizeBoolean(getValue(['ignore_budget', 'ignoreBudget'], false), false),
             position,
             order: toNumber(getValue(['insertion_order', 'order'], 0), 0),
             depth: toNumber(getValue(['depth'], 4), 4),
@@ -1306,6 +1339,19 @@ window.RPHubUtils = {
             || []
         );
 
+        const rawTags = character.tags ?? source.tags ?? [];
+        const tags = (Array.isArray(rawTags) ? rawTags : (typeof rawTags === 'string' ? rawTags.split(/[,，]/) : []))
+            .map(tag => String(tag || '').trim())
+            .filter(Boolean)
+            .filter((tag, idx, arr) => arr.indexOf(tag) === idx);
+        const category = String(
+            character.category
+            ?? source.category
+            ?? character.extensions?.rp_hub_category
+            ?? source.extensions?.rp_hub_category
+            ?? ''
+        ).trim();
+
         return {
             name: character.name || character.char_name || 'Unknown',
             description: character.description || character.char_persona || '',
@@ -1315,6 +1361,8 @@ window.RPHubUtils = {
             first_mes: character.first_mes || '',
             alternate_greetings: alternateGreetings,
             creator_notes: character.creator_notes || character.creatorcomment || character.creator_comment || '',
+            tags,
+            ...(category ? { category } : {}),
             regexScripts: Array.isArray(regexScripts) ? regexScripts : [],
             uiTemplates: Array.isArray(uiTemplates) ? uiTemplates : [],
             tavernHelper: tavernHelperRaw && (typeof tavernHelperRaw === 'object') ? tavernHelperRaw : null,
@@ -1322,21 +1370,42 @@ window.RPHubUtils = {
         };
     };
 
-    const toWorldInfoExportEntry = (entry = {}) => ({
-        comment: entry.comment || entry.name || '',
-        content: entry.content || '',
-        enabled: toBoolean(entry.enabled, true),
-        scope: entry.scope || 'character',
-        keys: Array.isArray(entry.keys) ? entry.keys : [],
-        useRegex: toBoolean(entry.useRegex, false),
-        constant: toBoolean(entry.constant, false),
-        position: entry.position || 'at_depth',
-        order: toNumber(entry.order, 0),
-        depth: toNumber(entry.depth, 4),
-        scanDepth: toNumber(entry.scanDepth, null),
-        probability: toNumber(entry.probability, 100),
-        useProbability: toBoolean(entry.useProbability, true)
-    });
+    const toWorldInfoExportEntry = (entry = {}) => {
+        const secondaryKeys = Array.isArray(entry.secondaryKeys)
+            ? entry.secondaryKeys.map(k => String(k || '').trim()).filter(Boolean)
+            : [];
+        const selectiveLogic = [1, 2, 3].includes(Number(entry.selectiveLogic)) ? Number(entry.selectiveLogic) : 0;
+        const sticky = Math.max(0, Math.floor(toNumber(entry.sticky, 0) || 0));
+        const cooldown = Math.max(0, Math.floor(toNumber(entry.cooldown, 0) || 0));
+        const delay = Math.max(0, Math.floor(toNumber(entry.delay, 0) || 0));
+        return {
+            comment: entry.comment || entry.name || '',
+            content: entry.content || '',
+            enabled: toBoolean(entry.enabled, true),
+            scope: entry.scope || 'character',
+            keys: Array.isArray(entry.keys) ? entry.keys : [],
+            secondary_keys: secondaryKeys,
+            selective: toBoolean(entry.selective, secondaryKeys.length > 0),
+            selectiveLogic,
+            useRegex: toBoolean(entry.useRegex, false),
+            case_sensitive: toBoolean(entry.caseSensitive, false),
+            match_whole_words: toBoolean(entry.matchWholeWords, false),
+            constant: toBoolean(entry.constant, false),
+            exclude_recursion: toBoolean(entry.excludeRecursion, false),
+            prevent_recursion: toBoolean(entry.preventRecursion, false),
+            delay_until_recursion: toBoolean(entry.delayUntilRecursion, false),
+            sticky,
+            cooldown,
+            delay,
+            ignore_budget: toBoolean(entry.ignoreBudget, false),
+            position: entry.position || 'at_depth',
+            order: toNumber(entry.order, 0),
+            depth: toNumber(entry.depth, 4),
+            scanDepth: toNumber(entry.scanDepth, null),
+            probability: toNumber(entry.probability, 100),
+            useProbability: toBoolean(entry.useProbability, true)
+        };
+    };
 
     const toRegexExportEntry = (script = {}) => {
         const placement = Array.isArray(script.placement)
@@ -1409,6 +1478,10 @@ window.RPHubUtils = {
         const exportedTavernHelper = hasCharTavernHelper ? cloneJsonValue(rawTh, null) : null;
 
         const alternateGreetings = normalizeAlternateGreetings(character.alternate_greetings);
+        const exportedTags = Array.isArray(character.tags)
+            ? character.tags.map(tag => String(tag || '').trim()).filter(Boolean)
+            : [];
+        const exportedCategory = String(character.category || '').trim();
 
         const data = {
             name: character.name,
@@ -1419,10 +1492,12 @@ window.RPHubUtils = {
             first_mes: character.first_mes,
             ...(alternateGreetings.length > 0 ? { alternate_greetings: alternateGreetings } : {}),
             creator_notes: character.creator_notes || 'Exported from RolePlay Hub',
+            ...(exportedTags.length > 0 ? { tags: exportedTags } : {}),
             ...(includeUiTemplates ? { uiTemplates } : {}),
             extensions: {
                 rp_hub_watermark: 'rp-hub',
                 regex_scripts: regexScripts,
+                ...(exportedCategory ? { rp_hub_category: exportedCategory } : {}),
                 ...(includeUiTemplates ? { rp_hub_ui_templates: uiTemplates } : {}),
                 ...(exportedTavernHelper ? { tavern_helper: exportedTavernHelper } : {})
             },

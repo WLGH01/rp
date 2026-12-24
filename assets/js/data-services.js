@@ -584,23 +584,54 @@
     };
 
     const toNonNegativeNumber = (value, fallback = 0) => {
+        if (value === null || value === undefined || value === '') return fallback;
         const number = Number(value);
         return Number.isFinite(number) ? Math.max(0, number) : fallback;
     };
 
-    const createWorldInfoRegex = (pattern) => {
+    const normalizeSelectiveLogicFallback = (value) => {
+        if (typeof value === 'string') {
+            const lower = value.trim().toLowerCase().replace(/[\s-]+/g, '_');
+            if (lower === 'not_all' || lower === '1') return 1;
+            if (lower === 'not_any' || lower === '2') return 2;
+            if (lower === 'and_all' || lower === '3') return 3;
+            return 0;
+        }
+        const num = Number(value);
+        return (num === 1 || num === 2 || num === 3) ? num : 0;
+    };
+
+    const estimateLorebookTokensFallback = (text) => {
+        const raw = String(text || '');
+        if (!raw) return 0;
+        let cjk = 0;
+        let other = 0;
+        for (let i = 0; i < raw.length; i += 1) {
+            const c = raw.charCodeAt(i);
+            if ((c >= 0x4e00 && c <= 0x9fff) || (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x3000 && c <= 0x30ff) || (c >= 0xac00 && c <= 0xd7af) || (c >= 0xff00 && c <= 0xffef)) {
+                cjk += 1;
+            } else {
+                other += 1;
+            }
+        }
+        return Math.max(1, Math.ceil(cjk * 0.75 + other * 0.3));
+    };
+
+    const createWorldInfoRegex = (pattern, { caseSensitive = false } = {}) => {
         let source = String(pattern || '');
-        let flags = 'i';
+        let flags = caseSensitive ? '' : 'i';
+        let hasExplicitFlags = false;
         if (source.startsWith('/') && source.lastIndexOf('/') > 0) {
             const lastSlash = source.lastIndexOf('/');
             const potentialFlags = source.slice(lastSlash + 1);
             if (/^[dgimsuvy]*$/.test(potentialFlags)) {
                 source = source.slice(1, lastSlash);
                 flags = potentialFlags;
+                hasExplicitFlags = true;
             }
         }
         flags = flags.replace(/g/g, '');
-        if (!flags.includes('i')) flags += 'i';
+        if (!hasExplicitFlags && !caseSensitive && !flags.includes('i')) flags += 'i';
         if (/\\[pP]\{/.test(source) && !flags.includes('u')) flags += 'u';
         return new RegExp(source, flags);
     };
@@ -608,15 +639,24 @@
     // 同一段扫描文本要和几千条世界书的关键词逐个比对，小写结果只算一次。
     let lowerCaseCache = { text: '', lower: '' };
     const worldInfoKeyMatchesText = (entry, key, text) => {
+        if (typeof window !== 'undefined' && window.RPHubModules?.lorebook?.worldInfoKeyMatchesText) {
+            return window.RPHubModules.lorebook.worldInfoKeyMatchesText(entry, key, text);
+        }
         const rawKey = String(key || '').trim();
         const rawText = String(text || '');
         if (!rawKey || !rawText) return false;
+        const caseSensitive = Boolean(entry?.caseSensitive);
         if (!entry?.useRegex) {
+            if (entry?.matchWholeWords && /^[A-Za-z0-9_]+(?:[\s-][A-Za-z0-9_]+)*$/.test(rawKey)) {
+                const escaped = rawKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                return new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, caseSensitive ? '' : 'i').test(rawText);
+            }
+            if (caseSensitive) return rawText.includes(rawKey);
             if (lowerCaseCache.text !== rawText) lowerCaseCache = { text: rawText, lower: rawText.toLowerCase() };
             return lowerCaseCache.lower.includes(rawKey.toLowerCase());
         }
         try {
-            return createWorldInfoRegex(rawKey).test(rawText);
+            return createWorldInfoRegex(rawKey, { caseSensitive }).test(rawText);
         } catch (_) {
             console.warn(`Invalid world info regex: ${rawKey}`);
             return false;
@@ -624,49 +664,185 @@
     };
 
     const resolveWorldInfoEntries = (entries, messages, settings = {}, options = {}) => {
+        // 优先委派给 ES Module 引擎（assets/js/modules/lorebook-engine.js），保持单点真相源；
+        // 未加载 ES Module（如纯脚本测试）时走内置完整等价实现。
+        if (typeof window !== 'undefined' && window.RPHubModules?.lorebook?.resolveWorldInfoEntries) {
+            return window.RPHubModules.lorebook.resolveWorldInfoEntries(entries, messages, settings, options);
+        }
+
         const activeEntries = (Array.isArray(entries) ? entries : []).filter(entry => entry?.enabled !== false);
         const chatMessages = Array.isArray(messages) ? messages : [];
-        const random = typeof options.random === 'function' ? options.random : Math.random;
-        const probabilityResults = new Map();
-        const triggerMap = new Map();
-        const scanTexts = new Map();
+        const hasCustomRandom = typeof options.random === 'function';
+        const random = hasCustomRandom ? options.random : Math.random;
+        const messageCount = chatMessages.length;
 
-        const passesProbability = (entry) => {
-            const probability = Math.min(100, toNonNegativeNumber(entry?.probability, 100));
-            if (entry?.useProbability === false || probability >= 100) return true;
-            if (!probabilityResults.has(entry)) {
-                probabilityResults.set(entry, probability > 0 && random() * 100 < probability);
+        const toInt = (val, fb = 0) => Math.floor(toNonNegativeNumber(val, fb));
+        const cleanKeys = (list) => (Array.isArray(list) ? list : []).map(k => String(k || '').trim()).filter(Boolean);
+        const evaluateEntry = (entry, primaryText, secondaryText = primaryText) => {
+            const primaryKeys = cleanKeys(entry?.keys);
+            if (!primaryKeys.length || !primaryText) return null;
+            const matchedPrimary = primaryKeys.filter(key => worldInfoKeyMatchesText(entry, key, primaryText));
+            if (!matchedPrimary.length) return null;
+            const secondaryKeys = cleanKeys(entry?.secondaryKeys);
+            if (secondaryKeys.length > 0 && entry?.selective !== false) {
+                const secTarget = String(secondaryText || '');
+                const matchedSecondary = secondaryKeys.filter(key => worldInfoKeyMatchesText(entry, key, secTarget));
+                const logic = normalizeSelectiveLogicFallback(entry?.selectiveLogic);
+                const passed = logic === 0 ? matchedSecondary.length > 0
+                    : logic === 1 ? matchedSecondary.length < secondaryKeys.length
+                        : logic === 2 ? matchedSecondary.length === 0
+                            : matchedSecondary.length === secondaryKeys.length;
+                if (!passed) return null;
+                return { score: matchedPrimary.length + matchedSecondary.length, matchedKeys: [...new Set([...matchedPrimary, ...matchedSecondary])] };
             }
-            return probabilityResults.get(entry) === true;
+            return { score: matchedPrimary.length, matchedKeys: [...new Set(matchedPrimary)] };
+        };
+        const resolveDepth = (entry) => {
+            const rawScanDepth = toInt(entry?.scanDepth ?? settings?.scanDepth, 0);
+            const maxScanDepth = toInt(settings?.maxDepth, 0);
+            return maxScanDepth > 0 ? Math.min(rawScanDepth, maxScanDepth) : rawScanDepth;
+        };
+        const sliceText = (endLen, depth) => {
+            const d = Math.floor(depth);
+            return d > 0 && endLen > 0
+                ? chatMessages.slice(Math.max(0, endLen - d), endLen).map(m => m?.content || '').join('\n')
+                : '';
+        };
+        const detRandom = (entryIdx, stepLen, salt = '') => {
+            let h = (2166136261 ^ (entryIdx * 16777619) ^ (stepLen * 2246822519)) >>> 0;
+            const s = String(salt || '').slice(0, 64);
+            for (let i = 0; i < s.length; i += 1) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+            return (h >>> 0) / 4294967296;
         };
 
-        activeEntries.forEach(entry => {
-            if (entry.constant) {
-                triggerMap.set(entry, { score: Infinity, matchedKeys: ['常驻 (Constant)'] });
-                return;
+        const hasTimed = activeEntries.some(e => !e.constant && (toInt(e?.sticky, 0) > 0 || toInt(e?.cooldown, 0) > 0));
+        const runStep = (stepLen, timedStates, isHistorical) => {
+            const triggerMap = new Map();
+            const scanTexts = new Map();
+            const probResults = new Map();
+            const getScan = (depth) => {
+                if (!scanTexts.has(depth)) scanTexts.set(depth, sliceText(stepLen, depth));
+                return scanTexts.get(depth);
+            };
+            const passesProb = (entry, idx) => {
+                const prob = Math.min(100, toNonNegativeNumber(entry?.probability, 100));
+                if (entry?.useProbability === false || prob >= 100) return true;
+                if (prob <= 0) return false;
+                if (!probResults.has(entry)) {
+                    const roll = !hasCustomRandom && (isHistorical || hasTimed)
+                        ? detRandom(idx, stepLen, chatMessages[stepLen - 1]?.content)
+                        : random();
+                    probResults.set(entry, roll * 100 < prob);
+                }
+                return probResults.get(entry) === true;
+            };
+            const passesDelay = (entry) => {
+                const delay = toInt(entry?.delay, 0);
+                return delay <= 0 || stepLen >= delay;
+            };
+
+            const newlyTriggered = [];
+            activeEntries.forEach((entry, idx) => {
+                const st = timedStates.get(entry) || { stickyLeft: 0, cooldownLeft: 0 };
+                if (entry.constant) {
+                    if (!passesDelay(entry)) return;
+                    triggerMap.set(entry, { score: Infinity, matchedKeys: ['常驻 (Constant)'], recursiveStep: 0 });
+                    newlyTriggered.push(entry);
+                    return;
+                }
+                if (st.stickyLeft > 0) {
+                    triggerMap.set(entry, { score: 1, matchedKeys: ['粘性延续 (Sticky)'], recursiveStep: 0, sticky: true });
+                    newlyTriggered.push(entry);
+                    return;
+                }
+                if (st.cooldownLeft > 0 || !passesDelay(entry) || entry.delayUntilRecursion) return;
+                const scanDepth = resolveDepth(entry);
+                if (scanDepth === 0 || !cleanKeys(entry.keys).length) return;
+                const scanText = getScan(scanDepth);
+                const match = evaluateEntry(entry, scanText, scanText);
+                if (match && passesProb(entry, idx)) {
+                    triggerMap.set(entry, { ...match, recursiveStep: 0 });
+                    newlyTriggered.push(entry);
+                }
+            });
+
+            const recursiveEnabled = settings?.recursive !== false;
+            const configuredMaxSteps = toInt(settings?.maxRecursionSteps, 3);
+            const maxSteps = recursiveEnabled ? (configuredMaxSteps > 0 ? Math.min(20, configuredMaxSteps) : 10) : 0;
+            let frontier = newlyTriggered;
+            for (let step = 1; step <= maxSteps && frontier.length > 0; step += 1) {
+                const recursionBuffer = frontier.filter(e => !e?.preventRecursion).map(e => String(e?.content || '').trim()).filter(Boolean).join('\n');
+                if (!recursionBuffer) break;
+                const nextFrontier = [];
+                activeEntries.forEach((entry, idx) => {
+                    if (triggerMap.has(entry) || entry.constant || entry.excludeRecursion) return;
+                    const st = timedStates.get(entry) || { stickyLeft: 0, cooldownLeft: 0 };
+                    if (st.cooldownLeft > 0 || !passesDelay(entry)) return;
+                    const scanDepth = resolveDepth(entry);
+                    const chatCtx = scanDepth > 0 ? getScan(scanDepth) : '';
+                    const secCtx = chatCtx ? `${chatCtx}\n${recursionBuffer}` : recursionBuffer;
+                    const match = evaluateEntry(entry, recursionBuffer, secCtx);
+                    if (match && passesProb(entry, idx)) {
+                        triggerMap.set(entry, { score: match.score, matchedKeys: match.matchedKeys.map(k => `${k} (递归#${step})`), recursiveStep: step });
+                        nextFrontier.push(entry);
+                    }
+                });
+                frontier = nextFrontier;
             }
 
-            const rawScanDepth = toNonNegativeNumber(entry.scanDepth ?? settings.scanDepth, 0);
-            const maxScanDepth = toNonNegativeNumber(settings.maxDepth, 0);
-            const scanDepth = maxScanDepth > 0 ? Math.min(rawScanDepth, maxScanDepth) : rawScanDepth;
-            const keys = Array.isArray(entry.keys) ? entry.keys : [];
-            if (scanDepth === 0 || keys.length === 0 || !passesProbability(entry)) return;
-
-            if (!scanTexts.has(scanDepth)) scanTexts.set(scanDepth, chatMessages.slice(-scanDepth).map(message => message?.content || '').join('\n'));
-            const scanText = scanTexts.get(scanDepth);
-            const matchedKeys = keys
-                .map(key => String(key || '').trim())
-                .filter(key => key && worldInfoKeyMatchesText(entry, key, scanText));
-            if (matchedKeys.length > 0) {
-                triggerMap.set(entry, { score: matchedKeys.length, matchedKeys: [...new Set(matchedKeys)] });
+            const prioritized = [...triggerMap.keys()].sort((a, b) => {
+                if (a.constant && !b.constant) return -1;
+                if (!a.constant && b.constant) return 1;
+                return (Number(b.order) || 0) - (Number(a.order) || 0);
+            });
+            const tokenBudget = toInt(settings?.tokenBudget, 0);
+            let usedTokens = 0;
+            let usedBudgetedTokens = 0;
+            const resolvedEntries = [];
+            const budgetDropped = [];
+            for (const entry of prioritized) {
+                const tokens = estimateLorebookTokensFallback(entry.content);
+                if (tokenBudget <= 0 || entry.ignoreBudget) {
+                    usedTokens += tokens;
+                    resolvedEntries.push(entry);
+                } else if (usedBudgetedTokens + tokens <= tokenBudget) {
+                    usedBudgetedTokens += tokens;
+                    usedTokens += tokens;
+                    resolvedEntries.push(entry);
+                } else {
+                    budgetDropped.push({ entry, tokens });
+                    triggerMap.delete(entry);
+                }
             }
-        });
+            return { resolvedEntries, triggerMap, budgetDropped, usedTokens, tokenBudget };
+        };
 
-        const resolvedEntries = [...triggerMap.keys()].sort((a, b) => {
-            if (a.constant && !b.constant) return -1;
-            if (!a.constant && b.constant) return 1;
-            return (b.order || 0) - (a.order || 0);
-        });
+        const timedStates = new Map();
+        if (hasTimed && messageCount > 1) {
+            for (const entry of activeEntries) timedStates.set(entry, { stickyLeft: 0, cooldownLeft: 0 });
+            for (let stepLen = 1; stepLen < messageCount; stepLen += 1) {
+                const res = runStep(stepLen, timedStates, true);
+                const triggeredSet = new Set(res.resolvedEntries);
+                for (const entry of activeEntries) {
+                    if (entry.constant) continue;
+                    const sticky = toInt(entry?.sticky, 0);
+                    const cooldown = toInt(entry?.cooldown, 0);
+                    if (sticky <= 0 && cooldown <= 0) continue;
+                    const st = timedStates.get(entry);
+                    if (st.stickyLeft > 0) {
+                        st.stickyLeft -= 1;
+                        if (st.stickyLeft === 0 && cooldown > 0) st.cooldownLeft = cooldown;
+                    } else if (st.cooldownLeft > 0) {
+                        st.cooldownLeft -= 1;
+                    } else if (triggeredSet.has(entry)) {
+                        if (sticky > 1) st.stickyLeft = sticky - 1;
+                        else if (cooldown > 0) st.cooldownLeft = cooldown;
+                    }
+                }
+            }
+        }
+
+        const finalStep = runStep(messageCount, timedStates, false);
         const groups = {
             system_top: [],
             global_note: [],
@@ -676,13 +852,24 @@
             assistant_top: [],
             at_depth: []
         };
-        resolvedEntries.forEach(entry => {
+        finalStep.resolvedEntries.forEach(entry => {
             const position = Object.prototype.hasOwnProperty.call(groups, entry.position) ? entry.position : 'at_depth';
             groups[position].push(entry);
         });
-        Object.values(groups).forEach(group => group.sort((a, b) => (a.order || 0) - (b.order || 0)));
+        Object.values(groups).forEach(group => group.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0)));
 
-        return { entries: resolvedEntries, groups, triggerMap };
+        return {
+            entries: finalStep.resolvedEntries,
+            groups,
+            triggerMap: finalStep.triggerMap,
+            budgetDropped: finalStep.budgetDropped,
+            stats: {
+                usedTokens: finalStep.usedTokens,
+                tokenBudget: finalStep.tokenBudget,
+                triggeredCount: finalStep.resolvedEntries.length,
+                droppedCount: finalStep.budgetDropped.length
+            }
+        };
     };
 
     const buildContextViewerState = ({
@@ -702,19 +889,19 @@
         const floorInfo = new Map();
         const chatMessages = Array.isArray(postprocessedChatHistory) ? postprocessedChatHistory : [];
         const triggerMap = triggeredEntries instanceof Map ? triggeredEntries : new Map();
-        const scanDepth = toNonNegativeNumber(worldInfoSettings?.scanDepth, 2);
-        const maxScanDepth = toNonNegativeNumber(worldInfoSettings?.maxDepth, 0);
+        const scanDepth = Math.floor(toNonNegativeNumber(worldInfoSettings?.scanDepth, 2));
+        const maxScanDepth = Math.floor(toNonNegativeNumber(worldInfoSettings?.maxDepth, 0));
 
         triggerMap.forEach((data, entry) => {
             if (!data.matchedKeys) return;
-            const rawEntryScanDepth = toNonNegativeNumber(entry.scanDepth ?? scanDepth, 0);
+            const rawEntryScanDepth = Math.floor(toNonNegativeNumber(entry.scanDepth ?? scanDepth, 0));
             const entryScanDepth = maxScanDepth > 0 ? Math.min(rawEntryScanDepth, maxScanDepth) : rawEntryScanDepth;
             const entryStart = Math.max(0, chatMessages.length - entryScanDepth);
 
             data.matchedKeys.forEach(key => {
-                if (key === '常驻 (Constant)') return;
+                if (key === '常驻 (Constant)' || key === '粘性延续 (Sticky)') return;
                 for (let index = entryStart; index < chatMessages.length; index++) {
-                    if (!worldInfoKeyMatchesText(entry, key, chatMessages[index].content)) continue;
+                    if (!worldInfoKeyMatchesText(entry, key, chatMessages[index]?.content || '')) continue;
                     if (!floorInfo.has(key)) floorInfo.set(key, new Set());
                     floorInfo.get(key).add(index + 1);
                 }

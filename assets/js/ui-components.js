@@ -1619,7 +1619,9 @@
             show: Boolean,
             character: { type: Object, required: true },
             editing: Boolean,
-            tab: { type: String, default: 'basic' }
+            tab: { type: String, default: 'basic' },
+            existingCategories: { type: Array, default: () => [] },
+            existingTags: { type: Array, default: () => [] }
         },
         emits: ['close', 'save', 'avatar-upload', 'update:tab', 'update-field'],
         data: () => ({
@@ -1628,11 +1630,43 @@
                 { value: 'description', label: '描述' },
                 { value: 'personality', label: '人设' },
                 { value: 'first_mes', label: '开场白' }
-            ]
+            ],
+            tagDraft: ''
         }),
         methods: {
             updateField(field, value) {
                 this.$emit('update-field', { field, value });
+            },
+            getCharacterTags() {
+                return Array.isArray(this.character?.tags)
+                    ? this.character.tags.map(t => String(t || '').trim()).filter(Boolean)
+                    : [];
+            },
+            addCharacterTag(rawValue) {
+                const raw = String(rawValue ?? this.tagDraft ?? '');
+                const parts = raw.split(/[,，\n#]/).map(s => s.trim().slice(0, 24)).filter(Boolean);
+                if (!parts.length) return;
+                const current = this.getCharacterTags();
+                const seen = new Set(current.map(t => t.toLowerCase()));
+                const next = [...current];
+                for (const tag of parts) {
+                    const key = tag.toLowerCase();
+                    if (!seen.has(key) && next.length < 20) {
+                        seen.add(key);
+                        next.push(tag);
+                    }
+                }
+                this.updateField('tags', next);
+                if (rawValue === undefined) this.tagDraft = '';
+            },
+            removeCharacterTag(tagToRemove) {
+                const target = String(tagToRemove || '').toLowerCase();
+                const next = this.getCharacterTags().filter(t => t.toLowerCase() !== target);
+                this.updateField('tags', next);
+            },
+            hasTag(tag) {
+                const target = String(tag || '').toLowerCase();
+                return this.getCharacterTags().some(t => t.toLowerCase() === target);
             },
             getAlternateGreetings() {
                 return Array.isArray(this.character?.alternate_greetings) ? this.character.alternate_greetings : [];
@@ -1735,6 +1769,51 @@
                                             <button v-if="getCharacterRatingValue() > 0" type="button" @click="updateField('rating', 0)"
                                                 class="text-xs text-gray-400 hover:text-red-500 px-1.5 py-0.5 rounded hover:bg-gray-100 transition-colors">
                                                 清除
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="w-full space-y-2.5 pt-1">
+                                    <div>
+                                        <label class="block text-[10px] font-bold text-gray-400 mb-1 uppercase tracking-wider text-center">角色分组</label>
+                                        <input :value="character.category || ''" @input="updateField('category', $event.target.value)" type="text" maxlength="24"
+                                            placeholder="输入或选择分组（如：奇幻、现代、日常）..."
+                                            class="w-full bg-white border border-gray-200 rounded-xl px-3.5 py-2 text-sm text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none shadow-sm">
+                                        <div v-if="existingCategories && existingCategories.length" class="mt-1.5 flex flex-wrap gap-1 justify-center">
+                                            <button v-for="cat in existingCategories.slice(0, 8)" :key="'ed-cat-' + cat" type="button"
+                                                @click="updateField('category', character.category === cat ? '' : cat)"
+                                                class="px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors"
+                                                :class="character.category === cat
+                                                    ? 'bg-primary-600 text-white border-primary-600'
+                                                    : 'bg-gray-50 text-gray-600 border-gray-200 hover:border-primary-300 hover:text-primary-600'">
+                                                {{ cat }}
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label class="block text-[10px] font-bold text-gray-400 mb-1 uppercase tracking-wider text-center">角色标签</label>
+                                        <div class="flex gap-1.5">
+                                            <input v-model="tagDraft" type="text" maxlength="60"
+                                                @keydown.enter.prevent="addCharacterTag()"
+                                                placeholder="输入标签后回车（支持逗号批量添加）..."
+                                                class="flex-1 bg-white border border-gray-200 rounded-xl px-3 py-1.5 text-xs text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none shadow-sm">
+                                            <button type="button" @click="addCharacterTag()"
+                                                class="px-3 py-1.5 bg-primary-50 text-primary-600 hover:bg-primary-100 border border-primary-200 rounded-xl text-xs font-bold transition-colors shrink-0">
+                                                添加
+                                            </button>
+                                        </div>
+                                        <div v-if="getCharacterTags().length" class="mt-2 flex flex-wrap gap-1.5 justify-center">
+                                            <span v-for="tag in getCharacterTags()" :key="'ed-tag-' + tag"
+                                                class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-primary-50 text-primary-700 border border-primary-200">
+                                                <span>#{{ tag }}</span>
+                                                <button type="button" @click="removeCharacterTag(tag)" class="hover:text-red-500 leading-none" aria-label="移除标签">×</button>
+                                            </span>
+                                        </div>
+                                        <div v-if="existingTags && existingTags.length" class="mt-1.5 flex flex-wrap gap-1 justify-center">
+                                            <button v-for="tag in existingTags.filter(t => !hasTag(t)).slice(0, 10)" :key="'ed-sug-tag-' + tag" type="button"
+                                                @click="addCharacterTag(tag)"
+                                                class="px-2 py-0.5 rounded-full text-[11px] bg-gray-50 text-gray-500 border border-gray-200 hover:border-primary-300 hover:text-primary-600 transition-colors">
+                                                + {{ tag }}
                                             </button>
                                         </div>
                                     </div>
@@ -2151,10 +2230,31 @@
             entry: { type: Object, required: true },
             editing: Boolean,
             keysText: { type: String, default: '' },
+            secondaryKeysText: { type: String, default: '' },
             scopeOptions: { type: Array, default: () => [] },
             positionOptions: { type: Array, default: () => [] }
         },
-        emits: ['close', 'save', 'update-field', 'update-keys'],
+        emits: ['close', 'save', 'update-field', 'update-keys', 'update-secondary-keys'],
+        data: () => ({
+            selectiveLogicOptions: [
+                { value: 0, label: '含任一次级词 (AND ANY)' },
+                { value: 1, label: '不含全部次级词 (NOT ALL)' },
+                { value: 2, label: '不含任一次级词 (NOT ANY)' },
+                { value: 3, label: '含全部次级词 (AND ALL)' }
+            ]
+        }),
+        computed: {
+            hasAdvancedConfig() {
+                const e = this.entry || {};
+                return Boolean(
+                    (Array.isArray(e.secondaryKeys) && e.secondaryKeys.length > 0)
+                    || e.caseSensitive || e.matchWholeWords
+                    || e.excludeRecursion || e.preventRecursion || e.delayUntilRecursion
+                    || Number(e.sticky) > 0 || Number(e.cooldown) > 0 || Number(e.delay) > 0
+                    || e.ignoreBudget
+                );
+            }
+        },
         methods: {
             updateField(field, value) {
                 this.$emit('update-field', { field, value });
@@ -2162,9 +2262,14 @@
             updateNumber(field, value) {
                 this.updateField(field, value === '' ? '' : Number(value));
             },
+            updateNonNegInt(field, value) {
+                const n = Number(value);
+                this.updateField(field, Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
+            },
             updateRegexMode(checked) {
                 this.updateField('useRegex', checked);
                 this.$emit('update-keys', this.keysText);
+                this.$emit('update-secondary-keys', this.secondaryKeysText);
             }
         },
         template: `
@@ -2182,7 +2287,7 @@
                         </div>
                     </modal-header>
 
-                    <div class="flex-1 p-6 space-y-6 bg-gray-50/30 overflow-y-auto custom-scrollbar">
+                    <div class="flex-1 p-6 space-y-5 bg-gray-50/30 overflow-y-auto custom-scrollbar">
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
                             <div class="space-y-4">
                                 <div>
@@ -2258,13 +2363,98 @@
                             </div>
                         </div>
 
+                        <!-- 高阶触发配置：次级关键词 / 递归扫描 / 定时效果 / 预算 -->
+                        <details :open="hasAdvancedConfig" class="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden">
+                            <summary class="px-4 py-3 text-xs font-bold text-gray-700 cursor-pointer select-none flex items-center justify-between hover:bg-gray-50/80 transition-colors">
+                                <span class="flex items-center gap-2">
+                                    <span>高阶触发（次级词 · 递归 · 粘性/冷却/延迟 · 预算）</span>
+                                    <span v-if="hasAdvancedConfig" class="px-1.5 py-0.5 rounded-md bg-primary-50 text-primary-600 text-[10px] font-bold">已启用</span>
+                                </span>
+                                <span class="text-[11px] font-normal text-gray-400">展开 / 收起</span>
+                            </summary>
+                            <div class="px-4 pb-4 pt-3 border-t border-gray-100 space-y-4 text-xs">
+                                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <div>
+                                        <label class="block font-bold text-gray-500 uppercase tracking-wide mb-1.5">次级关键词 (Secondary Keys)</label>
+                                        <input :value="secondaryKeysText" @input="$emit('update-secondary-keys', $event.target.value)" type="text"
+                                            class="w-full bg-gray-50/70 border border-gray-200 rounded-xl px-3 py-2 text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none text-xs"
+                                            placeholder="逗号分隔，配合次级逻辑过滤">
+                                        <div v-if="entry.secondaryKeys && entry.secondaryKeys.length" class="mt-1.5 flex flex-wrap gap-1">
+                                            <span v-for="(sKey, sIdx) in entry.secondaryKeys" :key="'wi-skey-' + sIdx + '-' + sKey"
+                                                class="inline-flex items-center rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700">
+                                                {{ sKey }}
+                                            </span>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <div class="flex items-center justify-between mb-1.5">
+                                            <label class="block font-bold text-gray-500 uppercase tracking-wide">次级过滤逻辑</label>
+                                            <label class="inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer select-none"
+                                                :class="entry.selective !== false ? 'text-primary-600' : 'text-gray-400'">
+                                                <input type="checkbox" :checked="entry.selective !== false" @change="updateField('selective', $event.target.checked)" class="accent-primary-600">
+                                                <span>启用次级过滤</span>
+                                            </label>
+                                        </div>
+                                        <custom-select :model-value="entry.selectiveLogic ?? 0" @update:modelValue="updateField('selectiveLogic', Number($event))"
+                                            :options="selectiveLogicOptions"
+                                            button-class="bg-white text-xs focus:ring-4 focus:ring-primary-500/10" menu-class="text-xs"></custom-select>
+                                    </div>
+                                </div>
+
+                                <div class="grid grid-cols-3 gap-3">
+                                    <div>
+                                        <label class="block text-gray-500 font-semibold mb-1" title="触发后持续激活的轮数（0=仅本轮）">粘性 Sticky</label>
+                                        <input type="number" min="0" max="99" :value="entry.sticky || 0" @input="updateNonNegInt('sticky', $event.target.value)"
+                                            class="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs focus:ring-2 focus:ring-primary-500 focus:outline-none" placeholder="0">
+                                    </div>
+                                    <div>
+                                        <label class="block text-gray-500 font-semibold mb-1" title="激活结束后暂停触发的冷却轮数">冷却 Cooldown</label>
+                                        <input type="number" min="0" max="99" :value="entry.cooldown || 0" @input="updateNonNegInt('cooldown', $event.target.value)"
+                                            class="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs focus:ring-2 focus:ring-primary-500 focus:outline-none" placeholder="0">
+                                    </div>
+                                    <div>
+                                        <label class="block text-gray-500 font-semibold mb-1" title="至少达到该消息数后才允许触发">延迟 Delay</label>
+                                        <input type="number" min="0" max="999" :value="entry.delay || 0" @input="updateNonNegInt('delay', $event.target.value)"
+                                            class="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs focus:ring-2 focus:ring-primary-500 focus:outline-none" placeholder="0">
+                                    </div>
+                                </div>
+
+                                <div class="flex flex-wrap gap-2 pt-1">
+                                    <label :class="['inline-flex items-center gap-1.5 cursor-pointer px-2.5 py-1.5 border rounded-lg transition-all select-none', entry.excludeRecursion ? 'bg-primary-50 border-primary-200 text-primary-700 font-semibold' : 'bg-gray-50 border-gray-200 text-gray-600']" title="禁止被其他世界书条目的正文递归触发">
+                                        <input type="checkbox" :checked="entry.excludeRecursion" @change="updateField('excludeRecursion', $event.target.checked)" class="accent-primary-600">
+                                        <span>不可被递归</span>
+                                    </label>
+                                    <label :class="['inline-flex items-center gap-1.5 cursor-pointer px-2.5 py-1.5 border rounded-lg transition-all select-none', entry.preventRecursion ? 'bg-primary-50 border-primary-200 text-primary-700 font-semibold' : 'bg-gray-50 border-gray-200 text-gray-600']" title="本条目的正文不用于触发其他条目">
+                                        <input type="checkbox" :checked="entry.preventRecursion" @change="updateField('preventRecursion', $event.target.checked)" class="accent-primary-600">
+                                        <span>不触发递归</span>
+                                    </label>
+                                    <label :class="['inline-flex items-center gap-1.5 cursor-pointer px-2.5 py-1.5 border rounded-lg transition-all select-none', entry.delayUntilRecursion ? 'bg-primary-50 border-primary-200 text-primary-700 font-semibold' : 'bg-gray-50 border-gray-200 text-gray-600']" title="跳过聊天首轮扫描，仅在递归阶段评估">
+                                        <input type="checkbox" :checked="entry.delayUntilRecursion" @change="updateField('delayUntilRecursion', $event.target.checked)" class="accent-primary-600">
+                                        <span>仅递归触发</span>
+                                    </label>
+                                    <label :class="['inline-flex items-center gap-1.5 cursor-pointer px-2.5 py-1.5 border rounded-lg transition-all select-none', entry.caseSensitive ? 'bg-primary-50 border-primary-200 text-primary-700 font-semibold' : 'bg-gray-50 border-gray-200 text-gray-600']">
+                                        <input type="checkbox" :checked="entry.caseSensitive" @change="updateField('caseSensitive', $event.target.checked)" class="accent-primary-600">
+                                        <span>区分大小写</span>
+                                    </label>
+                                    <label :class="['inline-flex items-center gap-1.5 cursor-pointer px-2.5 py-1.5 border rounded-lg transition-all select-none', entry.matchWholeWords ? 'bg-primary-50 border-primary-200 text-primary-700 font-semibold' : 'bg-gray-50 border-gray-200 text-gray-600']">
+                                        <input type="checkbox" :checked="entry.matchWholeWords" @change="updateField('matchWholeWords', $event.target.checked)" class="accent-primary-600">
+                                        <span>全词匹配</span>
+                                    </label>
+                                    <label :class="['inline-flex items-center gap-1.5 cursor-pointer px-2.5 py-1.5 border rounded-lg transition-all select-none', entry.ignoreBudget ? 'bg-primary-50 border-primary-200 text-primary-700 font-semibold' : 'bg-gray-50 border-gray-200 text-gray-600']" title="触发后不受全局 Token 预算上限裁剪">
+                                        <input type="checkbox" :checked="entry.ignoreBudget" @change="updateField('ignoreBudget', $event.target.checked)" class="accent-primary-600">
+                                        <span>忽略预算上限</span>
+                                    </label>
+                                </div>
+                            </div>
+                        </details>
+
                         <div>
                             <label class="block text-xs font-bold text-gray-500 uppercase tracking-wide mb-1.5 flex justify-between">
                                 <span>内容</span>
                                 <span class="text-[10px] font-normal normal-case bg-gray-100 px-1.5 rounded text-gray-500">{{ (entry.content || '').length }} 字符</span>
                             </label>
-                            <textarea :value="entry.content" @input="updateField('content', $event.target.value)" rows="12"
-                                class="w-full bg-white border border-gray-200 rounded-xl px-4 py-3 text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none text-sm shadow-inner leading-relaxed resize-y min-h-[260px]" placeholder="在此输入世界书条目的具体内容..."></textarea>
+                            <textarea :value="entry.content" @input="updateField('content', $event.target.value)" rows="10"
+                                class="w-full bg-white border border-gray-200 rounded-xl px-4 py-3 text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none text-sm shadow-inner leading-relaxed resize-y min-h-[220px]" placeholder="在此输入世界书条目的具体内容..."></textarea>
                         </div>
                     </div>
 
@@ -4534,6 +4724,11 @@
                     </div>
 
                     <div class="absolute bottom-0 left-0 right-0 p-3 z-10">
+                        <div v-if="char.category || (char.tags && char.tags.length)" class="flex flex-wrap items-center gap-1 mb-1">
+                            <span v-if="char.category" class="px-1.5 py-0.5 bg-primary-500/80 backdrop-blur-md text-white text-[9px] font-semibold rounded border border-white/20 max-w-[90px] truncate">{{ char.category }}</span>
+                            <span v-for="tag in (char.tags || []).slice(0, 1)" :key="'m-tag-' + tag" class="px-1.5 py-0.5 bg-black/40 backdrop-blur-md text-white/90 text-[9px] rounded border border-white/15 max-w-[80px] truncate">#{{ tag }}</span>
+                            <span v-if="(char.tags || []).length > 1" class="px-1 py-0.5 bg-black/35 text-white/80 text-[8px] rounded">+{{ char.tags.length - 1 }}</span>
+                        </div>
                         <h3 class="character-card-name text-white font-bold text-sm truncate mb-2 drop-shadow-md" :title="char.name">{{ char.name }}</h3>
                         <div v-if="!batchMode" class="flex flex-col gap-1.5">
                             <div class="flex flex-wrap items-center gap-1">
@@ -4590,6 +4785,11 @@
                         </div>
 
                         <div class="absolute bottom-0 left-0 p-4 w-full">
+                            <div v-if="char.category || (char.tags && char.tags.length)" class="flex flex-wrap items-center gap-1.5 mb-1.5">
+                                <span v-if="char.category" class="px-2 py-0.5 bg-primary-500/80 backdrop-blur-md text-white text-[10px] font-semibold rounded-md border border-white/20 max-w-[120px] truncate">{{ char.category }}</span>
+                                <span v-for="tag in (char.tags || []).slice(0, 3)" :key="'d-tag-' + tag" class="px-2 py-0.5 bg-black/40 backdrop-blur-md text-white/90 text-[10px] rounded-md border border-white/15 max-w-[100px] truncate">#{{ tag }}</span>
+                                <span v-if="(char.tags || []).length > 3" class="px-1.5 py-0.5 bg-black/35 text-white/80 text-[10px] rounded-md">+{{ char.tags.length - 3 }}</span>
+                            </div>
                             <h3 class="text-xl font-bold text-white mb-1.5 truncate drop-shadow-lg">{{ char.name }}</h3>
                             <div class="flex items-center justify-between gap-2 flex-wrap">
                                 <div class="flex items-center gap-2">
@@ -4837,7 +5037,15 @@
             const guardClick = event => {
                 if (performance.now() < suppressClickUntil) { event.preventDefault(); event.stopPropagation(); }
             };
-            return { focused, visibleItems, busy, opening, importing, stageRef, dragging, buttonColors, syncButtonColors, move, focusCard, onKeydown, beginDrag, updateDrag, endDrag, guardClick };
+            const isDeckCardFavorite = (card) => {
+                const mod = window.RPHubModules?.characterTaxonomy;
+                if (mod?.isCharacterFavorited) return mod.isCharacterFavorited(card);
+                const favTime = Number(card?.favoriteAt);
+                if (Number.isFinite(favTime) && favTime > 0) return true;
+                if (card?.favoriteAt === 0 || card?.favoriteAt === null) return false;
+                return Boolean(card?.isFavorite === true || card?.favorite === true);
+            };
+            return { focused, visibleItems, busy, opening, importing, stageRef, dragging, buttonColors, syncButtonColors, move, focusCard, onKeydown, beginDrag, updateDrag, endDrag, guardClick, isDeckCardFavorite };
         },
         template: `
             <section class="character-deck" role="region" aria-roledescription="轮播" aria-label="角色卡浏览"
@@ -4857,7 +5065,7 @@
                             class="character-deck__item" :class="{ 'is-focused': item.depth < 0.5 }"
                             :style="{ '--deck-offset': item.position, '--deck-depth': item.depth, zIndex: 100 - Math.round(item.depth * 10) }">
                             <character-card :char="item.char" mobile deck :active="activeId === item.char.uuid"
-                                :loading="loadingIndex === item.originalIndex" :favorite="Number(item.char.favoriteAt) > 0"
+                                :loading="loadingIndex === item.originalIndex" :favorite="isDeckCardFavorite(item.char)"
                                 :rating="Number(item.char.rating) || 0"
                                 :world-info-count="worldInfoCount(item.char)" :regex-count="regexCount(item.char)"
                                 :inert="item.offset !== 0" :aria-hidden="item.offset !== 0"

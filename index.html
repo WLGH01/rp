@@ -10,8 +10,15 @@
     <!-- 服务端 API 根路径 -->
     <meta name="rphub-sync-api" content="/api">
     <title>RP Hub</title>
-    <!-- GitHub Pages rebuild marker for CSS-only animation update. -->
-    <!-- <link rel="icon" href="logo.jpg" type="image/jpeg"> -->
+    <link rel="manifest" href="manifest.webmanifest">
+    <meta name="theme-color" content="#2563eb" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="RP-Hub">
+    <link rel="icon" href="assets/icons/icon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="assets/icons/icon-192.png">
     <!-- 全部第三方资源已固化到 assets/vendor/，离线可用，不访问任何远程 CDN。 -->
     <link href="assets/vendor/fonts/lora.css" rel="stylesheet">
     <script defer data-workspace src="assets/js/server-client.js"></script>
@@ -1659,6 +1666,14 @@
                                         d="M6 18L18 6M6 6l12 12"></path>
                                 </svg>
                             </button>
+                            <button @click="openBatchTaxonomyModal" :disabled="selectedCharacterIndices.size === 0"
+                                class="relative p-2.5 bg-primary-600 text-white rounded-xl shadow-sm active:scale-95 transition-all disabled:opacity-50"
+                                title="批量分组/标签">
+                                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                        d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"></path>
+                                </svg>
+                            </button>
                             <button @click="batchDeleteCharacters" :disabled="selectedCharacterIndices.size === 0"
                                 class="relative p-2.5 bg-red-600 text-white rounded-xl shadow-sm active:scale-95 transition-all disabled:opacity-50"
                                 title="确认删除">
@@ -1742,12 +1757,90 @@
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
                             </svg>
                         </button>
+                        <button @click="openBatchTaxonomyModal" :disabled="selectedCharacterIndices.size === 0"
+                            class="relative px-3 py-2.5 bg-primary-600 hover:bg-primary-700 text-white rounded-xl shadow-sm active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5 text-xs font-bold"
+                            title="批量分组与标签">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                    d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"></path>
+                            </svg>
+                            <span>分组/标签</span>
+                        </button>
                         <button @click="batchDeleteCharacters" :disabled="selectedCharacterIndices.size === 0"
                             class="relative p-2.5 bg-red-600 text-white rounded-xl shadow-sm active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                             title="确认删除" :aria-label="'确认删除 ' + selectedCharacterIndices.size + ' 张角色卡'">
                             <svg class="w-5 h-5" fill="none" stroke="currentColor"><use href="#icon-delete"></use></svg>
                             <span v-if="selectedCharacterIndices.size > 0"
                                 class="absolute -top-1 -right-1 bg-white text-red-600 text-[10px] font-bold px-1.5 py-0.5 rounded-full border border-red-200 shadow-sm leading-none">{{ selectedCharacterIndices.size }}</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Category & Tag Filter Bar -->
+                <div v-if="characters.length > 0 && (characterTaxonomy.categories.length > 0 || characterTaxonomy.tags.length > 0 || characterTaxonomy.favoriteCount > 0)"
+                    class="mb-4 space-y-2">
+                    <div class="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                        <button type="button" @click="characterCategoryFilter = ''; characterFavoritesOnly = false"
+                            class="px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all shrink-0"
+                            :class="!characterCategoryFilter && !characterFavoritesOnly
+                                ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
+                                : 'bg-white/80 text-gray-600 border-gray-200 hover:border-primary-300'">
+                            全部 <span class="opacity-75 ml-0.5">{{ characterTaxonomy.totalCount }}</span>
+                        </button>
+                        <button v-if="characterTaxonomy.favoriteCount > 0" type="button"
+                            @click="characterFavoritesOnly = !characterFavoritesOnly"
+                            class="px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all shrink-0 inline-flex items-center gap-1"
+                            :class="characterFavoritesOnly
+                                ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
+                                : 'bg-white/80 text-gray-600 border-gray-200 hover:border-amber-300'">
+                            <span>★ 收藏</span>
+                            <span class="opacity-75">{{ characterTaxonomy.favoriteCount }}</span>
+                        </button>
+                        <button v-for="cat in characterTaxonomy.categories" :key="'cat-tab-' + cat.name" type="button"
+                            @click="characterCategoryFilter = characterCategoryFilter === cat.name ? '' : cat.name"
+                            class="px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all shrink-0"
+                            :class="characterCategoryFilter === cat.name
+                                ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
+                                : 'bg-white/80 text-gray-600 border-gray-200 hover:border-primary-300'">
+                            {{ cat.name }} <span class="opacity-75 ml-0.5">{{ cat.count }}</span>
+                        </button>
+                        <button v-if="characterTaxonomy.categories.length > 0 && characterTaxonomy.uncategorizedCount > 0" type="button"
+                            @click="characterCategoryFilter = characterCategoryFilter === '__uncategorized__' ? '' : '__uncategorized__'"
+                            class="px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all shrink-0"
+                            :class="characterCategoryFilter === '__uncategorized__'
+                                ? 'bg-gray-700 text-white border-gray-700 shadow-sm'
+                                : 'bg-white/80 text-gray-500 border-gray-200 hover:border-gray-300'">
+                            未分组 <span class="opacity-75 ml-0.5">{{ characterTaxonomy.uncategorizedCount }}</span>
+                        </button>
+                        <button v-if="characterTaxonomy.tags.length > 0" type="button"
+                            @click="showCharacterTagFilterBar = !showCharacterTagFilterBar"
+                            class="px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all shrink-0 inline-flex items-center gap-1 ml-auto"
+                            :class="showCharacterTagFilterBar || characterSelectedTags.length > 0
+                                ? 'bg-primary-50 text-primary-700 border-primary-200'
+                                : 'bg-white/80 text-gray-600 border-gray-200 hover:border-primary-300'">
+                            <span># 标签</span>
+                            <span v-if="characterSelectedTags.length > 0" class="px-1.5 py-0.2 rounded-full bg-primary-600 text-white text-[10px]">{{ characterSelectedTags.length }}</span>
+                        </button>
+                        <button v-if="hasActiveCharacterFilters" type="button" @click="clearCharacterFilters"
+                            class="px-2.5 py-1.5 rounded-xl text-xs font-semibold text-gray-500 hover:text-red-500 hover:bg-red-50 transition-colors shrink-0">
+                            重置
+                        </button>
+                    </div>
+                    <div v-if="characterTaxonomy.tags.length > 0 && (showCharacterTagFilterBar || characterSelectedTags.length > 0)"
+                        class="flex flex-wrap items-center gap-1.5 px-3 py-2 bg-white/75 backdrop-blur-sm border border-gray-200 rounded-2xl shadow-sm">
+                        <button v-if="characterSelectedTags.length > 1" type="button"
+                            @click="characterTagMatchMode = characterTagMatchMode === 'all' ? 'any' : 'all'"
+                            class="px-2 py-1 rounded-lg text-[11px] font-bold bg-gray-100 text-gray-600 hover:bg-gray-200 transition-colors mr-1"
+                            title="切换多标签匹配逻辑">
+                            {{ characterTagMatchMode === 'all' ? '满足全部 (AND)' : '满足任一 (OR)' }}
+                        </button>
+                        <button v-for="tag in characterTaxonomy.tags" :key="'filter-tag-' + tag.key" type="button"
+                            @click="toggleCharacterTagFilter(tag.name)"
+                            class="px-2.5 py-1 rounded-full text-xs font-medium border transition-all"
+                            :class="isCharacterTagSelected(tag.name)
+                                ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
+                                : 'bg-gray-50 text-gray-600 border-gray-200 hover:border-primary-300 hover:text-primary-600'">
+                            #{{ tag.name }} <span class="opacity-70 text-[10px]">{{ tag.count }}</span>
                         </button>
                     </div>
                 </div>
@@ -1763,11 +1856,11 @@
                         </svg>
                     </div>
                     <h3 class="text-xl font-bold text-gray-800 mb-2">未找到匹配的角色卡</h3>
-                    <p class="text-gray-500 max-w-xs mx-auto mb-6">尝试更换检索关键词，或者创作一个属于你的角色卡！</p>
+                    <p class="text-gray-500 max-w-xs mx-auto mb-6">尝试更换检索关键词、分组或标签筛选，或者创作一个属于你的角色卡！</p>
                     <div class="flex flex-col md:flex-row gap-3 justify-center">
-                        <button v-if="characterSearchQuery" @click="characterSearchQuery = ''"
+                        <button v-if="hasActiveCharacterFilters" @click="clearCharacterFilters"
                             class="px-6 py-2.5 bg-gray-100 text-gray-700 rounded-xl font-bold hover:bg-gray-200 transition-colors">
-                            清除检索
+                            清除全部筛选
                         </button>
                         <button @click="currentView = 'generator'"
                             class="px-6 py-2.5 bg-primary-50 text-primary-600 rounded-xl font-bold hover:bg-primary-100 transition-colors flex items-center justify-center">
@@ -4335,6 +4428,37 @@
                                 </div>
                             </div>
 
+                            <!-- 桌面 / 手机应用安装（PWA） -->
+                            <div class="pt-6 border-t border-gray-100 mt-6">
+                                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                                    <div>
+                                        <h4 class="settings-section-heading !mb-0">
+                                            <svg class="w-4 h-4 mr-2 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                    d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z">
+                                                </path>
+                                            </svg>
+                                            应用安装与离线壳（PWA）
+                                        </h4>
+                                        <p class="mt-2 text-xs text-gray-400 leading-relaxed">
+                                            支持将 RP-Hub 添加到手机主屏幕或电脑桌面，以全屏独立应用运行，并由 Service Worker 缓存本地静态资源加快复访加载。
+                                        </p>
+                                    </div>
+                                    <div class="flex items-center gap-2 shrink-0">
+                                        <span v-if="pwaState.standalone" class="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold">
+                                            已以独立应用运行
+                                        </span>
+                                        <button v-else-if="pwaState.canInstall" type="button" @click="installPwaApp"
+                                            class="px-4 py-2 rounded-xl bg-primary-600 hover:bg-primary-700 text-white text-xs font-bold shadow-sm transition-all active:scale-95">
+                                            安装为应用
+                                        </button>
+                                        <span v-else class="px-3 py-1.5 rounded-xl bg-gray-100 text-gray-500 border border-gray-200 text-xs font-medium">
+                                            {{ pwaState.offlineReady ? '离线壳已就绪 · 可从浏览器菜单添加到主屏幕' : (pwaState.registered ? '正在准备离线缓存...' : '在 HTTPS 或 localhost 下可安装') }}
+                                        </span>
+                                    </div>
+                                </div>
+                            </div>
+
                             <!-- 历史图缓存：条数上限（第 79 条） -->
                             <div class="pt-6 border-t border-gray-100 mt-6">
                                 <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4">
@@ -5877,6 +6001,38 @@
                                         <input id="worldinfo-max-depth" type="range" v-model.number="worldInfoSettings.maxDepth" min="0" max="50" step="1"
                                             class="compact-range w-full h-1.5 bg-primary-100 rounded-lg appearance-none cursor-pointer accent-primary-500">
                                     </div>
+                                    <!-- Recursive Scanning -->
+                                    <div class="flex items-center justify-between gap-3 pt-1">
+                                        <div>
+                                            <div class="font-semibold text-gray-700">递归扫描</div>
+                                            <div class="text-xs text-gray-400">允许已触发条目的内容继续触发关联条目</div>
+                                        </div>
+                                        <label class="relative inline-flex items-center cursor-pointer shrink-0">
+                                            <input type="checkbox" v-model="worldInfoSettings.recursive" class="settings-toggle-input sr-only">
+                                            <div class="settings-toggle"></div>
+                                        </label>
+                                    </div>
+                                    <!-- Max Recursion Steps -->
+                                    <div :class="{ 'opacity-50 pointer-events-none': !worldInfoSettings.recursive }">
+                                        <div class="flex justify-between items-center mb-2">
+                                            <label for="worldinfo-max-recursion" class="font-semibold text-gray-700">最大递归步数</label>
+                                            <span class="text-xs font-mono font-bold text-gray-600 bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-1 whitespace-nowrap">{{ worldInfoSettings.maxRecursionSteps === 0 ? '自动' : worldInfoSettings.maxRecursionSteps }}</span>
+                                        </div>
+                                        <input id="worldinfo-max-recursion" type="range" v-model.number="worldInfoSettings.maxRecursionSteps" min="0" max="10" step="1"
+                                            class="compact-range w-full h-1.5 bg-primary-100 rounded-lg appearance-none cursor-pointer accent-primary-500">
+                                    </div>
+                                    <!-- Token Budget -->
+                                    <div class="md:col-span-2 pt-1 border-t border-gray-100">
+                                        <div class="flex flex-wrap justify-between items-center gap-2 mb-2">
+                                            <div>
+                                                <label for="worldinfo-token-budget" class="font-semibold text-gray-700">Token 预算上限</label>
+                                                <span class="ml-2 text-xs text-gray-400">0 表示不限制，超出后按顺序优先截断</span>
+                                            </div>
+                                            <input id="worldinfo-token-budget" type="number" min="0" max="128000" step="256"
+                                                v-model.number="worldInfoSettings.tokenBudget"
+                                                class="w-28 bg-white border border-gray-200 rounded-lg px-2.5 py-1 text-xs font-mono font-bold text-gray-700 text-right focus:ring-2 focus:ring-primary-500 focus:outline-none">
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -5900,6 +6056,9 @@
                                         :class="entry.scope === 'global' ? 'meta-badge--global' : 'meta-badge--bound'">
                                         {{ entry.scope === 'global' ? '全局' : '绑定' }}
                                     </span>
+                                    <span v-if="entry.constant" class="meta-badge meta-badge--desktop bg-emerald-50 text-emerald-700 border-emerald-200">常驻</span>
+                                    <span v-if="entry.secondaryKeys && entry.secondaryKeys.length" class="meta-badge meta-badge--desktop bg-amber-50 text-amber-700 border-amber-200">次级词</span>
+                                    <span v-if="entry.sticky || entry.cooldown || entry.delay" class="meta-badge meta-badge--desktop bg-indigo-50 text-indigo-700 border-indigo-200">定时</span>
                                 </div>
                             </div>
                         </div>
@@ -5975,9 +6134,61 @@
             @clear="clearBatchImportFiles" @skip-duplicates="batchImportSkipDuplicates = $event"></batch-import-character-modal>
 
         <character-editor-modal :show="showCharacterEditor" :character="editingCharacter.data"
-            :editing="editingCharacter.id !== undefined" :tab="editorTab" @close="closeCharacterEditor"
+            :editing="editingCharacter.id !== undefined" :tab="editorTab"
+            :existing-categories="existingCharacterCategories"
+            :existing-tags="existingCharacterTags"
+            @close="closeCharacterEditor"
             @save="saveCharacter" @avatar-upload="handleAvatarUpload" @update:tab="editorTab = $event"
             @update-field="editingCharacter.data[$event.field] = $event.value"></character-editor-modal>
+
+        <!-- Batch Character Taxonomy Modal -->
+        <div v-if="showBatchTaxonomyModal" @click.self="showBatchTaxonomyModal = false"
+            class="fixed inset-0 z-[85] bg-black/45 backdrop-blur-sm flex items-center justify-center p-4">
+            <div class="bg-white rounded-2xl border border-gray-200 shadow-2xl w-full max-w-md overflow-hidden">
+                <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between bg-gray-50/80">
+                    <div>
+                        <h3 class="text-base font-bold text-gray-800">批量设置分组与标签</h3>
+                        <p class="text-xs text-gray-500">已选中 {{ selectedCharacterIndices.size }} 张角色卡</p>
+                    </div>
+                    <button type="button" @click="showBatchTaxonomyModal = false" class="p-1.5 text-gray-400 hover:text-gray-600 rounded-lg">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                    </button>
+                </div>
+                <div class="p-5 space-y-4 text-sm">
+                    <div class="space-y-2">
+                        <label class="inline-flex items-center gap-2 font-semibold text-gray-700 cursor-pointer">
+                            <input type="checkbox" v-model="batchTaxonomyForm.setCategory" class="accent-primary-600">
+                            <span>统一修改分组（留空表示移出分组）</span>
+                        </label>
+                        <input v-if="batchTaxonomyForm.setCategory" v-model="batchTaxonomyForm.category" type="text" maxlength="24"
+                            placeholder="输入目标分组名称..."
+                            class="w-full bg-white border border-gray-200 rounded-xl px-3.5 py-2 text-sm focus:ring-2 focus:ring-primary-500 focus:outline-none">
+                        <div v-if="batchTaxonomyForm.setCategory && existingCharacterCategories.length" class="flex flex-wrap gap-1.5">
+                            <button v-for="cat in existingCharacterCategories.slice(0, 8)" :key="'bt-cat-' + cat" type="button"
+                                @click="batchTaxonomyForm.category = cat"
+                                class="px-2 py-0.5 rounded-full text-xs border transition-colors"
+                                :class="batchTaxonomyForm.category === cat ? 'bg-primary-600 text-white border-primary-600' : 'bg-gray-50 text-gray-600 border-gray-200 hover:border-primary-300'">
+                                {{ cat }}
+                            </button>
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-gray-500 uppercase mb-1.5">批量追加标签（逗号分隔）</label>
+                        <input v-model="batchTaxonomyForm.addTagsText" type="text" placeholder="例如：奇幻, 热门"
+                            class="w-full bg-white border border-gray-200 rounded-xl px-3.5 py-2 text-sm focus:ring-2 focus:ring-primary-500 focus:outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-gray-500 uppercase mb-1.5">批量移除标签（逗号分隔）</label>
+                        <input v-model="batchTaxonomyForm.removeTagsText" type="text" placeholder="例如：待整理"
+                            class="w-full bg-white border border-gray-200 rounded-xl px-3.5 py-2 text-sm focus:ring-2 focus:ring-primary-500 focus:outline-none">
+                    </div>
+                </div>
+                <div class="px-5 py-3.5 border-t border-gray-100 bg-gray-50/80 flex justify-end gap-2">
+                    <button type="button" @click="showBatchTaxonomyModal = false" class="modal-secondary-button">取消</button>
+                    <button type="button" @click="applyBatchCharacterTaxonomy" class="modal-primary-button">应用到所选</button>
+                </div>
+            </div>
+        </div>
 
         <preset-editor-modal :show="showPresetEditor" :preset="editingPreset.data"
             :editing="editingPreset.id !== undefined" :role-options="presetRoleOptions"
@@ -6024,10 +6235,12 @@
 
         <world-info-editor-modal :show="showWorldInfoEditor" :entry="editingWorldInfo.data"
             :editing="editingWorldInfo.id !== undefined" :keys-text="worldInfoKeysText"
+            :secondary-keys-text="worldInfoSecondaryKeysText"
             :scope-options="scopeOptions" :position-options="worldInfoPositionOptions"
             @close="showWorldInfoEditor = false" @save="saveWorldInfo"
             @update-field="editingWorldInfo.data[$event.field] = $event.value"
-            @update-keys="updateEditingWorldInfoKeys"></world-info-editor-modal>
+            @update-keys="updateEditingWorldInfoKeys"
+            @update-secondary-keys="updateEditingWorldInfoSecondaryKeys"></world-info-editor-modal>
 
         <memory-citation-modal :items="memoryCitationItems" @close="memoryCitationNos = []"></memory-citation-modal>
 
