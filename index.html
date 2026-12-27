@@ -114,6 +114,7 @@
             :memory-processing="isAnyMemoryProcessing"
             :ui-template-running="uiTemplateUpdateStatus.state === 'running'" :user="user"
             @update:current-view="currentView = $event"
+            @prepare-square="prepareSquare"
             @close="closeNavigation"></app-navigation>
 
         <div class="app-main flex-1 flex flex-col h-full overflow-hidden bg-gray-50 relative" :inert="isNavigationOpen">
@@ -1930,7 +1931,7 @@
                     loading-text="加载万相广场中..." @menu="toggleNavigation" @load="onSquareLoad">
                 </embedded-view-content>
                 <div v-if="squareWaiting" class="square-status" role="status">
-                    <span>还未收到广场响应</span>
+                    <span>广场加载时间较长</span>
                     <button type="button" @click="startSquareLoad">重新加载</button>
                     <button type="button" @click="squareWaiting = false" v-if="!isSquareLoading">收起</button>
                 </div>

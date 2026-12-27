@@ -883,7 +883,7 @@ export default {
                     <span>共 {{ filteredCount }} 条</span>
                 </div>
                 <template v-if="records.length > 0">
-                    <ol class="list-card">
+                    <ol class="list-card usage-list">
                         <template v-for="item in groupedRecords" :key="item.record.id">
                             <li v-if="item.dayDivider" class="usage-day-divider">
                                 <span>{{ item.dayDivider }}</span>
@@ -917,12 +917,18 @@ export default {
                                 <dl class="usage-row__stats">
                                     <div><dt><i class="usage-swatch usage-tone--input"></i>输入</dt><dd>{{ formatCount(getUncachedInput(item.record)) }}</dd></div>
                                     <div><dt><i class="usage-swatch usage-tone--cache"></i>缓存</dt><dd :class="{ 'is-empty': !(item.record.cacheReadTokens > 0) }">{{ item.record.cacheReadTokens > 0 ? formatCount(item.record.cacheReadTokens) : '—' }}</dd></div>
-                                    <div v-if="item.record.bodyHan != null"><dt>正文字数</dt><dd>{{ formatCount(item.record.bodyHan) }} 汉字<span v-if="item.record.bodyTarget">（目标 {{ item.record.bodyTarget }}）</span></dd></div>
                                     <div><dt><i class="usage-swatch usage-tone--output"></i>输出</dt><dd>{{ formatCount(item.record.outputTokens) }}</dd></div>
                                     <div v-if="item.record.reasoningTokens > 0"><dt>思考</dt><dd>{{ formatCount(item.record.reasoningTokens) }}</dd></div>
                                     <div v-else-if="!recordCost(item.record) || Number.isFinite(item.record.actualQuota)" class="usage-row__stat-cost" :title="item.record.usageGroup ? '计费分组：' + item.record.usageGroup : ''">
                                         <dt><i class="usage-swatch usage-tone--cost"></i>消耗</dt>
                                         <dd :class="{ 'is-empty': !Number.isFinite(item.record.actualQuota) }">{{ Number.isFinite(item.record.actualQuota) ? formatQuota(item.record.actualQuota) : '—' }}</dd>
+                                    </div>
+                                    <div v-if="item.record.bodyHan != null" class="usage-row__body">
+                                        <dt>正文字数</dt>
+                                        <dd>
+                                            <span>{{ formatCount(item.record.bodyHan) }} 汉字</span>
+                                            <span v-if="item.record.bodyTarget" class="usage-row__target">目标 {{ formatCount(item.record.bodyTarget) }}</span>
+                                        </dd>
                                     </div>
                                 </dl>
                                 <span v-if="Number.isFinite(item.record.actualQuota)" class="usage-row__cost"

@@ -5,16 +5,16 @@
 //   3. 预缓存全部首屏关键启动依赖且严格校验全部成功，避免预缓存失败时误报离线就绪。
 
 // BEGIN GENERATED ASSETS — node tools/build-frontend.mjs
-const CACHE_VERSION = '5fe29042d4db0db8ecbd';
+const CACHE_VERSION = 'c37fd730085c694e851a';
 const ASSET_REVISIONS = {
-    "./assets/css/styles.css": "b2c2dbabbf588f446cb8",
+    "./assets/css/styles.css": "15973251a32b0255aa59",
     "./assets/css/theme.css": "aa4fa91abdace03b13e4",
     "./assets/css/utilities.css": "75ba2c5bd58a3f285acf",
     "./assets/icons/icon-192.png": "f6cf608bd440dd923db7",
     "./assets/icons/icon.svg": "dcbb78a5d7a17e9f3e1a",
     "./assets/js/acp-provider.js": "c209876c115550c70067",
     "./assets/js/api-utils.js": "012a7f0794e9b427c726",
-    "./assets/js/app.js": "2754b4864d76286ade8c",
+    "./assets/js/app.js": "ce6d5563a1700b414abb",
     "./assets/js/built-in-content.js": "4eb6ec89aaf0030baa58",
     "./assets/js/core-utils.js": "2ede5bd1711d143bc022",
     "./assets/js/data-services.js": "05cee1b6ad216c2f0fa8",
@@ -42,7 +42,7 @@ const ASSET_REVISIONS = {
     "./assets/js/modules/views/advanced-settings.js": "b4e050595136016c9998",
     "./assets/js/modules/views/api-settings.js": "33e2ac4500596c69216d",
     "./assets/js/modules/views/image-settings.js": "4a561998199876c607e0",
-    "./assets/js/modules/views/token-usage.js": "7c16ea03da6cb43c25e4",
+    "./assets/js/modules/views/token-usage.js": "f4ea32b8713442644328",
     "./assets/js/modules/views/tts-settings.js": "1b2e9b9e699376bf7527",
     "./assets/js/mvu.js": "b0409ab4278787cb524b",
     "./assets/js/nai-download.js": "6ae1fb6754815492d012",
@@ -52,7 +52,7 @@ const ASSET_REVISIONS = {
     "./assets/js/tavern-helper.js": "838a9747e803684d64ff",
     "./assets/js/theme.js": "56c20d53d428bf52d07d",
     "./assets/js/tts-services.js": "2fe8eaaf368b9c98a54a",
-    "./assets/js/ui-components.js": "71802102326f8946419d",
+    "./assets/js/ui-components.js": "fed306725c50fcd1c545",
     "./assets/vendor/dompurify/purify.min.js": "ea4b09082ca4ba0ae71b",
     "./assets/vendor/fonts/lora.css": "afff94e118472040a9b8",
     "./assets/vendor/jquery/jquery.min.js": "fc9a93dd241f6b045cbf",
@@ -60,7 +60,7 @@ const ASSET_REVISIONS = {
     "./assets/vendor/marked/marked.min.js": "3e7e7d7feb3e5d58cb6c",
     "./assets/vendor/sortablejs/Sortable.min.js": "6d0a831fc19b4bae8517",
     "./assets/vendor/vue/vue.global.prod.js": "b72394052eef1eeda175",
-    "./index.html": "eeaaddf26a9d02236257",
+    "./index.html": "120e2b67e91be5e659f2",
     "./manifest.webmanifest": "b38102f5634092ad8412"
 };
 // END GENERATED ASSETS

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
-import { rewriteSquareHtml, rewriteSquareHub } from '../routes/square-proxy.js';
+import { createSquareProxyHandler, rewriteSquareHtml, rewriteSquareHub } from '../routes/square-proxy.js';
+import { signJwt } from '../security/crypto.js';
 
 const origin = 'http://192.168.1.20:18080';
 const prefix = '/api/v1/square-proxy';
@@ -52,4 +53,114 @@ test('登录弹窗和账号变更监听使用同一代理地址', () => {
     });
     assert.equal(src, origin + prefix + '/studio.html?open=login&dialog=abc');
     assert.equal(tracked, src);
+});
+
+const asset = '/plaza-1.js?v=f857e7dda6462ca0';
+const css = '/plaza-1.css?v=568f6237c4564426';
+const homepage = () => new Response(`<head>
+    <script defer src="${asset}"></script><link rel="stylesheet" href="${css}">
+    <link rel="preload" href="/api/cards/123/thumbnail">
+    <script src="//other.example/theme.js?v=12345678"></script>
+</head>`, { headers: { 'content-type': 'text/html' } });
+const makePublic = (body, type = 'application/javascript', headers = {}) => new Response(body, {
+    headers: { 'content-type': type, 'cache-control': 'public, max-age=3600, immutable', ...headers }
+});
+function proxyWith(fetchUpstream) {
+    const config = { secretKey: 'proxy-test', cookieName: 'test_session', corsOrigins: [] };
+    const usersRepo = {
+        findActiveSession: () => ({ user_id: 'test' }),
+        findUserById: () => ({ status: 'active' })
+    };
+    const handler = createSquareProxyHandler({ config, usersRepo, fetchUpstream });
+    const token = signJwt({ sub: 'test', sid: 'session' }, config.secretKey);
+    return async (path, headers = {}, method = 'GET') => {
+        const req = { method, headers: { cookie: 'test_session=' + token + '; forum=user', ...headers } };
+        const res = {
+            writeHead(status, headers) { this.status = status; this.headers = headers; },
+            end(body) { this.body = body?.toString(); }
+        };
+        await handler(req, res, new URL('/v1/square-proxy' + path, origin));
+        return res;
+    };
+}
+
+test('预热需要登录，匿名拉取公开资源且不重复预热或复用首页', async () => {
+    const calls = [];
+    const ready = Promise.withResolvers();
+    const request = proxyWith(async (url, options) => {
+        calls.push(url);
+        if (options.headers) {
+            assert.equal(options.headers.cookie, 'forum=user');
+            return homepage();
+        }
+        if (url.endsWith('/')) return homepage();
+        if (url.endsWith(css)) {
+            ready.resolve();
+            return makePublic('', 'text/css');
+        }
+        return makePublic('public script');
+    });
+    const warm = headers => request('/_warmup', headers, 'POST');
+    assert.equal((await warm({ cookie: '' })).status, 401);
+    assert.equal(calls.length, 0);
+    assert.equal((await warm()).status, 204);
+    await ready.promise;
+    await warm();
+    assert.equal((await request(asset)).body, 'public script');
+    await request('/');
+    assert.deepEqual(calls, ['/', asset, css, '/'].map(path => 'https://rphforum.zeabur.app' + path));
+});
+
+test('首页并行预取版本化静态文件，合并在途请求，缓存命中仍需登录', async () => {
+    const calls = [];
+    const pending = Promise.withResolvers();
+    const request = proxyWith(async (url, options) => {
+        const path = url.slice('https://rphforum.zeabur.app'.length);
+        calls.push(path);
+        if (path === '/') {
+            assert.equal(options.headers.cookie, 'forum=user');
+            return homepage();
+        }
+        assert.equal(options.headers, undefined);
+        if (path === css) return makePublic('body{background:url(/icon.svg)}', 'text/css');
+        assert.equal(path, asset);
+        await pending.promise;
+        return makePublic('dialog.src = "/studio.html?form=1";');
+    });
+    const html = await request('/');
+    assert.match(html.body, /plaza-1\.js%3Fv%3Df857e7dda6462ca0&shim=2/);
+    assert.deepEqual(calls, ['/', asset, css]);
+    const scriptPath = '/_asset?p=' + encodeURIComponent(asset) + '&shim=2';
+    const script = request(scriptPath);
+    pending.resolve();
+    const response = await script;
+    assert.equal(response.body, `dialog.src = "${prefix}/studio.html?form=1";`);
+    assert.match(response.headers['cache-control'], /immutable/);
+    assert.equal((await request(scriptPath)).body, response.body);
+    assert.equal((await request(scriptPath, { cookie: '' })).status, 401);
+    assert.ok((await request('/_asset?p=' + encodeURIComponent(css))).body.includes(prefix + '/_asset?p=%2Ficon.svg'));
+    await request('/');
+    assert.deepEqual(calls, ['/', asset, css, '/']);
+});
+
+test('私有响应、带 Cookie 的响应和预取失败均回退到正常代理，不污染共享缓存', async () => {
+    for (const reply of [
+        () => makePublic('private', undefined, { 'cache-control': 'private, max-age=60' }),
+        () => makePublic('cookie', undefined, { 'set-cookie': 'personal=1' }),
+        () => makePublic('vary', undefined, { vary: 'Cookie' }),
+        () => makePublic('stale', undefined, { age: '3600' }),
+        () => { throw new Error('offline'); }
+    ]) {
+        let requests = 0;
+        const request = proxyWith(async (url, options) => {
+            if (url.endsWith('/')) return homepage();
+            if (url.endsWith(css)) return makePublic('', 'text/css');
+            if (!options.headers) return reply();
+            requests++;
+            return makePublic('normal ' + requests);
+        });
+        await request('/');
+        assert.equal((await request(asset)).body, 'normal 1');
+        assert.equal((await request(asset)).body, 'normal 2');
+    }
 });

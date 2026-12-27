@@ -5,6 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { rewriteSquareHtml } from '../server/routes/square-proxy.js';
 
 const root = path.resolve(import.meta.dirname, '..');
 const mobile = process.argv.includes('--mobile');
@@ -124,6 +125,50 @@ function smoke() {
             app.serverAuth.user = null;
             app.currentView = 'usage';
             await waitFor(() => document.querySelector('.usage-console-tabs'), 'usage');
+            const sample = {
+                id: 'chat', type: 'chat', timestamp: Date.now(), model: 'gemini-4-hydrogen-high',
+                chatLabel: '测试聊天 · 三层舞台沙盒', inputTokens: 59004, cacheReadTokens: 38343,
+                outputTokens: 10770, reasoningTokens: 6176, bodyHan: 1558, bodyTarget: 1500
+            };
+            app.tokenUsageHistory = [sample, { ...sample, id: 'other', bodyHan: null, reasoningTokens: 0, actualQuota: 25000 }];
+            app.acpConsoleTab = 'details';
+            await waitFor(() => document.querySelectorAll('.usage-row').length === 2, 'usage details');
+            const row = document.querySelector('.usage-row');
+            const figures = [...row.querySelectorAll('dd')];
+            if (figures.length !== 5 || figures.some(el => el.scrollWidth > el.clientWidth)) {
+                throw new Error('Missing or clipped usage figures');
+            }
+            const lines = new Set(figures.map(el => el.offsetTop));
+            if (lines.size !== (innerWidth < 768 ? 2 : 1)) throw new Error('Misaligned usage figures');
+            row.click();
+            await Vue.nextTick();
+            if (!row.querySelector('.usage-row__drawer')?.offsetWidth) throw new Error('Missing usage drawer');
+
+            // The real plaza asks for a theme before the deferred bundle mounts the page.
+            app.squareUrl = '/api/v1/square-proxy/';
+            window.RPHubTheme.set('dark');
+            app.currentView = 'square';
+            const square = () => document.querySelector('#square-embedded-host iframe')?.contentWindow;
+            await waitFor(() => square()?.themeReady && square()?.importReady, 'square handshake');
+            if (!app.isSquareLoading) throw new Error('Exposed a blank square before rendering');
+            if (square().initialTheme !== 'dark') throw new Error('Missing first-paint theme');
+            await fetch('/render-square', { method: 'POST' });
+            await waitFor(() => !app.isSquareLoading, 'square DOM ready');
+            if (!square().rendered || square().document.readyState !== 'interactive') throw new Error('Waited for covers');
+            const frame = square();
+            const followsTheme = theme => frame.themeReady === theme && frame.document.documentElement.dataset.appTheme === theme
+                && frame.document.documentElement.style.colorScheme === theme;
+            window.RPHubTheme.set('light');
+            await waitFor(() => followsTheme('light'), 'square theme while covers are loading');
+            await fetch('/finish-cover', { method: 'POST' });
+            await waitFor(() => square().document.readyState === 'complete', 'square load');
+            app.currentView = 'usage';
+            await Vue.nextTick();
+            window.RPHubTheme.set('dark');
+            await waitFor(() => followsTheme('dark'), 'background square theme');
+            app.currentView = 'square';
+            await Vue.nextTick();
+            if (square() !== frame || app.isSquareLoading) throw new Error('Reloaded the square when returning');
             await report({ initial, beforeOpen, loaded: loaded(), width: innerWidth });
         } catch (err) {
             record(err);
@@ -133,6 +178,8 @@ function smoke() {
 }
 
 const result = Promise.withResolvers();
+const renderSquare = Promise.withResolvers();
+const finishCover = Promise.withResolvers();
 let offline = false;
 const mime = { '.css': 'text/css', '.js': 'text/javascript', '.html': 'text/html', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
 const server = http.createServer(async (req, res) => {
@@ -147,6 +194,24 @@ const server = http.createServer(async (req, res) => {
         offline = true;
         return res.end('ok');
     }
+    if (req.url === '/api/v1/square-proxy/') {
+        return res.writeHead(200, { 'Content-Type': 'text/html' }).end(rewriteSquareHtml(`<head><script>
+            window.initialTheme = document.documentElement.dataset.appTheme;
+            addEventListener('message', ({ data }) => {
+                if (data.type === 'RPHUB_THEME') window.themeReady = data.theme;
+                if (data.type === 'RPHUB_IMPORT_READY') window.importReady = true;
+            });
+            parent.postMessage({ type: 'RPH_FORUM_THEME_REQUEST' }, location.origin);
+            parent.postMessage({ type: 'RPH_FORUM_READY' }, location.origin);
+        </script><script defer src="/render"></script></head><body><img src="/cover"></body>`));
+    }
+    if (req.url === '/render-square') { renderSquare.resolve(); return res.end(); }
+    if (req.url === '/finish-cover') { finishCover.resolve(); return res.end(); }
+    if (req.url === '/api/v1/square-proxy/render') {
+        await renderSquare.promise;
+        return res.writeHead(200, { 'Content-Type': 'text/javascript' }).end('window.rendered = true;');
+    }
+    if (req.url === '/api/v1/square-proxy/cover') { await finishCover.promise; return res.end(); }
     if (offline) return res.writeHead(503).end();
     if (req.url === '/api/v1/health') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"mode":"local"}');
     const name = req.url === '/' ? '/index.html' : new URL(req.url, 'http://localhost').pathname;
@@ -179,7 +244,7 @@ try {
     if (mobile) assert.deepEqual(report.beforeOpen, []);
     else assert.ok(report.beforeOpen.every(name => name.endsWith('/api-settings.js')));
     assert.equal(report.loaded.length, 8, JSON.stringify(report.loaded));
-    console.log('Passed novel isolation, local usage, offline startup, settings, collapse/reopen, ACP, admin and usage', report.loaded);
+    console.log('Passed novel isolation, local usage, offline startup, settings, collapse/reopen, ACP, admin, usage layout and square loading', report.loaded);
 } finally {
     clearTimeout(timeout);
     child.kill();

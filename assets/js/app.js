@@ -1789,9 +1789,11 @@ let removedProviderConfigCleared = false;
             || document.querySelector(`iframe[src="${squareUrl.value}"]`)
         );
         // The plaza follows RP-Hub's day/night theme while it is embedded here.
-        const sendSquareTheme = (target = getSquareFrame()?.contentWindow) => target?.postMessage(
-            { type: 'RPHUB_THEME', theme: document.documentElement.dataset.appTheme }, getSquareOrigin()
-        );
+        const sendSquareTheme = (target = getSquareFrame()?.contentWindow) => {
+            if (!target) return;
+            const theme = document.documentElement.dataset.appTheme === 'dark' ? 'dark' : 'light';
+            target.postMessage({ type: 'RPHUB_THEME', theme }, getSquareOrigin());
+        };
         const handleSquareThemeChange = () => sendSquareTheme();
         window.addEventListener('rphub-theme-change', handleSquareThemeChange);
         const normalizeSquareCardBytes = async (rawBuffer) => {
@@ -1808,18 +1810,22 @@ let removedProviderConfigCleared = false;
         };
         // Each embedded page may only use its own message bridge.
         const handleWindowMessage = async (event) => {
-            if (['RPH_FORUM_READY', 'RPH_FORUM_IMPORT_CARD', 'RPH_FORUM_THEME_REQUEST'].includes(event.data?.type)) {
+            if (['RPH_FORUM_READY', 'RPH_FORUM_IMPORT_CARD', 'RPH_FORUM_THEME_REQUEST', 'RPHUB_SQUARE_DOM_READY'].includes(event.data?.type)) {
                 const iframe = getSquareFrame();
                 if (!iframe || event.source !== iframe.contentWindow || event.origin !== getSquareOrigin()) return;
-                clearTimeout(squareReadyTimer);
-                squareWaiting.value = false;
-                isSquareLoading.value = false;
+                // theme.js 和导入桥都可能先于广场的渲染脚本运行。
                 if (event.data.type === 'RPH_FORUM_THEME_REQUEST') {
                     sendSquareTheme(event.source);
                     return;
                 }
                 if (event.data.type === 'RPH_FORUM_READY') {
                     event.source.postMessage({ type: 'RPHUB_IMPORT_READY' }, event.origin);
+                    sendSquareTheme(event.source);
+                    return;
+                }
+                if (event.data.type === 'RPHUB_SQUARE_DOM_READY') {
+                    sendSquareTheme(event.source);
+                    finishSquareLoad();
                     return;
                 }
                 const { requestId, buffer } = event.data;
@@ -3276,7 +3282,7 @@ let removedProviderConfigCleared = false;
             // 非安全上下文（如局域网 HTTP）下浏览器会隐藏 crypto.randomUUID，导致跨域广场内一键导入报错；
             // 自动走同源反代 /api/v1/square-proxy/ 并注入 polyfill，实现免新开窗口直接导入。
             if (typeof window !== 'undefined' && window.isSecureContext === false && /^https?:$/i.test(window.location?.protocol || '')) {
-                const apiBase = String(window.RPHubServerClient?.apiBase || '/api').trim().replace(/\/+$/, '');
+                const apiBase = String(serverClient?.apiBase || '/api').trim().replace(/\/+$/, '');
                 return `${apiBase}/v1/square-proxy/`;
             }
             return SQUARE_DIRECT_URL;
@@ -3287,6 +3293,22 @@ let removedProviderConfigCleared = false;
         const squareWaiting = ref(false);
         const squareFrameKey = ref(0);
         let squareReadyTimer;
+        // 悬停或键盘聚焦时只准备连接和公开资源，不启动广场或查询账号。
+        let lastSquareHint = 0;
+        const prepareSquare = () => {
+            if (hasOpenedSquare.value || navigator.connection?.saveData || navigator.onLine === false
+                || Date.now() - lastSquareHint < 30000) return;
+            lastSquareHint = Date.now();
+            if (squareUrl.value === SQUARE_DIRECT_URL) {
+                const link = document.createElement('link');
+                link.rel = 'preconnect';
+                link.href = SQUARE_DIRECT_URL;
+                document.head.append(link);
+                setTimeout(() => link.remove(), 30000);
+            } else {
+                fetch(squareUrl.value + '_warmup', { method: 'POST', priority: 'low' }).catch(() => {});
+            }
+        };
         const startSquareLoad = () => {
             if (squareImportPending) return;
             clearTimeout(squareReadyTimer);
@@ -3299,8 +3321,13 @@ let removedProviderConfigCleared = false;
         };
         onBeforeUnmount(() => clearTimeout(squareReadyTimer));
 
-        const onSquareLoad = () => {
+        const finishSquareLoad = () => {
+            clearTimeout(squareReadyTimer);
+            squareWaiting.value = false;
             isSquareLoading.value = false;
+        };
+        const onSquareLoad = () => {
+            finishSquareLoad();
             getSquareFrame()?.contentWindow?.postMessage({ type: 'RPHUB_IMPORT_READY' }, getSquareOrigin());
             sendSquareTheme();
         };
@@ -17084,7 +17111,7 @@ let removedProviderConfigCleared = false;
             chatRoundStats, conversationBodyLength, summaryCompressedBodyLength, summaryCompressionRate,
             editingCharacter, editingPreset, editingUiTemplate, toasts, chatContainer, isChatFullscreen, isMobileKeyboardOpen, inputBox, messageElements,
             isGeneratorLoading, generatorUrl, onGeneratorLoad, // Generator exports
-            hasOpenedSquare, isSquareLoading, squareUrl, onSquareLoad, squareFrameKey, squareWaiting, startSquareLoad,
+            hasOpenedSquare, isSquareLoading, squareUrl, onSquareLoad, squareFrameKey, squareWaiting, startSquareLoad, prepareSquare,
             isNovelLoading, novelUrl, onNovelLoad, // Novel exports
             editorTab, characterDisplayLimit, hasOpenedCharacterManager, isDesktopCharacterLayout, characterGridView, characterDeck, useCharacterDeck, displayedCharacters, loadMoreCharacters, getCharacterWICount, getCharacterRegexCount,
             isAutoImageGenEnabled,

@@ -321,7 +321,7 @@
             uiTemplateRunning: Boolean,
             user: { type: Object, required: true }
         },
-        emits: ['update:current-view', 'close'],
+        emits: ['update:current-view', 'close', 'prepare-square'],
         setup(props, { emit }) {
             const { ref, watch, nextTick, onMounted, onBeforeUnmount } = Vue;
             // 主题切换（移植自上游 1.9.6）：状态由 theme.js 统一持有，
@@ -413,6 +413,8 @@
                                         class="app-navigation-item" :class="{ 'is-current': item.view === currentView }"
                                         :style="{ '--i': section.offset + itemIndex + 1 }"
                                         :aria-current="item.view === currentView ? 'page' : null"
+                                        @pointerenter="item.square && $event.pointerType === 'mouse' && $emit('prepare-square')"
+                                        @focus="item.square && $event.target.matches(':focus-visible') && $emit('prepare-square')"
                                         @click="selectView(item.view)">
                                         <span class="app-navigation-icon">
                                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">

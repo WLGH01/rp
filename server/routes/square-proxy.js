@@ -33,7 +33,7 @@ const toProxiedPath = (rawPath, publicPrefix) => {
     if (str === publicPrefix || str.startsWith(`${publicPrefix}/`)) return str;
     if (STATIC_EXT_RE.test(str)) {
         // 让已缓存过原始脚本的浏览器也能拿到登录路径修复。
-        const revision = /^\/square-hub\.js(?:[?#]|$)/.test(str) ? '&shim=2' : '';
+        const revision = isHubScript(str) ? '&shim=2' : '';
         return `${publicPrefix}/_asset?p=${encodeURIComponent(str)}${revision}`;
     }
     return `${publicPrefix}${str}`;
@@ -138,6 +138,23 @@ const buildBootstrapScript = (publicPrefix) => {
 (function(){
   var PREFIX = ${prefixJson};
   var UPSTREAM = ${upstreamJson};
+  if (window.parent && window.parent !== window) {
+    // 在主题脚本和样式下载前先继承宿主配色，不改广场独立打开时的偏好。
+    var applyHubTheme = function(theme) {
+      if (theme !== 'dark' && theme !== 'light') return;
+      document.documentElement.dataset.appTheme = theme;
+      document.documentElement.style.colorScheme = theme;
+    };
+    try { applyHubTheme(window.parent.document.documentElement.dataset.appTheme); } catch (_) {}
+    window.addEventListener('message', function(event) {
+      if (event.source === window.parent && event.origin === window.location.origin &&
+          event.data && event.data.type === 'RPHUB_THEME') applyHubTheme(event.data.theme);
+    });
+    // defer 脚本已执行，不必等所有封面的 load 事件。
+    document.addEventListener('DOMContentLoaded', function() {
+      window.parent.postMessage({ type: 'RPHUB_SQUARE_DOM_READY' }, window.location.origin);
+    }, { once: true });
+  }
   if (typeof window.crypto !== 'undefined' && typeof window.crypto.randomUUID !== 'function') {
     var uuidPolyfill = function randomUUID() {
       var bytes = new Uint8Array(16);
@@ -355,9 +372,91 @@ export const rewriteSquareCss = (css, publicPrefix = DEFAULT_PUBLIC_PREFIX) => {
     );
 };
 
-// 登录弹窗的 src 也用于匹配 storage 事件的来源，须在广场记录地址前改写。
+// 新版广场把 square-hub.js 拆进了 plaza-*.js，登录弹窗和 storage 事件须使用同一个地址。
+const isHubScript = path => /^\/(?:square-hub|plaza-\d+)\.js(?:[?#]|$)/.test(path);
 export const rewriteSquareHub = (script, publicPrefix = DEFAULT_PUBLIC_PREFIX) =>
     script.replace(/(["'])\/studio\.html(?=[?#"'])/g, (_, quote) => quote + publicPrefix + '/studio.html');
+
+// 只预取首页实际引用、带内容版本号的公开脚本和样式。HTML、接口和封面始终走原鉴权链路。
+const SHELL_ASSET = /^\/(?:theme\.js|events\/page-motion\.js|plaza-\d+\.(?:css|js))\?v=[a-f\d]{8,64}$/i;
+const readSmallAsset = async (response, limit) => {
+    const chunks = [];
+    let bytes = 0;
+    for await (const chunk of response.body) {
+        bytes += chunk.length;
+        if (bytes > limit) return null;
+        chunks.push(chunk);
+    }
+    return Buffer.concat(chunks);
+};
+const createSquareAssets = (request) => {
+    const entries = new Map();
+    let nextWarmup = 0;
+    const load = async (path, entry) => {
+        const response = await request(UPSTREAM_ORIGIN + path, {
+            redirect: 'manual', signal: AbortSignal.timeout(8000)
+        });
+        const headers = response.headers;
+        const policy = headers.get('cache-control') || '';
+        const maxAge = Number(policy.match(/(?:^|,)\s*max-age=(\d+)/i)?.[1]) || 0;
+        const age = Number(headers.get('age') || 0);
+        const mime = headers.get('content-type') || '';
+        if (response.status !== 200 || !/(?:^|,)\s*public\s*(?:,|$)/i.test(policy)
+            || /private|no-store|no-cache/i.test(policy) || !(maxAge > age)
+            || headers.has('set-cookie') || !/^(?:accept-encoding)?$/i.test(headers.get('vary') || '')
+            || !(path.includes('.css?') ? /^text\/css\b/i : /^(?:application|text)\/javascript\b/i).test(mime)) {
+            await response.body?.cancel();
+            return null;
+        }
+        const body = await readSmallAsset(response, 1024 * 1024);
+        if (!body) return null;
+        entry.expires = Date.now() + Math.min(86400, maxAge - age) * 1000;
+        return { body, headers, age, savedAt: Date.now() };
+    };
+    return {
+        async prepare() {
+            if (Date.now() < nextWarmup) return;
+            nextWarmup = Date.now() + 30000;
+            // 仅从匿名首页读取资源版本。私有 HTML 不缓存，也不返回给浏览器。
+            const response = await request(UPSTREAM_ORIGIN + '/', {
+                redirect: 'manual', signal: AbortSignal.timeout(4000)
+            });
+            if (response.status !== 200 || !/^text\/html\b/i.test(response.headers.get('content-type'))) {
+                await response.body?.cancel();
+                return;
+            }
+            const html = await readSmallAsset(response, 256 * 1024);
+            if (html) this.warm(html.toString());
+        },
+        warm(html) {
+            nextWarmup = Date.now() + 300000;
+            let count = 0;
+            for (const [, path] of html.matchAll(/<(?:script|link)\b[^>]*?\b(?:src|href)=["']([^"']+)["']/gi)) {
+                if (!SHELL_ASSET.test(path)) continue;
+                if (++count > 6) break;
+                const previous = entries.get(path);
+                if (previous && previous.expires > Date.now()) continue;
+                entries.delete(path);
+                if (entries.size >= 8) entries.delete(entries.keys().next().value);
+                const entry = { expires: Infinity };
+                entries.set(path, entry);
+                entry.pending = load(path, entry).catch(() => null).then(asset => {
+                    if (!asset && entries.get(path) === entry) entries.delete(path);
+                    return asset;
+                });
+            }
+        },
+        async read(path) {
+            const entry = entries.get(path);
+            if (!entry || entry.expires <= Date.now()) return null;
+            const asset = await entry.pending;
+            if (!asset) return null;
+            const response = new Response(asset.body, { headers: asset.headers });
+            response.headers.set('age', String(asset.age + Math.floor((Date.now() - asset.savedAt) / 1000)));
+            return response;
+        }
+    };
+};
 
 const readRequestBuffer = (req, limitBytes = MAX_REQUEST_BODY_BYTES) => new Promise((resolve, reject) => {
     const chunks = [];
@@ -375,7 +474,12 @@ const readRequestBuffer = (req, limitBytes = MAX_REQUEST_BODY_BYTES) => new Prom
     req.on('error', reject);
 });
 
-export const createSquareProxyHandler = ({ config, usersRepo }) => async (req, res, url) => {
+export const createSquareProxyHandler = ({ config, usersRepo, fetchUpstream = fetch }) => {
+    const assets = createSquareAssets(fetchUpstream);
+    return (req, res, url) => handleSquareProxy(req, res, url, config, usersRepo, fetchUpstream, assets);
+};
+
+const handleSquareProxy = async (req, res, url, config, usersRepo, fetchUpstream, assets) => {
     if (url.pathname !== SQUARE_PROXY_PREFIX && !url.pathname.startsWith(`${SQUARE_PROXY_PREFIX}/`)) {
         return false;
     }
@@ -388,6 +492,13 @@ export const createSquareProxyHandler = ({ config, usersRepo }) => async (req, r
     const auth = authenticateCookieOnly(req, config, usersRepo);
     if (!auth) {
         sendJson(req, res, config, 401, { ok: false, error: '未登录或登录已过期，请先登录 RP-HUB' });
+        return true;
+    }
+
+    if (url.pathname === `${SQUARE_PROXY_PREFIX}/_warmup` && req.method === 'POST') {
+        assets.prepare().catch(() => {});
+        res.writeHead(204, { 'Cache-Control': 'no-store' });
+        res.end();
         return true;
     }
 
@@ -409,7 +520,7 @@ export const createSquareProxyHandler = ({ config, usersRepo }) => async (req, r
     }
     const upstreamUrl = `${UPSTREAM_ORIGIN}${upstreamPathAndQuery}`;
 
-    const isSquareHub = new URL(upstreamUrl).pathname === '/square-hub.js';
+    const isSquareHub = isHubScript(upstreamPathAndQuery);
     const forwardHeaders = {};
     const passthroughNames = [
         'accept',
@@ -455,7 +566,11 @@ export const createSquareProxyHandler = ({ config, usersRepo }) => async (req, r
 
     let upstreamRes;
     try {
-        upstreamRes = await fetch(upstreamUrl, fetchOptions);
+        if (req.method === 'GET' && !forwardHeaders.authorization && !forwardHeaders.range
+            && !forwardHeaders['if-none-match'] && !forwardHeaders['if-modified-since']) {
+            upstreamRes = await assets.read(upstreamPathAndQuery);
+        }
+        upstreamRes ??= await fetchUpstream(upstreamUrl, fetchOptions);
     } catch (error) {
         sendJson(req, res, config, 502, {
             ok: false,
@@ -495,7 +610,7 @@ export const createSquareProxyHandler = ({ config, usersRepo }) => async (req, r
         const rewritten = rewriteSquareHub(await upstreamRes.text(), publicPrefix);
         delete outHeaders.etag;
         delete outHeaders['last-modified'];
-        outHeaders['cache-control'] = 'no-store';
+        if (!SHELL_ASSET.test(upstreamPathAndQuery)) outHeaders['cache-control'] = 'no-store';
         res.writeHead(upstreamRes.status, outHeaders);
         res.end(rewritten);
         return true;
@@ -503,6 +618,9 @@ export const createSquareProxyHandler = ({ config, usersRepo }) => async (req, r
 
     if (contentType.includes('text/html')) {
         const rawHtml = await upstreamRes.text();
+        if (req.method === 'GET' && upstreamRes.status === 200 && upstreamPathAndQuery === '/') {
+            assets.warm(rawHtml);
+        }
         const rewritten = rewriteSquareHtml(rawHtml, publicPrefix);
         const buf = Buffer.from(rewritten, 'utf8');
         outHeaders['content-length'] = String(buf.byteLength);
