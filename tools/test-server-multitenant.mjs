@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRphubServer } from '../server/index.js';
 import { openDatabase } from '../server/db/database.js';
+import { createDataRepo } from '../server/db/data-repo.js';
 import { createUsersRepo } from '../server/db/users-repo.js';
 
 let passed = 0;
@@ -418,6 +419,38 @@ try {
         assert.equal((await patch(0)).data.user.storageQuotaMb, 0);
         assert.equal((await upload()).status, 200);
         assert.equal((await api('/v1/files/stats', { token: adminToken })).data.remainingBytes, null);
+    });
+
+    await checkAsync('旧用量记录升级保留重复和缺失 ID，清空和费用回填按账号隔离', async () => {
+        const config = { ...app.config, dbPath: path.join(tmpRoot, 'usage.db') };
+        let db = openDatabase(config);
+        try {
+            const users = createUsersRepo(db, config);
+            const a = users.createUser({ username: 'first', passwordHash: 'test' }).id;
+            const b = users.createUser({ username: 'second', passwordHash: 'test' }).id;
+            db.exec('DROP INDEX idx_usage_record; ALTER TABLE token_usage_logs DROP COLUMN record_id');
+            const insert = db.prepare(`INSERT INTO token_usage_logs (id,user_id,type,model,meta_json,created_at)
+                VALUES (?,?,'chat','model',?,1)`);
+            const row = { id: 'same', timestamp: 1, model: 'model' };
+            insert.run('1', a, JSON.stringify(row));
+            insert.run('2', a, JSON.stringify(row));
+            insert.run('3', a, '{}');
+            insert.run('4', b, JSON.stringify(row));
+            db.close();
+            db = openDatabase(config);
+            const repo = createDataRepo(db, config);
+            const migrated = repo.getTokenUsageHistory(a);
+            assert.equal(new Set(migrated.map(r => r.id)).size, 3);
+            repo.saveTokenUsageHistory(b, [{ ...row, usageLogKey: 'log', actualQuota: 20, model: 'stale' }]);
+            assert.ok(repo.getTokenUsageHistory(a).every(r => !r.actualQuota));
+            repo.saveTokenUsageHistory(a, [], { clear: true });
+            assert.equal(repo.usageVersion(a), 1);
+            assert.equal(repo.usageVersion(b), 0);
+            assert.equal(repo.getTokenUsageHistory(b)[0].actualQuota, 20);
+            assert.equal(repo.getTokenUsageHistory(b)[0].model, 'model');
+        } finally {
+            db.close();
+        }
     });
 
     await checkAsync('旧 1024 MB 配额只迁移一次，保留其他额度与后续手动设置', async () => {

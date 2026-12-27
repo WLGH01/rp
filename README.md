@@ -67,6 +67,12 @@ SYNC_PORT=8791 node tools/serve.mjs 8788
 
 Open `http://127.0.0.1:8788/`.
 
+#### Frontend build and offline cache
+
+The generated CSS and offline manifest are checked in. After editing pages, styles, scripts or precached assets, run `node tools/build-frontend.mjs` and ship the updated `assets/css/*utilities.css` and `sw.js` with the source. The build uses the vendored Tailwind compiler and needs no package install. Use complete utility class names so the build can discover them.
+
+Run `node tools/build-frontend.mjs --check` to detect stale outputs. Run `node tools/test-frontend-browser.mjs` to test offline reload and lazy panels in an isolated browser profile. Set `CHROME_PATH` to select a Chromium executable. The first PWA install precaches panel files in the background. Updates reuse unchanged files.
+
 </details>
 
 ## Google AI Studio
@@ -99,6 +105,14 @@ Use `{{format_message_variable::stat_data}}` in a worldbook to insert formatted 
 **If a panel is blank**, refresh the latest message's variables. If `stat_data` is missing, check the initial entry and reply updates. Otherwise check the variable path, character regex rules and TavernHelper iframe injection. Support covers a subset of the [MVU API](https://github.com/N0VI028/JS-Slash-Runner/blob/main/%40types/iframe/exported.mvu.d.ts) and [EJS templates](https://github.com/zonde306/ST-Prompt-Template). Cards that require arbitrary JavaScript, full Lodash, external modules or Zod validation may need changes. Only run scripts from trusted cards.
 
 </details>
+
+## Novel libraries and usage
+
+Novels stay in this browser. Each server address and account has its own library, separate from local mode. Libraries do not sync between devices. Use separate browser profiles on shared computers because local storage is unencrypted.
+
+Legacy libraries have no account metadata. If all the books are yours, open the [standalone novel page](./novel/index.html) on the original site and browser. Under 数据操作, choose 导出旧版书库备份. Sign in to the intended account in the main app and select 导入旧版书库备份 in the novel editor. The original library stays intact. Each import appends copies.
+
+The server keeps the latest 1,000 usage records per account. Refresh other open tabs after clearing history. Update the frontend and server together.
 
 ## Image generation styles
 

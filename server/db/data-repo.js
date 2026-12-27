@@ -481,11 +481,12 @@ export const createDataRepo = (db, config) => {
             throw Object.assign(new Error('数据已在其他设备更新，请保留本地修改并刷新后重试'), { statusCode: 409, currentRevision });
         }
     };
-    const bumpChat = (uid, scope) => prep(`
-        INSERT INTO sync_revisions VALUES (?, 'chat', ?, 1)
+    const bumpRevision = (uid, kind, scope) => prep(`
+        INSERT INTO sync_revisions VALUES (?, ?, ?, 1)
         ON CONFLICT(user_id, kind, scope) DO UPDATE SET revision = revision + 1
         RETURNING revision
-    `).get(uid, scope).revision;
+    `).get(uid, kind, scope).revision;
+    const bumpChat = (uid, scope) => bumpRevision(uid, 'chat', scope);
     const invalid = message => { throw Object.assign(new Error(message), { statusCode: 400 }); };
     const isRecord = item => item && typeof item === 'object' && !Array.isArray(item);
     const replaceCharacters = (userId, list, expected, order, addedIds) => {
@@ -560,7 +561,7 @@ export const createDataRepo = (db, config) => {
         return runTransaction(db, () => {
             const res = db.prepare('DELETE FROM characters WHERE user_id = ? AND uuid = ?').run(uid, uuid);
             if (!res.changes) return false;
-            db.prepare(`UPDATE sync_revisions SET revision = revision + 1 WHERE user_id=? AND kind='chat'
+            db.prepare(`UPDATE sync_revisions SET revision = revision + 1 WHERE user_id=? AND kind IN ('chat', 'classic_memories')
                 AND (scope=? OR instr(scope, ? || '::branch::')=1)`).run(uid, uuid, uuid);
             db.prepare('DELETE FROM story_branches WHERE user_id = ? AND character_uuid = ?').run(uid, uuid);
             db.prepare('DELETE FROM chat_messages WHERE user_id = ? AND character_uuid = ?').run(uid, uuid);
@@ -612,6 +613,26 @@ export const createDataRepo = (db, config) => {
         };
     };
 
+    // Finish each SQLite cursor before yielding to a slow connection. Abort
+    // instead of joining rows from different revisions into one valid response.
+    function* chatJsonChunks(uid, scope, revision) {
+        const [cid, branch = 'main'] = scope.split('::branch::');
+        const select = prep(`SELECT seq, id, role, name, content, reasoning, meta_json FROM chat_messages
+            WHERE user_id=? AND character_uuid=? AND branch_id=? AND seq>=? ORDER BY seq LIMIT 256`);
+        let next = 0;
+        while (true) {
+            if (revisionOf(uid, 'chat', scope) !== revision) throw new Error('聊天在读取时已更新，请重新加载');
+            let chunk = '';
+            for (const row of select.iterate(uid, cid, branch, next)) {
+                chunk += (next ? ',' : '') + JSON.stringify(mapChatRow(row));
+                next = row.seq + 1;
+                if (chunk.length >= 64 * 1024) break;
+            }
+            if (!chunk) return;
+            yield chunk;
+        }
+    }
+
     const getChatMessages = (userId, scopeId) => {
         const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
         const rows = prep(`
@@ -659,15 +680,47 @@ export const createDataRepo = (db, config) => {
         };
     };
 
-    // 增量差异写入聊天消息：仅 UPDATE 变化行、INSERT 新增行、DELETE 截断尾部，避免每次保存全表 DELETE + 重插。
-    const saveChatMessages = (userId, scopeId, messages, expected) => {
+    const validateChatRows = messages => {
         if (!Array.isArray(messages) || messages.some(m => !isRecord(m) || !('content' in m || 'role' in m))) invalid('聊天记录格式错误');
+    };
+
+    // Offsets refer to the original branch. Allow many sparse edits but only one
+    // length change, so a request can move the untouched suffix at most once.
+    const validateChatPatch = patch => {
+        if (!Number.isSafeInteger(patch?.baseLength) || patch.baseLength < 0 ||
+            !Array.isArray(patch.changes) || !patch.changes.length) invalid('无效的聊天增量');
+        let end = 0, resized = false;
+        for (const change of patch.changes) {
+            const { start, remove, items } = change || {};
+            validateChatRows(items);
+            if (!Number.isSafeInteger(start) || !Number.isSafeInteger(remove) || start < end || remove < 0 ||
+                start + remove > patch.baseLength || (!remove && !items.length)) invalid('无效的聊天区间');
+            if (remove !== items.length) {
+                if (resized) invalid('一次只能改变一个聊天区间的长度');
+                resized = true;
+            }
+            end = start + remove;
+        }
+    };
+
+    const chatLength = (uid, charUuid, branchId) => {
+        const last = prep(`SELECT seq FROM chat_messages WHERE user_id = ? AND character_uuid = ?
+            AND branch_id = ? ORDER BY seq DESC LIMIT 1`).get(uid, charUuid, branchId);
+        return (last?.seq ?? -1) + 1;
+    };
+    // Only cache offsets for the latest commit. Bodies always come from SQLite.
+    // An evicted range, restart or missed revision simply requires a full read.
+    const recentChatRanges = new Map();
+    const saveChatMessages = (userId, scopeId, payload, expected, { incremental = false } = {}) => {
+        const patch = incremental ? payload : null;
+        const messages = incremental ? null : payload;
+        if (patch) validateChatPatch(patch);
+        else validateChatRows(messages);
         const uid = String(userId);
         const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
-        const list = messages;
         const now = Date.now();
 
-        return runTransaction(db, () => {
+        const saved = runTransaction(db, () => {
             checkRevision(uid, 'chat', scopeId, expected);
             // 利用 idx_messages_scope 逐条比对，避免把整份旧聊天和元数据再复制到 JS 堆。
             const compareStmt = prep(`
@@ -687,10 +740,7 @@ export const createDataRepo = (db, config) => {
             `);
 
             let changed = false;
-            let validCount = 0;
-            for (let i = 0; i < list.length; i += 1) {
-                const msg = list[i];
-                const seq = validCount++;
+            const writeRow = (msg, seq) => {
                 const { role, name, content, reasoning, ...rest } = msg;
                 const roleStr = String(role || 'user');
                 const nameStr = String(name || '');
@@ -709,15 +759,55 @@ export const createDataRepo = (db, config) => {
                     const rowId = `${uid.slice(0, 8)}:${crypto.randomUUID()}`;
                     insertStmt.run(rowId, uid, charUuid, branchId, seq, roleStr, nameStr, contentStr, reasoningStr, metaStr, now, now);
                 }
-            }
+            };
 
-            const removed = prep(`
-                DELETE FROM chat_messages
-                WHERE user_id = ? AND character_uuid = ? AND branch_id = ? AND seq >= ?
-            `).run(uid, charUuid, branchId, validCount);
-            if (removed.changes > 0) changed = true;
-            return { count: validCount, updatedAt: now, changed, revision: changed ? bumpChat(uid, scopeId) : revisionOf(uid, 'chat', scopeId) };
+            let count;
+            if (patch) {
+                count = chatLength(uid, charUuid, branchId);
+                if (count !== patch.baseLength) {
+                    throw Object.assign(new Error('聊天长度不一致，请保留本地修改并刷新'), {
+                        statusCode: 409, currentRevision: revisionOf(uid, 'chat', scopeId)
+                    });
+                }
+                for (let i = patch.changes.length - 1; i >= 0; i--) {
+                    const { start, remove, items } = patch.changes[i];
+                    const delta = items.length - remove;
+                    if (delta < 0) {
+                        prep(`DELETE FROM chat_messages WHERE user_id = ? AND character_uuid = ?
+                            AND branch_id = ? AND seq >= ? AND seq < ?`)
+                            .run(uid, charUuid, branchId, start + items.length, start + remove);
+                    }
+                    if (delta && start + remove < count) {
+                        prep(`UPDATE chat_messages SET seq = seq + ? WHERE user_id = ? AND character_uuid = ?
+                            AND branch_id = ? AND seq >= ?`).run(delta, uid, charUuid, branchId, start + remove);
+                    }
+                    if (delta) changed = true;
+                    count += delta;
+                    items.forEach((msg, index) => writeRow(msg, start + index));
+                }
+            } else {
+                messages.forEach(writeRow);
+                count = messages.length;
+                const removed = prep(`
+                    DELETE FROM chat_messages
+                    WHERE user_id = ? AND character_uuid = ? AND branch_id = ? AND seq >= ?
+                `).run(uid, charUuid, branchId, count);
+                if (removed.changes > 0) changed = true;
+            }
+            return { count, updatedAt: now, changed, revision: changed ? bumpChat(uid, scopeId) : revisionOf(uid, 'chat', scopeId) };
         });
+        if (saved.changed) {
+            const key = JSON.stringify([uid, scopeId]);
+            recentChatRanges.delete(key);
+            if (patch && patch.changes.length <= 64 && key.length <= 1024) {
+                recentChatRanges.set(key, {
+                    revision: saved.revision, baseLength: patch.baseLength,
+                    ranges: patch.changes.map(({ start, remove, items }) => ({ start, remove, size: items.length }))
+                });
+                if (recentChatRanges.size > 128) recentChatRanges.delete(recentChatRanges.keys().next().value);
+            }
+        }
+        return saved;
     };
 
     const deleteScopeData = (userId, name, scopeId) => {
@@ -729,7 +819,10 @@ export const createDataRepo = (db, config) => {
                 return bumpChat(uid, scopeId);
             });
         } else if (name === 'classic_memories') {
-            db.prepare('DELETE FROM memories WHERE user_id = ? AND character_uuid = ? AND branch_id = ?').run(uid, charUuid, branchId);
+            return runTransaction(db, () => {
+                prep('DELETE FROM memories WHERE user_id = ? AND character_uuid = ? AND branch_id = ?').run(uid, charUuid, branchId);
+                return bumpRevision(uid, name, scopeId);
+            });
         } else if (name === 'branches') {
             db.prepare('DELETE FROM story_branches WHERE user_id = ? AND character_uuid = ?').run(uid, charUuid);
         }
@@ -786,7 +879,7 @@ export const createDataRepo = (db, config) => {
                     now
                 );
             });
-            return { count: items.length, updatedAt: now };
+            return { count: items.length, updatedAt: now, revision: bumpRevision(uid, 'classic_memories', scopeId) };
         });
     };
 
@@ -925,7 +1018,30 @@ export const createDataRepo = (db, config) => {
     };
 
     // 合并读取单个角色的分支、当前分支聊天记录与记忆（将切卡网络往返从 3~4 次压缩为 1 次）
-    const getCharacterSession = (userId, characterUuid) => {
+    const readChatDelta = (uid, cid, branch, scope, revision, known) => {
+        if (known?.scope !== scope) return null;
+        const { length, version } = known;
+        if (version === revision && length === chatLength(uid, cid, branch)) {
+            return { baseLength: length, changes: [] };
+        }
+        const recent = recentChatRanges.get(JSON.stringify([uid, scope]));
+        if (recent?.revision !== revision || version + 1 !== revision || length !== recent.baseLength) return null;
+        if (recent.ranges.reduce((n, r) => n + r.size, 0) > 256) return null;
+        const select = prep(`SELECT id, role, name, content, reasoning, meta_json FROM chat_messages
+            WHERE user_id = ? AND character_uuid = ? AND branch_id = ? AND seq >= ? AND seq < ? ORDER BY seq`);
+        const changes = [];
+        let offset = 0;
+        for (const { start, remove, size } of recent.ranges) {
+            const from = start + offset;
+            const items = size ? Array.from(select.iterate(uid, cid, branch, from, from + size), mapChatRow) : [];
+            if (items.length !== size) return null;
+            changes.push({ start, remove, items });
+            offset += size - remove;
+        }
+        return { baseLength: length, changes };
+    };
+
+    const getCharacterSession = (userId, characterUuid, known = null, { deferChat = false } = {}) => {
         const uid = String(userId);
         const cid = String(characterUuid || '').trim();
         if (!cid) return { branches: null, activeBranchId: 'main', scopeId: '', chat: [], memories: [] };
@@ -933,15 +1049,18 @@ export const createDataRepo = (db, config) => {
         const rawData = branchesState?.data && typeof branchesState.data === 'object' ? branchesState.data : null;
         const activeBranchId = String(rawData?.activeBranchId || 'main').trim() || 'main';
         const scopeId = activeBranchId === 'main' ? cid : `${cid}::branch::${activeBranchId}`;
-        const chat = getChatMessages(uid, scopeId);
-        const memories = getMemories(uid, scopeId);
+        const revision = revisionOf(uid, 'chat', scopeId);
+        const chatDelta = readChatDelta(uid, cid, activeBranchId, scopeId, revision, known);
+        const memoryRevision = revisionOf(uid, 'classic_memories', scopeId);
+        const reuseMemories = known?.scope === scopeId && known.memoryRevision === memoryRevision;
         return {
             branches: rawData,
             activeBranchId,
             scopeId,
-            revision: revisionOf(uid, 'chat', scopeId),
-            chat,
-            memories
+            revision,
+            ...(chatDelta ? { chatDelta } : deferChat ? {} : { chat: getChatMessages(uid, scopeId) }),
+            memoryRevision,
+            ...(reuseMemories ? { memoriesUnchanged: true } : { memories: getMemories(uid, scopeId) })
         };
     };
 
@@ -981,27 +1100,44 @@ export const createDataRepo = (db, config) => {
     };
 
     // --- 6. Token 用量 ---
-    const getTokenUsageHistory = (userId, limit = 500) => db.prepare(`
-        SELECT meta_json FROM token_usage_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT ?
-    `).all(String(userId), Math.max(1, Math.min(2000, Number(limit) || 500))).map(r => safeJsonParse(r.meta_json, {}));
+    const getTokenUsageHistory = (userId, limit = 1000) => prep(`
+        SELECT record_id, meta_json FROM token_usage_logs WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
+    `).all(String(userId), Math.max(1, Math.min(1000, Number(limit) || 1000)))
+        .map(row => ({ ...safeJsonParse(row.meta_json, {}), id: row.record_id }));
 
-    const saveTokenUsageHistory = (userId, records = []) => {
+    const usageVersion = uid => revisionOf(uid, 'usage');
+    const saveTokenUsageHistory = (userId, records, { generation = 0, clear = false, legacy = false } = {}) => {
         const uid = String(userId);
-        // 统一按时间戳降序保留最新 1000 条（兼容前端 unshift 倒序数组与正序数组）
-        const list = (Array.isArray(records) ? records : [])
-            .filter(rec => rec && typeof rec === 'object')
-            .sort((a, b) => (Number(b.timestamp || 0) || 0) - (Number(a.timestamp || 0) || 0))
-            .slice(0, 1000);
+        if (!Array.isArray(records) || records.some(rec => !isRecord(rec))) invalid('用量记录格式错误');
+        if (clear && records.length) invalid('清空操作不能同时写入用量');
         const now = Date.now();
         return runTransaction(db, () => {
-            db.prepare('DELETE FROM token_usage_logs WHERE user_id = ?').run(uid);
-            const stmt = db.prepare(`
-                INSERT INTO token_usage_logs (id, user_id, type, model, provider_id, prompt_tokens, completion_tokens, cached_tokens, duration_ms, meta_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            if (generation !== usageVersion(uid)) {
+                throw Object.assign(new Error('用量已在其他设备清空，请刷新后重试'), { statusCode: 409 });
+            }
+            if (clear) {
+                prep('DELETE FROM token_usage_logs WHERE user_id = ?').run(uid);
+                return { count: 0, generation: bumpRevision(uid, 'usage', '') };
+            }
+            const stmt = prep(`
+                INSERT INTO token_usage_logs (id, record_id, user_id, type, model, provider_id, prompt_tokens, completion_tokens, cached_tokens, duration_ms, meta_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, record_id) DO UPDATE SET meta_json = json_set(token_usage_logs.meta_json,
+                    '$.actualQuota', json_extract(excluded.meta_json, '$.actualQuota'),
+                    '$.usageGroup', json_extract(excluded.meta_json, '$.usageGroup'),
+                    '$.usageLogKey', json_extract(excluded.meta_json, '$.usageLogKey'))
+                WHERE ? = 0 AND token_usage_logs.created_at = excluded.created_at
+                    AND token_usage_logs.meta_json <> excluded.meta_json
+                    AND json_extract(token_usage_logs.meta_json, '$.usageLogKey') IS NULL
+                    AND json_extract(excluded.meta_json, '$.usageLogKey') IS NOT NULL
+                    AND json_type(excluded.meta_json, '$.actualQuota') IN ('integer','real')
             `);
-            list.forEach(rec => {
+            for (const rec of records) {
+                let id = typeof rec.id === 'string' && rec.id.trim();
+                if (!id && legacy) id = 'import:' + crypto.createHash('sha256').update(JSON.stringify(rec)).digest('hex');
+                if (!id || id.length > 512) invalid('缺少有效的用量记录 ID');
                 stmt.run(
-                    crypto.randomUUID(),
+                    crypto.randomUUID(), id,
                     uid,
                     String(rec.type || 'chat'),
                     String(rec.model || ''),
@@ -1011,10 +1147,15 @@ export const createDataRepo = (db, config) => {
                     Number(rec.cacheReadTokens ?? rec.cachedTokens ?? rec.cached_tokens ?? 0) || 0,
                     Number(rec.durationMs || 0) || 0,
                     JSON.stringify(rec),
-                    Number(rec.timestamp || now) || now
+                    Number(rec.timestamp || now) || now,
+                    Number(legacy)
                 );
-            });
-            return { count: list.length };
+            }
+            prep(`DELETE FROM token_usage_logs WHERE rowid IN (
+                SELECT rowid FROM token_usage_logs WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET 1000
+            )`).run(uid);
+            const count = prep('SELECT COUNT(*) AS n FROM token_usage_logs WHERE user_id = ?').get(uid).n;
+            return { count, generation };
         });
     };
 
@@ -1057,9 +1198,9 @@ export const createDataRepo = (db, config) => {
         reserveImageVersion,
         upsertImageCacheEntry,
         pruneImageCache,
-        getCharacterSession,
+        getCharacterSession, chatJsonChunks,
         saveImageCache,
-        getTokenUsageHistory,
+        getTokenUsageHistory, usageVersion,
         saveTokenUsageHistory,
         listScopedKeys
     };

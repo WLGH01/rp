@@ -117,9 +117,11 @@ export const createServerAuthAdminController = ({
 
     const refreshAdminPanel = async () => {
         if (serverAuth.user?.role !== 'admin') return;
+        const owner = serverAuth.user.id;
         adminState.loading = true;
         try {
             const res = await serverClient.adminListUsers();
+            if (serverAuth.user?.id !== owner || serverAuth.user.role !== 'admin') return;
             adminState.users = (res.users || []).map(u => ({ ...u, quotaDraft: u.storageQuotaMb }));
             adminState.defaultStorageQuotaMb = res.system?.defaultStorageQuotaMb ?? 0;
             adminState.invites = Array.isArray(res.invites) ? res.invites : [];
@@ -134,7 +136,7 @@ export const createServerAuthAdminController = ({
         }
     };
 
-    const refreshServerAccountInfo = async () => {
+    const refreshServerAccountInfo = async ({ includeAdmin = false } = {}) => {
         if (!serverAuth.enabled || !serverAuth.user) return;
         const owner = serverAuth.user.id;
         try {
@@ -148,7 +150,7 @@ export const createServerAuthAdminController = ({
             serverAuth.currentSessionId = me.currentSessionId || '';
             serverAuth.sessions = Array.isArray(me.sessions) ? me.sessions : [];
             serverAuth.allowRegistration = Boolean(me.system?.allowRegistration);
-            if (me.user?.role === 'admin') await refreshAdminPanel();
+            if (includeAdmin && me.user.role === 'admin') await refreshAdminPanel();
         } catch (error) {
             if (error?.status === 401 && serverAuth.user?.id === owner) {
                 serverAuth.user = null;
@@ -321,7 +323,7 @@ export const createServerAuthAdminController = ({
         try {
             await serverClient.adminUpdateUser(targetUser.id, patch);
             showToast('账号状态已更新', 'success');
-            if (targetUser.id === serverAuth.user?.id) await refreshServerAccountInfo();
+            if (targetUser.id === serverAuth.user?.id) await refreshServerAccountInfo({ includeAdmin: true });
             else await refreshAdminPanel();
         } catch (error) {
             showToast(error?.message || '更新账号失败', 'error');

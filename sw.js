@@ -4,7 +4,66 @@
 //   2. 缓存命名绑定完整注册作用域 URL 的固定长度双哈希，彻底杜绝作用域前缀碰撞，绝不误删同源其他应用或其他作用域缓存。
 //   3. 预缓存全部首屏关键启动依赖且严格校验全部成功，避免预缓存失败时误报离线就绪。
 
-const CACHE_VERSION = 'v2';
+// BEGIN GENERATED ASSETS — node tools/build-frontend.mjs
+const CACHE_VERSION = '5fe29042d4db0db8ecbd';
+const ASSET_REVISIONS = {
+    "./assets/css/styles.css": "b2c2dbabbf588f446cb8",
+    "./assets/css/theme.css": "aa4fa91abdace03b13e4",
+    "./assets/css/utilities.css": "75ba2c5bd58a3f285acf",
+    "./assets/icons/icon-192.png": "f6cf608bd440dd923db7",
+    "./assets/icons/icon.svg": "dcbb78a5d7a17e9f3e1a",
+    "./assets/js/acp-provider.js": "c209876c115550c70067",
+    "./assets/js/api-utils.js": "012a7f0794e9b427c726",
+    "./assets/js/app.js": "2754b4864d76286ade8c",
+    "./assets/js/built-in-content.js": "4eb6ec89aaf0030baa58",
+    "./assets/js/core-utils.js": "2ede5bd1711d143bc022",
+    "./assets/js/data-services.js": "05cee1b6ad216c2f0fa8",
+    "./assets/js/image-archive-queue.js": "008c80baf0a4be4bba14",
+    "./assets/js/image-style-manager.js": "57647c669f0d9bb18361",
+    "./assets/js/modules/acp-console-controller.js": "f2684a84f3bcf41c2c27",
+    "./assets/js/modules/acp-rollover-controller.js": "11cc18da7ec40d6ce589",
+    "./assets/js/modules/character-batch-import.js": "4bb8c3220b679d863598",
+    "./assets/js/modules/character-sort.js": "b7e41a107ba5d4527285",
+    "./assets/js/modules/character-taxonomy.js": "484545f07ae19ad64a0c",
+    "./assets/js/modules/chat-completion.js": "dd705eb8d83df06cf3b4",
+    "./assets/js/modules/chat-persistence.js": "40f480f97146a848a072",
+    "./assets/js/modules/feature-views.js": "f9bb259aec7deffc215d",
+    "./assets/js/modules/index.js": "6a7736b30cb78ac8366a",
+    "./assets/js/modules/lorebook-engine.js": "48bc5197c6ebfb84b400",
+    "./assets/js/modules/memory-context.js": "255cf7cbec0a310ea3aa",
+    "./assets/js/modules/perf-helpers.js": "4c1b403a8d19a9526a14",
+    "./assets/js/modules/pwa-register.js": "e07e7e0b91569474bbf2",
+    "./assets/js/modules/regex-groups.js": "a6bd0a5c4229750356b4",
+    "./assets/js/modules/server-auth-admin.js": "b9648571f2b9d9ef4cbf",
+    "./assets/js/modules/tts-studio-controller.js": "91b3db94cfdc58344379",
+    "./assets/js/modules/ui/custom-select.js": "af7ce3666eda38753402",
+    "./assets/js/modules/views/acp-settings.js": "63278d12da5ecb75d8bf",
+    "./assets/js/modules/views/admin-settings.js": "cc7c6bd32d804f040957",
+    "./assets/js/modules/views/advanced-settings.js": "b4e050595136016c9998",
+    "./assets/js/modules/views/api-settings.js": "33e2ac4500596c69216d",
+    "./assets/js/modules/views/image-settings.js": "4a561998199876c607e0",
+    "./assets/js/modules/views/token-usage.js": "7c16ea03da6cb43c25e4",
+    "./assets/js/modules/views/tts-settings.js": "1b2e9b9e699376bf7527",
+    "./assets/js/mvu.js": "b0409ab4278787cb524b",
+    "./assets/js/nai-download.js": "6ae1fb6754815492d012",
+    "./assets/js/remote-sync.js": "a31094af429f85b2db23",
+    "./assets/js/runtime-services.js": "1a1b1cf6972bcd9fcccb",
+    "./assets/js/server-client.js": "79aba09fcf07d7d4527a",
+    "./assets/js/tavern-helper.js": "838a9747e803684d64ff",
+    "./assets/js/theme.js": "56c20d53d428bf52d07d",
+    "./assets/js/tts-services.js": "2fe8eaaf368b9c98a54a",
+    "./assets/js/ui-components.js": "71802102326f8946419d",
+    "./assets/vendor/dompurify/purify.min.js": "ea4b09082ca4ba0ae71b",
+    "./assets/vendor/fonts/lora.css": "afff94e118472040a9b8",
+    "./assets/vendor/jquery/jquery.min.js": "fc9a93dd241f6b045cbf",
+    "./assets/vendor/js-yaml/dist/js-yaml.min.js": "0de3dec92d20eab9e0b4",
+    "./assets/vendor/marked/marked.min.js": "3e7e7d7feb3e5d58cb6c",
+    "./assets/vendor/sortablejs/Sortable.min.js": "6d0a831fc19b4bae8517",
+    "./assets/vendor/vue/vue.global.prod.js": "b72394052eef1eeda175",
+    "./index.html": "eeaaddf26a9d02236257",
+    "./manifest.webmanifest": "b38102f5634092ad8412"
+};
+// END GENERATED ASSETS
 
 const resolveNormalizedScopeUrl = () => {
     try {
@@ -42,54 +101,11 @@ const VENDOR_CACHE = `${SCOPE_PREFIX}vendor-${CACHE_VERSION}`;
 const ACTIVE_CACHES = new Set([SHELL_CACHE, VENDOR_CACHE]);
 const LEGACY_ROOT_CACHES = new Set(['rphub-shell-v1', 'rphub-vendor-v1', 'rphub-root-shell-v2', 'rphub-root-vendor-v2']);
 
-const CORE_SHELL_URLS = [
-    './',
-    './index.html',
-    './manifest.webmanifest',
-    './assets/icons/icon.svg',
-    './assets/icons/icon-192.png',
-    './assets/css/styles.css',
-    './assets/css/theme.css',
-    './assets/vendor/fonts/lora.css',
-    './assets/vendor/tailwind/tailwind-play.js',
-    './assets/vendor/vue/vue.global.prod.js',
-    './assets/vendor/marked/marked.min.js',
-    './assets/vendor/dompurify/purify.min.js',
-    './assets/vendor/sortablejs/Sortable.min.js',
-    './assets/vendor/jquery/jquery.min.js',
-    './assets/vendor/js-yaml/dist/js-yaml.min.js',
-    './assets/js/theme.js',
-    './assets/js/tailwind-theme.js',
-    './assets/js/server-client.js',
-    './assets/js/modules/index.js',
-    './assets/js/modules/perf-helpers.js',
-    './assets/js/modules/regex-groups.js',
-    './assets/js/modules/character-sort.js',
-    './assets/js/modules/character-taxonomy.js',
-    './assets/js/modules/lorebook-engine.js',
-    './assets/js/modules/pwa-register.js',
-    './assets/js/modules/server-auth-admin.js',
-    './assets/js/modules/acp-console-controller.js',
-    './assets/js/modules/acp-rollover-controller.js',
-    './assets/js/modules/character-batch-import.js',
-    './assets/js/modules/tts-studio-controller.js',
-    './assets/js/modules/ui/custom-select.js',
-    './assets/js/built-in-content.js',
-    './assets/js/core-utils.js',
-    './assets/js/nai-download.js',
-    './assets/js/image-archive-queue.js',
-    './assets/js/api-utils.js',
-    './assets/js/acp-provider.js',
-    './assets/js/remote-sync.js',
-    './assets/js/data-services.js',
-    './assets/js/mvu.js',
-    './assets/js/tavern-helper.js',
-    './assets/js/runtime-services.js',
-    './assets/js/tts-services.js',
-    './assets/js/ui-components.js',
-    './assets/js/image-style-manager.js',
-    './assets/js/app.js'
-];
+const assetKeys = new Map(Object.entries(ASSET_REVISIONS).map(([file, revision]) => {
+    const url = new URL(file, NORMALIZED_SCOPE_URL).href;
+    return [url, url + '?__rphub=' + revision];
+}));
+const indexUrl = new URL('./index.html', NORMALIZED_SCOPE_URL).href;
 
 const BYPASS_PREFIXES = ['/api/', '/llm/', '/sd/', '/mimo/', '/tts-hub/', '/images/'];
 
@@ -108,11 +124,9 @@ const verifyOfflineShellCached = async () => {
         caches.open(SHELL_CACHE),
         caches.open(VENDOR_CACHE)
     ]);
-    for (const relUrl of CORE_SHELL_URLS) {
-        const targetCache = isVendorUrl(relUrl) ? vendorCache : shellCache;
-        const absUrl = new URL(relUrl, NORMALIZED_SCOPE_URL).href;
-        const hit = (await targetCache.match(absUrl)) || (await targetCache.match(relUrl));
-        if (!hit) return false;
+    for (const [url, key] of assetKeys) {
+        const targetCache = isVendorUrl(url) ? vendorCache : shellCache;
+        if (!await targetCache.match(key)) return false;
     }
     return true;
 };
@@ -123,20 +137,28 @@ self.addEventListener('install', (event) => {
             caches.open(SHELL_CACHE),
             caches.open(VENDOR_CACHE)
         ]);
+        const previous = await Promise.all((await caches.keys())
+            .filter(name => name.startsWith(SCOPE_PREFIX) && !ACTIVE_CACHES.has(name))
+            .map(name => caches.open(name)));
         const failures = [];
         await Promise.all(
-            CORE_SHELL_URLS.map(async (relUrl) => {
-                const absUrl = new URL(relUrl, NORMALIZED_SCOPE_URL).href;
+            [...assetKeys].map(async ([absUrl, key]) => {
                 try {
-                    const response = await fetch(absUrl, { cache: 'reload' });
+                    const targetCache = isVendorUrl(absUrl) ? vendorCache : shellCache;
+                    if (await targetCache.match(key)) return;
+                    // Only copy an exact revision. Keep the active version intact until activation.
+                    for (const cache of previous) {
+                        const cached = await cache.match(key);
+                        if (cached) return await targetCache.put(key, cached);
+                    }
+                    const response = await fetch(absUrl, { cache: 'no-cache', priority: 'low' });
                     if (!response || !response.ok) {
-                        failures.push(`${relUrl} (${response ? response.status : 'no-response'})`);
+                        failures.push(`${absUrl} (${response ? response.status : 'no-response'})`);
                         return;
                     }
-                    const targetCache = isVendorUrl(relUrl) ? vendorCache : shellCache;
-                    await targetCache.put(absUrl, response);
+                    await targetCache.put(key, response);
                 } catch (err) {
-                    failures.push(`${relUrl} (${err?.message || 'fetch-error'})`);
+                    failures.push(`${absUrl} (${err?.message || 'fetch-error'})`);
                 }
             })
         );
@@ -196,6 +218,17 @@ self.addEventListener('fetch', (event) => {
         return;
     }
     if (shouldBypass(url, request)) return;
+    // Revision keys are private to the installer. Never overwrite one via runtime caching.
+    if (url.searchParams.has('__rphub')) return;
+
+    const key = assetKeys.get(url.href === NORMALIZED_SCOPE_URL ? indexUrl : url.href);
+    if (key) {
+        event.respondWith((async () => {
+            const cache = await caches.open(isVendorUrl(url.pathname) ? VENDOR_CACHE : SHELL_CACHE);
+            return (await cache.match(key)) || fetch(request);
+        })());
+        return;
+    }
 
     // 不可变第三方离线依赖：Cache-First
     if (isVendorUrl(url.pathname)) {
@@ -229,8 +262,7 @@ self.addEventListener('fetch', (event) => {
             const cached = await cache.match(request);
             if (cached) return cached;
             if (isNavigation) {
-                const fallback = (await cache.match(new URL('./index.html', NORMALIZED_SCOPE_URL).href))
-                    || (await cache.match(NORMALIZED_SCOPE_URL));
+                const fallback = await cache.match(assetKeys.get(indexUrl));
                 if (fallback) return fallback;
             }
             return new Response('当前处于离线状态且未缓存该资源，请检查网络连接。', {

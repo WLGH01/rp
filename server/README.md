@@ -39,8 +39,10 @@ The character list and each chat branch have separate revisions. Read the list o
 - `GET|PUT /v1/settings` — Optimistic locking (`If-Match`), AES-256-GCM secret storage, masked responses only
 - `GET|PUT|POST /v1/characters`, `DELETE /v1/characters/:uuid`
 - `GET|PUT|DELETE /v1/scoped/:name/:scopeId` (`chat` / `classic_memories` / `branches`)
+- `PATCH /v1/scoped/chat/:scopeId` uses the branch revision in `If-Match`. An append looks like `{"baseLength":2,"changes":[{"start":2,"remove":0,"items":[{"role":"user","content":"hello"}]}]}`. Supply non-overlapping ranges in ascending order using zero-based offsets into the original chat. At most one range may change length. Empty `items` deletes the selected rows. Revision and length are checked in the same transaction and conflicts return 409.
+- `GET /v1/character-session/:uuid` optionally accepts `chatScope`, `chatRevision` and `chatLength` together. A matching checkpoint or one available revision of changes yields `chatDelta`. Apply its ranges from last to first. A different branch, missing delta or omitted parameters stream the full `chat` in the same JSON format. With a matching `memoryRevision` for this branch, `memoriesUnchanged: true` replaces the memory array.
 - `GET|PUT /v1/collections/:key` (`worldinfo`, `global_worldinfo`, `regex`, `global_regex`, `global_ui_templates`, `active_tools`, `chargen`)
-- `GET|PUT /v1/image-cache`, `GET|PUT /v1/usage`
+- `GET|PUT /v1/image-cache`, `GET|PATCH /v1/usage`. GET returns the latest 1,000 entries and a `generation`. PATCH takes `expectedUserId`, `generation` and a `data` array. IDs are unique per account and support delayed quota updates. Clear with `clear: true` and an empty array. Stale writes return 409. Legacy PUT merges nonempty lists only until the first clear.
 - `POST /v1/files/images`, `GET /v1/files/stats`, `GET /v1/files/:id` (ownership enforced)
 - `POST /v1/proxy/chat/completions`, `POST /v1/proxy/models`, `POST /v1/proxy/embeddings` (encrypted-key streaming relay)
 - `GET /v1/events` — Real-time SSE sync stream per `user_id`

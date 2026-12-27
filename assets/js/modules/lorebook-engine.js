@@ -344,6 +344,26 @@ const evaluateSingleStep = ({
     return { resolvedEntries, triggerMap, budgetDropped, usedTokens, tokenBudget };
 };
 
+// Keep only the most recent branches. Store immutable text and timer counters, never
+// mutable message/entry objects (MVU may produce fresh entries on every generation).
+const branchTimers = new Map();
+const MAX_CACHED_BRANCHES = 4;
+const MAX_CACHED_CHARS = 4 * 1024 * 1024;
+const advanceTimers = (timers, timedStates, triggered) => {
+    for (const { entry, sticky, cooldown } of timers) {
+        const state = timedStates.get(entry);
+        if (state.stickyLeft > 0) {
+            state.stickyLeft--;
+            if (!state.stickyLeft) state.cooldownLeft = cooldown;
+        } else if (state.cooldownLeft > 0) {
+            state.cooldownLeft--;
+        } else if (triggered.has(entry)) {
+            if (sticky > 1) state.stickyLeft = sticky - 1;
+            else state.cooldownLeft = cooldown;
+        }
+    }
+};
+
 export const resolveWorldInfoEntries = (entries, messages, settings = {}, options = {}) => {
     const activeEntries = (Array.isArray(entries) ? entries : []).filter(entry => entry?.enabled !== false);
     const chatMessages = Array.isArray(messages) ? messages : [];
@@ -351,17 +371,41 @@ export const resolveWorldInfoEntries = (entries, messages, settings = {}, option
     const random = hasCustomRandom ? options.random : Math.random;
 
     const messageCount = chatMessages.length;
-    const hasTimedEntries = activeEntries.some(entry =>
-        !entry.constant && (toNonNegativeInt(entry?.sticky, 0) > 0 || toNonNegativeInt(entry?.cooldown, 0) > 0)
-    );
-
+    const timers = [];
+    for (const entry of activeEntries) {
+        if (entry.constant) continue;
+        const sticky = toNonNegativeInt(entry.sticky, 0);
+        const cooldown = toNonNegativeInt(entry.cooldown, 0);
+        if (sticky || cooldown) timers.push({ entry, sticky, cooldown });
+    }
+    const hasTimedEntries = timers.length > 0;
     const timedStates = new Map();
-    if (hasTimedEntries && messageCount > 1) {
-        for (const entry of activeEntries) {
-            timedStates.set(entry, { stickyLeft: 0, cooldownLeft: 0 });
+    const scope = options.cacheScope;
+    let cache, beforeFinal;
+    const snapshot = () => timers.map(({ entry }) => ({ ...timedStates.get(entry) }));
+    if (hasTimedEntries) {
+        let firstStep = 1, counters;
+        if (scope && !hasCustomRandom && messageCount) {
+            const previous = branchTimers.get(scope);
+            branchTimers.delete(scope);
+            const signature = JSON.stringify([activeEntries, settings]);
+            const texts = chatMessages.map(m => String(m?.content || ''));
+            if (signature.length + texts.reduce((sum, text) => sum + text.length, 0) <= MAX_CACHED_CHARS) {
+                cache = { signature, texts };
+                // Check the entire processed prefix. Same-length edits, undo, rollover
+                // and rule changes must run the original deterministic replay.
+                if (previous?.signature === signature && previous.texts.length <= messageCount &&
+                    previous.texts.every((text, i) => text === texts[i])) {
+                    const repeated = previous.texts.length === messageCount;
+                    firstStep = repeated ? messageCount : previous.texts.length + 1;
+                    counters = repeated ? previous.beforeFinal : previous.afterFinal;
+                }
+            }
         }
-        // 使用与当前步完全一致的判定逻辑逐轮推进 Sticky / Cooldown 状态机
-        for (let stepLen = 1; stepLen < messageCount; stepLen += 1) {
+        timers.forEach(({ entry }, i) => {
+            timedStates.set(entry, counters?.[i] ?? { stickyLeft: 0, cooldownLeft: 0 });
+        });
+        for (let stepLen = firstStep; stepLen < messageCount; stepLen += 1) {
             const stepResult = evaluateSingleStep({
                 activeEntries,
                 chatMessages,
@@ -373,30 +417,9 @@ export const resolveWorldInfoEntries = (entries, messages, settings = {}, option
                 hasTimedEntries,
                 isHistoricalStep: true
             });
-            const triggeredSet = new Set(stepResult.resolvedEntries);
-            for (const entry of activeEntries) {
-                if (entry.constant) continue;
-                const sticky = toNonNegativeInt(entry?.sticky, 0);
-                const cooldown = toNonNegativeInt(entry?.cooldown, 0);
-                if (sticky <= 0 && cooldown <= 0) continue;
-
-                const state = timedStates.get(entry);
-                if (state.stickyLeft > 0) {
-                    state.stickyLeft -= 1;
-                    if (state.stickyLeft === 0 && cooldown > 0) {
-                        state.cooldownLeft = cooldown;
-                    }
-                } else if (state.cooldownLeft > 0) {
-                    state.cooldownLeft -= 1;
-                } else if (triggeredSet.has(entry)) {
-                    if (sticky > 1) {
-                        state.stickyLeft = sticky - 1;
-                    } else if (cooldown > 0) {
-                        state.cooldownLeft = cooldown;
-                    }
-                }
-            }
+            advanceTimers(timers, timedStates, stepResult.triggerMap);
         }
+        if (cache) beforeFinal = snapshot();
     }
 
     const finalStep = evaluateSingleStep({
@@ -410,6 +433,12 @@ export const resolveWorldInfoEntries = (entries, messages, settings = {}, option
         hasTimedEntries,
         isHistoricalStep: false
     });
+
+    if (cache) {
+        advanceTimers(timers, timedStates, finalStep.triggerMap);
+        branchTimers.set(scope, { ...cache, beforeFinal, afterFinal: snapshot() });
+        if (branchTimers.size > MAX_CACHED_BRANCHES) branchTimers.delete(branchTimers.keys().next().value);
+    }
 
     const groups = {
         system_top: [],

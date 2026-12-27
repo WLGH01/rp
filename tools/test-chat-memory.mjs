@@ -42,8 +42,34 @@ try {
         console.log('round', i + 1, Math.round(performance.now() - start), 'ms, peak RSS',
             Math.round(process.resourceUsage().maxRSS / 1024), 'MiB');
     }
+    const deferred = repo.getCharacterSession(user.id, 'test', null, { deferChat: true });
+    assert.equal(deferred.chat, undefined);
+    let bytesSent = 0, largest = 0, chunks = 0;
+    for (const part of repo.chatJsonChunks(user.id, 'test', 1)) {
+        const size = Buffer.byteLength(part);
+        bytesSent += size;
+        largest = Math.max(largest, size);
+        chunks++;
+    }
+    assert.ok(chunks > 100 && largest < 256 * 1024);
+    console.log('Full chat bytes', bytesSent, 'largest chunk', largest, 'chunks', chunks);
+    const slowReader = repo.chatJsonChunks(user.id, 'test', 1);
+    assert.ok(slowReader.next().value.length);
     const edited = [{ role: 'assistant', content: '更新', note: '保留' }];
-    assert.equal(repo.saveChatMessages(user.id, 'test', edited, 1).revision, 2);
+    const patch = { baseLength: 1024, changes: [{ start: 512, remove: 1, items: edited }] };
+    const start = performance.now();
+    const update = repo.saveChatMessages(user.id, 'test', patch, 1, { incremental: true });
+    console.log('patch one row', (performance.now() - start).toFixed(2), 'ms,', Buffer.byteLength(JSON.stringify(patch)), 'bytes');
+    assert.equal(update.revision, 2);
+    assert.throws(() => slowReader.next(), /聊天在读取时已更新/);
+    assert.equal(update.count, 1024);
+    const delta = repo.getCharacterSession(user.id, 'test', { scope: 'test', version: 1, length: 1024 });
+    assert.equal(delta.chat, undefined);
+    assert.equal(delta.chatDelta.changes[0].items[0].note, '保留');
+    assert.equal(repo.saveChatMessages(user.id, 'test', patch, 2, { incremental: true }).changed, false);
+    assert.throws(() => repo.saveChatMessages(user.id, 'test', { ...patch, baseLength: 999 }, 2,
+        { incremental: true }), { statusCode: 409 });
+    assert.equal(repo.saveChatMessages(user.id, 'test', edited, 2).revision, 3);
     const rows = repo.getChatMessages(user.id, 'test');
     assert.equal(rows.length, 1);
     assert.equal(rows[0].content, '更新');

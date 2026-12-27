@@ -67,6 +67,12 @@ SYNC_PORT=8791 node tools/serve.mjs 8788
 
 浏览器访问 `http://127.0.0.1:8788/`。
 
+#### 前端构建与离线缓存
+
+仓库已包含生成好的 CSS 和离线清单，可以直接启动。修改页面、样式、脚本或预缓存资源后，运行 `node tools/build-frontend.mjs`，将更新的 `assets/css/*utilities.css` 和 `sw.js` 随源码一起发布。构建使用仓库内的 Tailwind，无需安装依赖。新增工具类请写出完整类名，方便构建时扫描。
+
+运行 `node tools/build-frontend.mjs --check` 可检查产物是否最新。`node tools/test-frontend-browser.mjs` 使用临时浏览器配置验证离线重载和面板按需加载，可用 `CHROME_PATH` 指定 Chromium。首次安装 PWA 会在后台缓存面板文件，后续版本复用内容未变的文件。
+
 </details>
 
 ## Google AI Studio
@@ -99,6 +105,14 @@ SYNC_PORT=8791 node tools/serve.mjs 8788
 **状态栏空白时**，先刷新最新楼层变量。若没有 `stat_data`，检查初始条目和回复里的更新块。若有数据，核对变量路径、角色正则和酒馆助手的 iframe 注入选项。这里只支持部分 [MVU 接口](https://github.com/N0VI028/JS-Slash-Runner/blob/main/%40types/iframe/exported.mvu.d.ts) 和 [EJS 模板语法](https://github.com/zonde306/ST-Prompt-Template)。依赖任意 JavaScript、完整 Lodash、外部模块或 Zod 校验的卡仍可能需要改写。仅运行来源可信的卡片脚本。
 
 </details>
+
+## 小说书库与用量
+
+小说保存在当前浏览器中，按服务地址和账号分开，本地模式也有独立书库。书库不会自动同步到其他设备。同一浏览器配置下的本地数据没有加密，共用电脑时建议使用不同的浏览器配置文件。
+
+旧版书库没有账号信息。确认旧书都属于你后，在原浏览器、原站点单独打开 [小说页面](./novel/index.html)，在「数据操作」中选择「导出旧版书库备份」。再从主界面进入目标账号的小说页，在「数据操作」中选择「导入旧版书库备份」。导入会追加书籍，重复导入会产生副本，原始书库保留。
+
+服务端按账号保留最近 1,000 条用量。清空后请刷新其他已打开的页面再使用。升级时请同时更新前端和服务端。
 
 ## 生图风格管理
 

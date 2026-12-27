@@ -35,7 +35,7 @@
         orange: scale('amber', 'text')
     };
 
-    tailwind.config = {
+    const config = {
         theme: {
             extend: {
                 // Stacks live in theme.css so CSS and utilities share one definition.
@@ -62,4 +62,11 @@
             }
         }
     };
+    if (globalThis.workshopTheme) {
+        const daisy = token => `oklch(var(--${token}) / <alpha-value>)`;
+        Object.assign(colors, { primary: daisy('p'), secondary: daisy('s'), accent: daisy('a') });
+        textColor.primary = daisy('p');
+        config.future = { hoverOnlyWhenSupported: true };
+    }
+    tailwind.config = config;
 })();

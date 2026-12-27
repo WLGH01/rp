@@ -32,7 +32,6 @@ const {
     StatusNoticeModal,
     MemoryCitationModal,
     StoryBranchModal,
-    TokenUsageView,
     UiTemplatesView,
     UiTemplateEditorModal,
     UiTemplatePending,
@@ -197,8 +196,7 @@ const RollingText = {
 
 const app = createApp({
     components: {
-        ImageStyleManager: window.RPHubImageStyleManager,
-        StyleGallery: window.RPHubStyleGallery,
+        ...window.RPHubModules.featureViews.createFeatureViews(),
         ActionConfirmModal,
         ActiveToolEditorModal,
         AddCharacterModal,
@@ -225,7 +223,6 @@ const app = createApp({
         StatusNoticeModal,
         MemoryCitationModal,
         StoryBranchModal,
-        TokenUsageView,
         UiTemplatesView,
         UiTemplateEditorModal,
         UpdateNotificationModal,
@@ -325,7 +322,7 @@ const app = createApp({
         const isDesktopCharacterLayout = ref(window.innerWidth >= 768);
 
         // Quota State
-        const quotaValue = ref(0);
+        const quotaValue = ref(null);
         const quotaLoading = ref(false);
         const quotaError = ref(false);
 
@@ -337,13 +334,13 @@ const app = createApp({
                 const imageGenToken = settings.imageGenKey.trim();
                 const baseUrl = normalizeServiceBaseUrl(settings.imageGenBaseUrl);
                 if (!imageGenToken || !baseUrl) {
-                    quotaValue.value = 0;
+                    quotaValue.value = null;
                     return;
                 }
                 // 配额查询是原项目作者网关的私有接口（/api/api/getUser）。
                 // 用户换成自己的生图服务后该接口不存在，继续请求只会产生 405 噪音，因此直接跳过。
                 if (!isSta1nQuotaCapableUrl(baseUrl)) {
-                    quotaValue.value = 0;
+                    quotaValue.value = null;
                     return;
                 }
                 const response = await fetch(`${baseUrl}/api/api/getUser`, {
@@ -1407,7 +1404,7 @@ let removedProviderConfigCleared = false;
         const handleRemoteSyncEvent = window.createRemoteSync({
             stopped: () => serverAuth.syncConflict,
             busy: () => !_initComplete || pendingCardSave || dirtyCharacterVersions.size > 0 || pendingLocalSettings
-                || serverClient.hasPendingWrites() || chatHistorySaveTimer || _isApplyingCharacterScopedData
+                || serverClient.hasPendingWrites() || chatPersistence.pending || _isApplyingCharacterScopedData
                 || storyBranchSwitching.value || switchingCharacterIndex.value !== -1 || isConversationBusy.value || isClassicBatchExtracting.value
                 || isCharacterAutoSaveSuspended(),
             version: () => [serverClient.writeEpoch(), dirtyCharacterVersionSeq, pendingCardSaveToken, _characterSwitchEpoch, getCurrentStoryBranchScopeId()].join('/'),
@@ -1417,7 +1414,7 @@ let removedProviderConfigCleared = false;
             },
             client: serverClient,
             activeId: () => currentCharacter.value?.uuid,
-            apply: async ({ id, cards, detail, bundle, session }) => {
+            apply: async ({ id, cards, detail, bundle, session, collections = [] }) => {
                 _isApplyingCharacterScopedData = true;
                 beginSuspendCharacterAutoSave();
                 try {
@@ -1440,15 +1437,38 @@ let removedProviderConfigCleared = false;
                         if (Array.isArray(bundle.userProfiles)) userProfiles.value = bundle.userProfiles;
                         if (bundle.activeProfileId != null) activeProfileId.value = bundle.activeProfileId;
                     }
+                    for (const [key, res] of collections) {
+                        const items = res.data ?? [];
+                        if (!Array.isArray(items)) throw new TypeError('集合格式错误：' + key);
+                        if (key === 'global_worldinfo') {
+                            globalWorldInfo.value = items.map(entry => normalizeWorldInfoEntry({ ...entry, scope: 'global' }));
+                            worldInfo.value = [...cloneForStorage(globalWorldInfo.value), ...worldInfo.value.filter(e => e.scope !== 'global')];
+                        } else if (key === 'global_regex') {
+                            globalRegexScripts.value = items.map(script => normalizeRegexScript({ ...script, scope: 'global' }, 'global'));
+                            regexScripts.value = [...cloneForStorage(globalRegexScripts.value), ...regexScripts.value.filter(e => e.scope !== 'global')];
+                        } else if (key === 'global_ui_templates') {
+                            globalUiTemplates.value = items.map(template => normalizeUiTemplate({ ...template, scope: 'global' }));
+                            if (!session && currentCharacter.value) {
+                                loadGlobalUiTemplateRuntimeForCharacter(currentCharacter.value, globalUiTemplates.value);
+                            }
+                        } else if (key === 'active_tools') {
+                            normalizeActiveTools(items);
+                        }
+                        serverClient.acceptCollection(key, res);
+                    }
                     if (session && currentCharacter.value?.uuid === id) {
                         storyBranches.value = normalizeStoryBranches(currentCharacter.value, session.branches);
                         selectedStoryBranchId.value = activeStoryBranchId.value = session.activeBranchId;
-                        chatHistory.value = session.chat.length ? prepareLoadedChatHistoryForDisplay(session.chat)
-                            : createInitialChatHistory(currentCharacter.value);
-                        classicMemories.value = numberClassicMemories(prepareClassicMemoriesForRuntime(session.memories));
+                        if (!session.keepChat) {
+                            chatHistory.value = session.chat.length ? prepareLoadedChatHistoryForDisplay(session.chat)
+                                : createInitialChatHistory(currentCharacter.value);
+                        }
+                        if (!session.keepMemories) {
+                            classicMemories.value = numberClassicMemories(prepareClassicMemoriesForRuntime(session.memories));
+                        }
                         acceptDisplayedSession(session);
                         _classicMemoriesLoaded = true;
-                        resetChatRenderWindow();
+                        if (!session.keepChat) resetChatRenderWindow();
                         loadGlobalUiTemplateRuntimeForCharacter(currentCharacter.value);
                         clearStoryBranchTransientContext();
                     }
@@ -1457,7 +1477,7 @@ let removedProviderConfigCleared = false;
                     endSuspendCharacterAutoSave();
                     _isApplyingCharacterScopedData = false;
                 }
-                if (session) await scrollChatToBottom();
+                if (session && !session.keepChat) await scrollChatToBottom();
             }
         });
         // --- Google Antigravity ACP 控制台与长会话 Rollover（实现已拆分至 acp-console-controller.js / acp-rollover-controller.js）---
@@ -1791,6 +1811,9 @@ let removedProviderConfigCleared = false;
             if (['RPH_FORUM_READY', 'RPH_FORUM_IMPORT_CARD', 'RPH_FORUM_THEME_REQUEST'].includes(event.data?.type)) {
                 const iframe = getSquareFrame();
                 if (!iframe || event.source !== iframe.contentWindow || event.origin !== getSquareOrigin()) return;
+                clearTimeout(squareReadyTimer);
+                squareWaiting.value = false;
+                isSquareLoading.value = false;
                 if (event.data.type === 'RPH_FORUM_THEME_REQUEST') {
                     sendSquareTheme(event.source);
                     return;
@@ -2867,6 +2890,7 @@ let removedProviderConfigCleared = false;
         let _characterSwitchEpoch = 0;
         let _characterSwitchSavePromise = Promise.resolve();
         let _initComplete = false; // 守卫标志：防止 onMounted 初始化阶段写入默认值覆盖服务端数据
+        let migratedUserProfile = false;
 
         // --- Active Tool System State ---
         const getActiveToolLatestUserReminder = () => activeToolConfig.reminder;
@@ -3155,6 +3179,8 @@ let removedProviderConfigCleared = false;
             tokenUsageChatBreakdown,
             latestMainTokenUsage
         } = useTokenUsage({
+            serverStorage: isServerStorageEnabled,
+            storageOwner: () => serverAuth.user?.id,
             pageSize: LIST_PAGE_SIZE,
             cloneForStorage,
             confirm: (...args) => confirmAction(...args),
@@ -3171,133 +3197,13 @@ let removedProviderConfigCleared = false;
             saveStoredValue: setStoredValue,
             toast: (...args) => showToast(...args)
         });
-        // 所有站内 LLM 调用的统一出口：调用方可以带 providerId（模型绑定的地址），
-        // 不带就按「模型在全地址模型表里唯一命中 → 界面当前地址」兜底。
-        // 这样「槽位 3 的模型属于自定义地址 2、界面停在地址 1」也不会再发错地址。
-        const requestTrackedChatCompletion = (options, type) => {
-            const { providerId, ...rest } = options || {};
-            const target = resolveProviderRequestTarget(rest.model, providerId);
-            if (target.kind === 'disabled') {
-                return Promise.reject(new Error('当前模型的提供商已关闭，请选择其他模型。'));
-            }
-            const reqCharacterId = String(currentCharacter.value?.uuid || '');
-            const reqStoryScopeId = String(buildStoryBranchScopeId(reqCharacterId, activeStoryBranchId.value) || '');
-            if (target.kind === 'acp') {
-                // 即使允许辅助任务，或在工具执行期间切换了提供商，也不能用 ACP 自动续写。
-                if (type === 'tool_continuation') {
-                    return Promise.reject(new Error('Google Antigravity ACP 不支持自定义工具自动续写。'));
-                }
-                const isMainChat = type === 'chat';
-                const isAuthorizedRollover = type === 'acp_rollover' && options?.allowUserInitiatedAcpRollover === true;
-                if (!isMainChat && !isAuthorizedRollover && !settings.acpAllowAuxTasks) {
-                    return Promise.reject(new Error('合规保护已拦截：辅助任务默认不走 Google Antigravity ACP（避免后台自动化多次调用触发风控）。请为该辅助任务单独指定 API Key 模型，或在「设置 → Google Antigravity ACP」中显式开启「允许辅助任务使用 ACP」。'));
-                }
-                // 辅助任务（记忆补录/二次压缩/生图 Tag 规范化等）可能并发发起，
-                // 必须使用独立的临时 conversationKey，避免共享固定 key 触发 ACP 409 冲突。
-                const conversationKey = rest.conversationKey || (isMainChat
-                    ? getCurrentAcpConversationKey()
-                    : `aux::${type || 'generic'}::${generateUUID()}`);
-                return acpProvider.requestChatCompletion({
-                    endpoint: target.url,
-                    bridgeToken: target.bridgeToken || '',
-                    model: rest.model,
-                    messages: rest.messages,
-                    reasoningEffort: String(rest.reasoningEffort || '').trim(),
-                    conversationKey,
-                    assistantName: isMainChat ? String(currentCharacter.value?.name || '') : '',
-                    chatLabel: isMainChat ? String(currentCharacter.value?.name || '') : '',
-                    resetSession: Boolean(rest.resetSession) || !isMainChat || (type === 'chat' && pendingFreshAcpChats.has(conversationKey)),
-                    sessionPolicy: isMainChat ? String(settings.acpSessionPolicy || 'sticky') : 'stateless',
-                    deduplicateTrailingNotes: isMainChat && settings.acpTrailingDedupMode !== 'off',
-                    bodyTarget: isMainChat && settings.acpBodyEnabled ? settings.acpBodyTarget : 0,
-                    trailingDedupMode: isMainChat ? String(settings.acpTrailingDedupMode || 'off') : 'off',
-                    trailingRefreshInterval: isMainChat ? Math.max(0, Math.min(50, Math.round(Number(settings.acpTrailingRefreshInterval) || 0))) : 0,
-                    compatAssistantPrefill: isMainChat && Boolean(settings.acpCompatAssistantPrefill),
-                    stream: rest.stream,
-                    timeoutMs: rest.timeoutMs,
-                    signal: rest.signal,
-                    onBeforeRequest: rest.onBeforeRequest,
-                    onDelta: rest.onDelta,
-                    onSession: (info) => {
-                        if (!isMainChat) return;
-                        if (type === 'chat' && info?.sessionId && !info.reused) pendingFreshAcpChats.delete(conversationKey);
-                        if (conversationKey !== getCurrentAcpConversationKey()) return;
-                        if (!info?.reused) acpState.lastContextUsage = null;
-                        acpState.lastSessionId = String(info?.sessionId || '');
-                        acpState.lastSessionReused = Boolean(info?.reused);
-                    },
-                    onContextUsage: (ctx) => {
-                        if (!isMainChat || conversationKey !== getCurrentAcpConversationKey() || !ctx || !(ctx.size > 0)) return;
-                        acpState.lastContextUsage = ctx;
-                    },
-                    onFreshnessHint: (hint) => {
-                        if (!isMainChat) return;
-                        acpState.freshnessHint = hint || null;
-                    },
-                    onChunked: (info) => {
-                        if (!isMainChat || !info?.chunkCount) return;
-                        showToast(`输入较大，已按语义分 ${info.chunkCount} 片送入以防止规则截断`, 'info');
-                    },
-                    onUsage: (usage, metrics) => {
-                        if (isMainChat && conversationKey === getCurrentAcpConversationKey()) {
-                            acpState.lastTurnMeta = {
-                                timestamp: Date.now(),
-                                ...(metrics || {})
-                            };
-                            if (metrics?.contextSize > 0) {
-                                acpState.lastContextUsage = { used: metrics.contextUsed || 0, size: metrics.contextSize };
-                            }
-                        }
-                        recordApiUsage(usage, {
-                            type,
-                            model: rest.model,
-                            apiUrl: target.url,
-                            apiKey: '',
-                            providerId: target.providerId || acpProvider.ACP_PROVIDER_ID,
-                            providerKind: 'acp',
-                            providerName: getApiProviderLabel(target.providerId || acpProvider.ACP_PROVIDER_ID) || 'Google Antigravity ACP',
-                            characterId: reqCharacterId,
-                            storyScopeId: reqStoryScopeId,
-                            chatLabel: isMainChat ? String(currentCharacter.value?.name || '') : '辅助任务',
-                            ...metrics,
-                            bodyHan: isMainChat ? metrics?.bodyHan : null
-                        });
-                    }
-                }).then(result => {
-                    if (isMainChat) {
-                        acpState.pendingKeepAliveKeys = acpState.pendingKeepAliveKeys.filter(key => key !== conversationKey);
-                        acpState.pendingKeepAliveNow = false;
-                    }
-                    return result;
-                });
-            }
-            // AI Studio 使用模型默认思考档位，其他 Gemini 网关保留 medium 兼容逻辑。
-            const reasoningEffort = resolveRequestReasoningEffort(rest.model, rest.reasoningEffort, target.url);
-            const useProxy = shouldUseServerLlmProxy(target);
-            const request = {
-                url: useProxy
-                    ? `${serverClient.apiBase}/v1/proxy/chat/completions`
-                    : buildApiEndpoint(target.url, 'chat/completions'),
-                apiKey: useProxy ? '' : target.apiKey,
-                ...(useProxy ? { useServerProxy: true, upstreamApiUrl: target.url, upstreamProviderId: target.providerId } : {}),
-                ...rest,
-                ...(reasoningEffort ? { reasoningEffort } : {})
-            };
-            const resolvedProviderKind = classifyUsageProvider({ providerId: target.providerId, apiUrl: target.url });
-            return requestChatCompletion({ ...request, onUsage: (usage, metrics) => recordApiUsage(usage, {
-                type,
-                model: request.model,
-                apiUrl: target.url,
-                apiKey: useProxy ? '' : target.apiKey,
-                providerId: target.providerId || '',
-                providerKind: resolvedProviderKind,
-                providerName: getApiProviderLabel(target.providerId) || '',
-                characterId: reqCharacterId,
-                storyScopeId: reqStoryScopeId,
-                chatLabel: currentCharacter.value?.name || '',
-                ...metrics
-            }) });
-        };
+        const requestTrackedChatCompletion = window.RPHubModules.createChatCompletion({
+            resolveProviderRequestTarget, getCurrentCharacter: () => currentCharacter.value, buildStoryBranchScopeId, activeStoryBranchId,
+            getCurrentAcpConversationKey, generateUUID, acpProvider, pendingFreshAcpChats, acpState, settings,
+            showToast: (...args) => showToast(...args), recordApiUsage, getApiProviderLabel, resolveRequestReasoningEffort, shouldUseServerLlmProxy,
+            serverClient, buildApiEndpoint, classifyUsageProvider, requestChatCompletion
+        });
+
         const {
             avatarShrink,
             cleanupUnusedStorage,
@@ -3378,12 +3284,40 @@ let removedProviderConfigCleared = false;
         const hasOpenedSquare = ref(false);
         const isSquareLoading = ref(true);
         const squareUrl = ref(resolveSquareUrl());
+        const squareWaiting = ref(false);
+        const squareFrameKey = ref(0);
+        let squareReadyTimer;
+        const startSquareLoad = () => {
+            if (squareImportPending) return;
+            clearTimeout(squareReadyTimer);
+            squareWaiting.value = false;
+            isSquareLoading.value = true;
+            squareFrameKey.value++;
+            squareReadyTimer = setTimeout(() => {
+                squareWaiting.value = true;
+            }, 15000);
+        };
+        onBeforeUnmount(() => clearTimeout(squareReadyTimer));
 
         const onSquareLoad = () => {
             isSquareLoading.value = false;
             getSquareFrame()?.contentWindow?.postMessage({ type: 'RPHUB_IMPORT_READY' }, getSquareOrigin());
             sendSquareTheme();
         };
+
+        // A mounted novel editor stays bound to its opening account.
+        window.getRPHubNovelScope = () => {
+            if (!serverAuth.checked) return null;
+            if (!serverAuth.enabled) return 'local';
+            const id = serverAuth.user?.id;
+            if (!id) return null;
+            const api = new URL(serverClient.apiBase, window.location.href);
+            return JSON.stringify([api.origin, api.pathname, id]);
+        };
+        watch(window.getRPHubNovelScope, () => {
+            if (currentView.value === 'novel') currentView.value = 'chat';
+            tokenUsageHistory.value = [];
+        });
 
         // Novel State
         const isNovelLoading = ref(true);
@@ -3439,7 +3373,6 @@ let removedProviderConfigCleared = false;
             activeSortable = null;
             settingsHelpTopic.value = '';
             if (newView === 'characters') {
-                characterGridView.value = false;
                 isBatchDeleteMode.value = false;
                 selectedCharacterUuids.value = new Set();
                 hasOpenedCharacterManager.value = true;
@@ -3449,7 +3382,7 @@ let removedProviderConfigCleared = false;
             } else if (newView === 'square') {
                 if (!hasOpenedSquare.value) {
                     hasOpenedSquare.value = true;
-                    isSquareLoading.value = true;
+                    startSquareLoad();
                 } else {
                     sendSquareTheme();
                 }
@@ -3473,77 +3406,11 @@ let removedProviderConfigCleared = false;
         );
         const getCurrentStoryBranchScopeId = () => getStoryBranchScopeId(currentCharacter.value?.uuid);
 
-        let chatHistorySaveTimer = null;
-        let chatHistorySaveQueue = Promise.resolve(true);
-        let lastChatSaveErrorToastAt = 0;
-
-        const isRetryableChatStorageError = (error) => {
-            const name = String(error?.name || '');
-            return isDatabaseClosingError(error)
-                || ['AbortError', 'UnknownError', 'InvalidStateError', 'TransactionInactiveError'].includes(name);
-        };
-
-        const notifyChatSaveFailure = (error) => {
-            console.error('Failed to save chat history after retries:', error);
-            const now = Date.now();
-            if (now - lastChatSaveErrorToastAt < 5000) return;
-            lastChatSaveErrorToastAt = now;
-            const message = error?.name === 'QuotaExceededError'
-                ? '存储空间不足，聊天记录未能保存，请先释放浏览器存储空间'
-                : '聊天记录保存失败，旧记录未被覆盖，请不要刷新并稍后重试';
-            showToast(message, 'error', 5000);
-        };
-
-        const saveChatHistoryNow = (storyScopeId = getCurrentStoryBranchScopeId(), history = chatHistory.value) => {
-            if (chatHistorySaveTimer) {
-                clearTimeout(chatHistorySaveTimer);
-                chatHistorySaveTimer = null;
-            }
-            if (!storyScopeId) return Promise.resolve(false);
-
-            try {
-                const historyToSave = cloneForStorage(history);
-                const saveTask = async () => {
-                    let lastError = null;
-                    for (let attempt = 1; attempt <= 3; attempt++) {
-                        try {
-                            if (!getMainDb()) await initDB();
-                            await setScopedStoredValue('chat', storyScopeId, historyToSave, { clone: false });
-                            return true;
-                        } catch (error) {
-                            lastError = error;
-                            if (attempt === 3 || !isRetryableChatStorageError(error)) break;
-                            await new Promise(resolve => setTimeout(resolve, attempt * 250));
-                        }
-                    }
-                    notifyChatSaveFailure(lastError);
-                    return false;
-                };
-
-                chatHistorySaveQueue = chatHistorySaveQueue.then(saveTask, saveTask);
-                return chatHistorySaveQueue;
-            } catch (error) {
-                notifyChatSaveFailure(error);
-                return Promise.resolve(false);
-            }
-        };
-
-        const scheduleChatHistorySave = () => {
-            if (chatHistorySaveTimer) clearTimeout(chatHistorySaveTimer);
-            const delay = (isGenerating.value || isRemoteGenerating.value) ? 1500 : 300;
-            chatHistorySaveTimer = setTimeout(() => {
-                chatHistorySaveTimer = null;
-                saveChatHistoryNow();
-            }, delay);
-        };
-
-        const flushPendingChatHistorySave = async () => {
-            if (chatHistorySaveTimer) {
-                await saveChatHistoryNow();
-                return;
-            }
-            await chatHistorySaveQueue;
-        };
+        const chatPersistence = window.RPHubModules.createChatPersistence({
+            getCurrentStoryBranchScopeId, chatHistory, serverAuth, serverClient, cloneForStorage,
+            getMainDb, initDB, setScopedStoredValue, isDatabaseClosingError, showToast: (...args) => showToast(...args), isGenerating, isRemoteGenerating
+        });
+        const { saveChatHistoryNow, scheduleChatHistorySave, flushPendingChatHistorySave, isRetryableChatStorageError } = chatPersistence;
 
         const saveMemorySettingsNow = async (skipUnchanged = false) => {
             if (!_initComplete) return;
@@ -3573,46 +3440,39 @@ let removedProviderConfigCleared = false;
             }
         };
 
-        const saveData = async (options = {}) => {
-            const { saveMemories = true, saveCharacters = true } = options;
-            try {
-                if (!getMainDb()) await initDB();
+        // Only read the sections being saved. In particular, a settings change never clones chat or cards.
+        const saveSection = {
+            settings: () => {
                 settings.contextSize = MAX_CONTEXT_SIZE;
                 removeLegacyToolSettings();
-                if (saveCharacters) await saveCharactersNow();
-                await setStoredValue('settings', settings);
-                // 预设集随 settings 落盘（settings.presetSets），不再单独写 'presets' 键。
-                // 老键只在 loadData 里读一次做迁移，此后只写不读，避免删掉的预设被迁回来。
-                await setStoredValue('regex', regexScripts.value);
-                await setStoredValue('global_regex', globalRegexScripts.value);
-                await setStoredValue('worldinfo', worldInfo.value);
-                await setStoredValue('global_worldinfo', globalWorldInfo.value);
-                await setStoredValue('worldinfo_settings', worldInfoSettings);
-                await setStoredValue('global_ui_templates', globalUiTemplates.value);
-                await setStoredValue('active_tools', normalizeActiveTools(), { clone: false });
-                // 守卫：初始化完成前不写入用户/记忆数据，防止默认值覆盖服务端已有数据
-                if (_initComplete) {
-                    await setStoredValue('user', user);
-                    await setStoredValue('user_profiles', JSON.parse(JSON.stringify(userProfiles.value)));
-                    if (activeProfileId.value) await setStoredValue('active_profile_id', activeProfileId.value);
-                }
-
-                // Save Chat State
-                if (currentCharacterIndex.value >= 0) {
-                    await setStoredValue('last_active_char', serverAuth.enabled ? currentCharacter.value.uuid : currentCharacterIndex.value);
-                    await saveChatHistoryNow();
-                }
-
-                // Save Memory State
-                await saveMemorySettingsNow();
-                if (saveMemories) {
-                    await saveClassicMemoriesNow();
-                }
+                return setStoredValue('settings', settings);
+            },
+            characters: saveCharactersNow,
+            memory_settings: saveMemorySettingsNow,
+            worldinfo_settings: () => setStoredValue('worldinfo_settings', worldInfoSettings),
+            global_regex: () => setStoredValue('global_regex', globalRegexScripts.value),
+            global_worldinfo: () => setStoredValue('global_worldinfo', globalWorldInfo.value),
+            global_ui_templates: () => setStoredValue('global_ui_templates', globalUiTemplates.value),
+            active_tools: () => setStoredValue('active_tools', normalizeActiveTools(), { clone: false }),
+            user: () => setStoredValue('user', user),
+            user_profiles: () => setStoredValue('user_profiles', userProfiles.value),
+            active_profile_id: () => activeProfileId.value && setStoredValue('active_profile_id', activeProfileId.value),
+            // Legacy combined lists are only used by the local store.
+            regex: () => setStoredValue('regex', regexScripts.value),
+            worldinfo: () => setStoredValue('worldinfo', worldInfo.value)
+        };
+        const saveData = async (keys = ['settings'], { silent = false } = {}) => {
+            try {
+                if (!getMainDb()) await initDB();
+                // Queue related settings in the same turn so the server adapter sends one patch.
+                await Promise.all(keys.map(key => saveSection[key]()));
+                return null;
             } catch (e) {
                 console.error('Save failed:', e);
-                if (e.name === 'QuotaExceededError') {
-                    showToast('存储空间不足，无法保存', 'error');
+                if (!silent && !serverAuth.syncConflict) {
+                    showToast(e.name === 'QuotaExceededError' ? '存储空间不足，无法保存' : '保存失败，请检查连接后重试', 'error');
                 }
+                return e;
             }
         };
 
@@ -3626,24 +3486,17 @@ let removedProviderConfigCleared = false;
                 }
                 if (!getMainDb()) await initDB();
                 if (!await saveChatHistoryNow(storyScopeId, historySource)) return false;
-                await saveClassicMemoriesNow(storyScopeId, classicMemorySource);
+                await saveClassicMemoriesNow(storyScopeId, classicMemorySource, serverAuth.enabled);
                 if (saveTemplateRuntime) {
                     await saveCharactersNow();
                     await setStoredValue('global_ui_templates', globalUiTemplates.value);
                 }
             } catch (e) {
                 console.error('Save conversation mutation failed:', e);
+                if (!serverAuth.syncConflict) showToast('聊天或记忆保存失败，请检查连接', 'error');
+                return false;
             }
         };
-
-        // Auto-save memory settings when changed (debounced to avoid lag on slider drag)
-        let _memorySettingsSaveTimer = null;
-        watch(memorySettings, () => {
-            clearTimeout(_memorySettingsSaveTimer);
-            _memorySettingsSaveTimer = setTimeout(() => {
-                saveMemorySettingsNow().catch(e => console.error('Save memory settings failed:', e));
-            }, 500);
-        }, { deep: true });
 
         const loadData = async () => {
             try {
@@ -3997,7 +3850,7 @@ let removedProviderConfigCleared = false;
                     return true;
                 };
                 if (purgeStaleImageRegex()) {
-                    await setStoredValue('regex', regexScripts.value);
+                    if (!serverAuth.enabled || !savedGlobalRegex) await setStoredValue('regex', regexScripts.value);
                     await setStoredValue('global_regex', globalRegexScripts.value);
                 }
 
@@ -4039,6 +3892,7 @@ let removedProviderConfigCleared = false;
                     user.uuid = firstProfile.uuid;
                     userProfiles.value = [firstProfile];
                     activeProfileId.value = firstProfile.uuid;
+                    migratedUserProfile = true;
                 }
 
                 // Load Last Active Character Index
@@ -4054,17 +3908,23 @@ let removedProviderConfigCleared = false;
                 normalizeMemorySettings();
 
                 // 后台异步加载 Token 用量统计，不阻塞首屏进入
+                const pendingHistory = tokenUsageHistory.value;
                 getStoredValue('token_usage_history').then((savedTokenUsageHistory) => {
-                    if (Array.isArray(savedTokenUsageHistory)) {
-                        tokenUsageHistory.value = savedTokenUsageHistory
+                    if (pendingHistory === tokenUsageHistory.value && Array.isArray(savedTokenUsageHistory)) {
+                        const pendingIds = new Set(pendingHistory.map(record => record.id));
+                        const loaded = savedTokenUsageHistory.filter(record => !record?.id || !pendingIds.has(record.id))
                             .filter(record => record && typeof record === 'object')
                             .map(record => ({
                                 ...record,
                                 cacheWriteTokens: Number.isFinite(record.cacheWriteTokens) ? record.cacheWriteTokens : 0
                             }))
                             .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+                        tokenUsageHistory.value = pendingHistory.concat(loaded).slice(0, isServerStorageEnabled() ? 1000 : undefined);
                     }
-                }).catch(() => {});
+                }).catch(error => {
+                    console.warn('用量记录读取失败', error);
+                    showToast('用量记录读取失败，请检查连接后刷新', 'warning');
+                });
 
                 return true;
             } catch (e) {
@@ -4078,6 +3938,7 @@ let removedProviderConfigCleared = false;
         watch(worldInfo, (newVal) => {
             // 切换或加载角色时世界书本就是“全局 + 该角色”拼出来的，无需反向同步，省下整份世界书的几轮序列化。
             if (_isApplyingCharacterScopedData) return;
+            if (_initComplete && !serverAuth.enabled) debouncedSave('worldinfo');
             const normalized = JSON.parse(JSON.stringify(newVal)).map(normalizeWorldInfoEntry);
             const globalEntries = normalized.filter(entry => entry.scope === 'global');
             if (JSON.stringify(globalWorldInfo.value) !== JSON.stringify(globalEntries)) {
@@ -4088,7 +3949,7 @@ let removedProviderConfigCleared = false;
                 const char = characters.value[currentCharacterIndex.value];
                 if (!char._summary) {
                     const characterEntries = normalized.filter(entry => entry.scope !== 'global');
-                    if (JSON.stringify(char.worldInfo) !== JSON.stringify(characterEntries)) {
+                    if (JSON.stringify(char.worldInfo ?? []) !== JSON.stringify(characterEntries)) {
                         char.worldInfo = characterEntries;
                     }
                 }
@@ -4097,6 +3958,7 @@ let removedProviderConfigCleared = false;
 
         watch(regexScripts, (newVal) => {
             if (_isApplyingCharacterScopedData) return;
+            if (_initComplete && !serverAuth.enabled) debouncedSave('regex');
             const normalized = JSON.parse(JSON.stringify(newVal)).map(script => normalizeRegexScript(script));
             const globalScripts = normalized.filter(script => script.scope === 'global');
             if (JSON.stringify(globalRegexScripts.value) !== JSON.stringify(globalScripts)) {
@@ -4109,7 +3971,7 @@ let removedProviderConfigCleared = false;
                 const char = characters.value[currentCharacterIndex.value];
                 if (!char._summary) {
                     const characterScripts = normalized.filter(script => script.scope !== 'global');
-                    if (JSON.stringify(char.regexScripts) !== JSON.stringify(characterScripts)) {
+                    if (JSON.stringify(char.regexScripts ?? []) !== JSON.stringify(characterScripts)) {
                         char.regexScripts = characterScripts;
                     }
                 }
@@ -5506,8 +5368,8 @@ let removedProviderConfigCleared = false;
             settings.ttsHubEndpoint, settings.ttsHubKey, settings.ttsHubRefAudio, settings.ttsHubRefText,
             settings.ttsHubLang, settings.ttsHubDepth, settings.ttsGsvEndpoint
         ], () => {
-            if (!_initComplete) return;
-            saveData({ saveMemories: false, saveCharacters: false });
+            if (!_initComplete || _isApplyingCharacterScopedData) return;
+            saveData();
         });
 
         const styleManager = ref(null);
@@ -7375,15 +7237,27 @@ let removedProviderConfigCleared = false;
         };
 
         // Debounced Save（使用单调递增令牌，避免旧写入完成时提前清除新编辑的 pending 标志）
-        const _debouncedSaveImpl = debounce((token) => {
-            saveData({ saveMemories: false, saveCharacters: false }).finally(() => {
-                if (token === pendingLocalSettingsToken) pendingLocalSettings = false;
-            });
-        }, 1000);
-        const debouncedSave = () => {
+        const pendingSections = new Set();
+        let sectionSaveTimer;
+        const flushSections = async (token, retryDelay = 0) => {
+            const error = await saveData([...pendingSections], { silent: retryDelay > 0 });
+            if (token !== pendingLocalSettingsToken) return;
+            if (!error) {
+                pendingSections.clear();
+                pendingLocalSettings = false;
+            } else if (serverAuth.enabled && !serverAuth.syncConflict &&
+                (!error.status || error.status >= 500 || error.status === 429 || error.status === 408)) {
+                // Keep SSE paused until local edits are safe. Never rebase and retry a conflict.
+                const delay = Math.min(30000, retryDelay * 2 || 2000);
+                sectionSaveTimer = setTimeout(() => flushSections(token, delay), delay);
+            }
+        };
+        const debouncedSave = (key = 'settings') => {
+            pendingSections.add(key);
             pendingLocalSettings = true;
             const token = ++pendingLocalSettingsToken;
-            _debouncedSaveImpl(token);
+            clearTimeout(sectionSaveTimer);
+            sectionSaveTimer = setTimeout(() => flushSections(token), 1000);
         };
         const _debouncedCharacterSaveImpl = debounce((token) => {
             saveCharactersNow().catch(error => console.error('Save characters failed:', error))
@@ -7418,13 +7292,19 @@ let removedProviderConfigCleared = false;
         ]), () => {
             if (_initComplete && !isCharacterAutoSaveSuspended()) { debouncedCharacterSave(); }
         });
-        watch([settings, worldInfoSettings, presets, regexScripts, globalRegexScripts, worldInfo, globalWorldInfo, globalUiTemplates, activeTools, user, recentGenerationTimes], () => {
-            if (!_initComplete || _isApplyingCharacterScopedData) return;
-            debouncedSave();
-        }, { deep: true });
+        for (const [key, source] of Object.entries({
+            settings: [settings, presets], worldinfo_settings: worldInfoSettings, memory_settings: memorySettings,
+            global_regex: globalRegexScripts, global_worldinfo: globalWorldInfo, global_ui_templates: globalUiTemplates,
+            active_tools: activeTools, user, user_profiles: userProfiles, active_profile_id: activeProfileId
+        })) {
+            watch(source, () => {
+                if (!_initComplete || _isApplyingCharacterScopedData) return;
+                debouncedSave(key);
+            }, { deep: true });
+        }
 
         // Watch chat history length only so large histories do not get traversed on load.
-        // Message edits and generation completion still call saveData/saveChatHistoryNow directly.
+        // In-place message edits explicitly schedule a chat save.
         watch(() => chatHistory.value.length, () => {
             if (_isApplyingCharacterScopedData) return;
             scheduleChatHistorySave();
@@ -7438,7 +7318,7 @@ let removedProviderConfigCleared = false;
         // 否则每次重绘背景样式、每新建一个消息头像，浏览器都要重新解析整段 data URL。
         let avatarDisplayCache = { source: '', url: '' };
         const currentCharacterAvatar = computed(() => {
-            const source = currentCharacter.value?.avatar || '';
+            const source = currentCharacter.value?.avatar || defaultAvatar;
             const comma = source.indexOf(',');
             if (source.length < 1e6 || !/^data:[^,]*;base64$/.test(source.slice(0, comma))) return source;
             if (avatarDisplayCache.source !== source) {
@@ -7619,7 +7499,8 @@ let removedProviderConfigCleared = false;
 
             if (changedFieldCount > 0) {
                 saveGlobalUiTemplateRuntimeForCharacter();
-                saveData({ saveMemories: false });
+                saveData(['characters', 'global_ui_templates']);
+                scheduleChatHistorySave();
                 markUiTemplateStatus('success', `更新 ${changedFieldCount} 项`, 0, targetMessage.id || null);
                 return { handled: true, changed: true };
             }
@@ -7867,9 +7748,9 @@ let removedProviderConfigCleared = false;
             });
         };
 
-        const loadGlobalUiTemplateRuntimeForCharacter = (char = currentCharacter.value) => {
+        const loadGlobalUiTemplateRuntimeForCharacter = (char = currentCharacter.value, templates = getUiTemplatesForRuntime(char)) => {
             const key = getUiTemplateRuntimeKey(char);
-            getUiTemplatesForRuntime(char).forEach(template => {
+            templates.forEach(template => {
                 const runtime = key && template.runtimeByCharacter ? template.runtimeByCharacter[key] : null;
                 const legacyCharacterState = activeStoryBranchId.value === STORY_BRANCH_MAIN_ID && template.scope === 'character';
                 template.variableState = cloneUiObject(runtime?.variableState
@@ -8322,114 +8203,13 @@ let removedProviderConfigCleared = false;
             selectStoryBranchNode(branchId);
         };
 
-        const isSecondaryClassicMemory = (memory) => memory?.secondaryCompressed === true;
-        const getClassicMemoryTurnRange = (memory) => {
-            const fallbackTurn = Math.max(1, Number(memory?.turn) || 1);
-            const start = Math.max(1, Number(memory?.turnStart) || fallbackTurn);
-            const end = Math.max(start, Number(memory?.turnEnd) || fallbackTurn);
-            return { start, end };
-        };
-        const getClassicSecondaryMemoryMarker = (memory) => {
-            const range = getClassicMemoryTurnRange(memory);
-            return `总结记忆 第 ${range.start}-${range.end} 轮`;
-        };
-
-        const buildClassicMemoryLookup = () => {
-            const byAssistantId = new Map();
-            const byTurn = new Map();
-            const secondaryByAssistantId = new Map();
-            const secondaryRanges = [];
-            classicMemories.value.filter(memory => memory.enabled !== false).forEach(memory => {
-                if (isSecondaryClassicMemory(memory)) {
-                    (memory.sourceAssistantIds || []).forEach(id => secondaryByAssistantId.set(id, memory));
-                    secondaryRanges.push({
-                        memory, ...getClassicMemoryTurnRange(memory),
-                        turns: memory.sourceMemories?.length
-                            ? new Set(memory.sourceMemories.map(source => Number(source.turn)))
-                            : null
-                    });
-                    return;
-                }
-                (memory.sourceAssistantIds || []).forEach(id => byAssistantId.set(id, memory));
-                if (memory.turn > 0 && !byTurn.has(memory.turn)) byTurn.set(memory.turn, memory);
-            });
-            return { byAssistantId, byTurn, secondaryByAssistantId, secondaryRanges };
-        };
-
-        const findClassicMemoryForTurn = (turnInfo, lookup) => {
-            const sourceIds = (turnInfo.assistant?._sourceIndexes || [])
-                .map(index => chatHistory.value[index]?.id)
-                .filter(Boolean);
-            return sourceIds.map(id => lookup.byAssistantId.get(id)).find(Boolean)
-                || lookup.byTurn.get(turnInfo.turn);
-        };
-
-        const findSecondaryClassicMemoryForTurn = (turnInfo, lookup) => {
-            const sourceIds = (turnInfo.assistant?._sourceIndexes || [])
-                .map(index => chatHistory.value[index]?.id)
-                .filter(Boolean);
-            return sourceIds.map(id => lookup.secondaryByAssistantId.get(id)).find(Boolean)
-                || lookup.secondaryRanges.find(range => range.turns
-                    ? range.turns.has(turnInfo.turn)
-                    : turnInfo.turn >= range.start && turnInfo.turn <= range.end)?.memory;
-        };
-
-        const summaryCompressedBodyLength = computed(() => {
-            let predictedLength = conversationBodyLength.value;
-            if (!memorySettings.enabled
-                || classicMemories.value.length === 0) return predictedLength;
-
-            const messages = getPostprocessedChatMessages(chatHistory.value, { includeSystem: false });
-            const candidateCount = Math.max(0, messages.length - memorySettings.summaryKeepFloors);
-            if (candidateCount === 0) return predictedLength;
-
-            const lookup = buildClassicMemoryLookup();
-            const snapshot = buildConversationTurnSnapshot(messages, { alreadyPostprocessed: true });
-            const eligibleTurns = snapshot.turns.filter(turnInfo => turnInfo.messageIndexes[1] < candidateCount);
-            const getRoleLength = (turnInfo, role) => {
-                const sourceMessages = (turnInfo[role]?._sourceIndexes || [])
-                    .map(index => chatHistory.value[index])
-                    .filter(message => message?.role === role);
-                const originalMessages = sourceMessages.length > 0 ? sourceMessages : [turnInfo[role]];
-                return originalMessages.reduce(
-                    (total, message) => total + parseCot(message?.content || '').main.length,
-                    0
-                );
-            };
-            const secondaryGroups = new Map();
-            eligibleTurns.forEach(turnInfo => {
-                const memory = findSecondaryClassicMemoryForTurn(turnInfo, lookup);
-                if (!memory) return;
-                if (!secondaryGroups.has(memory.id)) secondaryGroups.set(memory.id, { memory, turns: [] });
-                secondaryGroups.get(memory.id).turns.push(turnInfo);
-            });
-            const secondaryTurnSet = new Set();
-            secondaryGroups.forEach(({ memory, turns }) => {
-                const originalLength = turns.reduce(
-                    (total, turnInfo) => total + getRoleLength(turnInfo, 'user') + getRoleLength(turnInfo, 'assistant'),
-                    0
-                );
-                predictedLength += getClassicSecondaryMemoryMarker(memory).length
-                    + parseCot(memory.summary || '').main.length
-                    - originalLength;
-                turns.forEach(turnInfo => secondaryTurnSet.add(turnInfo.turn));
-            });
-
-            eligibleTurns.forEach(turnInfo => {
-                if (secondaryTurnSet.has(turnInfo.turn)) return;
-                const memory = findClassicMemoryForTurn(turnInfo, lookup);
-                if (!memory?.summary) return;
-                const originalLength = getRoleLength(turnInfo, 'assistant');
-                predictedLength += parseCot(memory.summary).main.length - originalLength;
-            });
-            return Math.max(0, predictedLength);
-        });
-        const summaryCompressionRate = computed(() => {
-            const floorCount = getPostprocessedChatMessages(chatHistory.value, { includeSystem: false }).length;
-            if (floorCount <= memorySettings.summaryKeepFloors) return null;
-            return conversationBodyLength.value > 0
-                ? Math.max(0, Math.round((1 - summaryCompressedBodyLength.value / conversationBodyLength.value) * 100))
-                : 0;
+        const {
+            isSecondaryClassicMemory, getClassicMemoryTurnRange, getClassicSecondaryMemoryMarker,
+            buildClassicMemoryLookup, findClassicMemoryForTurn, findSecondaryClassicMemoryForTurn,
+            summaryCompressedBodyLength, summaryCompressionRate
+        } = window.RPHubModules.createMemoryContext({
+            computed, conversationBodyLength, memorySettings, classicMemories, chatHistory,
+            getPostprocessedChatMessages, buildConversationTurnSnapshot, parseCot
         });
 
         const selectableModels = computed(() => ['quickModels', 'memoryClassicModel'].includes(modelSelectionTarget.value)
@@ -9608,7 +9388,8 @@ let removedProviderConfigCleared = false;
                 if (settings.acpEnabled && (acpState.authenticated || settings.modelProviderId === acpProvider.ACP_PROVIDER_ID)) {
                     resetCurrentAcpSession(true);
                 }
-                saveData({ saveCharacters: false });
+                await nextTick();
+                if (await saveConversationMutationNow({ saveTemplateRuntime: true }) === false) return;
                 showToast('聊天记录、记忆和变量记录已清空', 'success');
             });
         };
@@ -9931,7 +9712,7 @@ let removedProviderConfigCleared = false;
 
                 if (hasChanges) {
                     saveGlobalUiTemplateRuntimeForCharacter();
-                    saveData({ saveMemories: false });
+                    saveData(['characters', 'global_ui_templates']);
                     await saveChatHistoryNow();
                 } else if (inserted) {
                     await saveChatHistoryNow();
@@ -10349,7 +10130,7 @@ let removedProviderConfigCleared = false;
             } = resolveWorldInfoEntries(worldInfo.value.filter(e => !mvu.initEntry(e)).map(entry => {
                 const content = mvu.render(entry.content, mvuAt.value());
                 return content === entry.content ? entry : { ...entry, content };
-            }), postprocessedChatHistory, worldInfoSettings);
+            }), postprocessedChatHistory, worldInfoSettings, { cacheScope: getCurrentStoryBranchScopeId() });
 
             // Construct Prompt Parts（若导入的酒馆预设含 {{setvar}}/{{getvar}}/{{// 注释}} 等宏，先按顺序求值再装配）
             const tavernLayout = isTavernPresetActive.value;
@@ -13087,6 +12868,10 @@ let removedProviderConfigCleared = false;
             showUiTemplateEditor.value = true;
         };
 
+        const saveUiTemplateScopes = (templates) => {
+            const keys = templates.map(t => t?.scope === 'global' ? 'global_ui_templates' : 'characters');
+            return saveData([...new Set(keys)]);
+        };
         const saveUiTemplate = () => {
             if (!currentCharacter.value && editingUiTemplate.data.scope !== 'global') return;
             let initialVariableState = {};
@@ -13130,7 +12915,7 @@ let removedProviderConfigCleared = false;
                 list.push(template);
             }
             showUiTemplateEditor.value = false;
-            saveData({ saveMemories: false });
+            saveUiTemplateScopes(existingTemplate ? [existingTemplate, template] : [template]);
             showToast('UI模板已保存', 'success');
         };
 
@@ -13140,7 +12925,7 @@ let removedProviderConfigCleared = false;
                 const list = getUiTemplateListByScope(template?.scope);
                 const targetIndex = list.findIndex(item => item.id === template?.id);
                 if (targetIndex !== -1) list.splice(targetIndex, 1);
-                saveData();
+                saveUiTemplateScopes([template]);
                 showToast('UI模板已删除', 'success');
             });
         };
@@ -13186,9 +12971,9 @@ let removedProviderConfigCleared = false;
                 showToast('绑定角色卡的模板需要先选择角色卡', 'warning');
                 return;
             }
-            ensureGlobalUiTemplates().push(...globalTemplates);
-            ensureCurrentUiTemplates().push(...characterTemplates);
-            saveData();
+            if (globalTemplates.length) ensureGlobalUiTemplates().push(...globalTemplates);
+            if (characterTemplates.length) ensureCurrentUiTemplates().push(...characterTemplates);
+            saveUiTemplateScopes(normalized);
             showToast(`成功导入 ${normalized.length} 个UI模板`, 'success');
         }, error => showToast(`UI模板导入失败: ${error.message}`, 'error'));
 
@@ -13827,7 +13612,7 @@ let removedProviderConfigCleared = false;
             if (isAutoImageGenEnabled.value) {
                 updateImageGenRegexState({ enableRegex: true });
             }
-            saveData();
+            if (_initComplete && !_isApplyingCharacterScopedData) saveData();
             fetchQuota();
         });
 
@@ -14010,7 +13795,7 @@ let removedProviderConfigCleared = false;
             let lastError = null;
             for (let attempt = 1; attempt <= 3; attempt++) {
                 try {
-                    return await getScopedStoredValue('chat', id, { adopt: true });
+                    return await getScopedStoredValue('chat', id, { adopt: true, prepare: prepareLoadedChatHistoryForDisplay });
                 } catch (error) {
                     lastError = error;
                     if (attempt === 3 || !isRetryableChatStorageError(error)) throw error;
@@ -14025,10 +13810,10 @@ let removedProviderConfigCleared = false;
             if (savedChat === undefined && storyScopeId === char?.uuid && Number.isInteger(fallbackIndex)) {
                 savedChat = await getStoredChatHistoryWithRetry(fallbackIndex);
             }
-            return restoreChatMessages(char, savedChat);
+            return restoreChatMessages(char, savedChat, serverAuth.enabled);
         };
 
-        const restoreChatMessages = (char, savedChat) => {
+        const restoreChatMessages = (char, savedChat, prepared = false) => {
             if (savedChat === undefined) return createInitialChatHistory(char);
             if (!Array.isArray(savedChat)) {
                 throw new TypeError('保存的聊天记录格式不是数组');
@@ -14036,9 +13821,8 @@ let removedProviderConfigCleared = false;
             if (savedChat.some(message => message !== null && (typeof message !== 'object' || Array.isArray(message)))) {
                 throw new TypeError('保存的聊天记录包含无效消息');
             }
-            return savedChat.length > 0
-                ? prepareLoadedChatHistoryForDisplay(savedChat)
-                : createInitialChatHistory(char);
+            if (!savedChat.length) return createInitialChatHistory(char);
+            return prepared ? savedChat : prepareLoadedChatHistoryForDisplay(savedChat);
         };
 
         const saveStoryBranchesForCharacter = async (char = currentCharacter.value, branchState = {}, guardChat = false) => {
@@ -14097,8 +13881,11 @@ let removedProviderConfigCleared = false;
         const acceptDisplayedSession = session => {
             serverClient.acceptChat(session.scopeId, session.revision, {
                 // A generated opening still needs its first real save.
-                chat: session.chat.length ? chatHistory.value : undefined,
+                keepChat: session.keepChat,
+                keepMemories: session.keepMemories,
+                chat: session.chat?.length ? chatHistory.value : undefined,
                 memories: classicMemories.value,
+                memoryRevision: session.memoryRevision,
                 branches: session.branches ? storyBranches.value : undefined
             });
         };
@@ -14129,14 +13916,14 @@ let removedProviderConfigCleared = false;
             const saved = (name, value) => checkpoint && serverClient.isDisplayedValueSaved(storyScopeId, name, value);
             if (checkpoint) {
                 checkpoint.scope = storyScopeId;
-                checkpoint.chat = JSON.stringify(chatHistory.value);
+                checkpoint.chat = serverClient.captureChat(storyScopeId, chatHistory.value);
                 checkpoint.memories = JSON.stringify(classicMemories.value);
             }
             const chatClean = saved('chat', checkpoint?.chat);
             const memoriesClean = saved('classic_memories', checkpoint?.memories);
             const branchesClean = chatClean && saved('branches', JSON.stringify(storyBranches.value));
             if (!branchesClean) updateCurrentStoryBranchSummary();
-            const historySource = !chatClean && Array.isArray(chatHistory.value) ? [...chatHistory.value] : [];
+            const historySource = checkpoint ? checkpoint.chat : [...chatHistory.value];
             const classicMemoriesLoadedAtSnapshot = _classicMemoriesLoaded;
             const classicMemorySource = memoriesClean ? null : checkpoint ? JSON.parse(checkpoint.memories)
                 : Array.isArray(classicMemories.value) ? [...classicMemories.value] : [];
@@ -14147,13 +13934,13 @@ let removedProviderConfigCleared = false;
             saveGlobalUiTemplateRuntimeForCharacter();
             if (!checkpoint) await flushPendingChatHistorySave();
             const chatSave = chatClean ? null : saveChatHistoryNow(storyScopeId, historySource);
-            if (checkpoint) checkpoint.saveQueue = chatHistorySaveQueue;
+            if (checkpoint) checkpoint.saveQueue = chatPersistence.queue;
             if (chatSave && !await chatSave) return false;
             if (classicMemoriesLoadedAtSnapshot && !memoriesClean) {
-                await saveClassicMemoriesNow(storyScopeId, classicMemorySource, !!checkpoint);
+                await saveClassicMemoriesNow(storyScopeId, classicMemorySource, serverAuth.enabled);
             }
             await Promise.all([
-                branchesClean ? undefined : saveStoryBranchesForCharacter(char, branchState, !!checkpoint),
+                branchesClean ? undefined : saveStoryBranchesForCharacter(char, branchState, serverAuth.enabled),
                 saveMemorySettingsNow(!!checkpoint),
                 setStoredValue('global_ui_templates', globalUiTemplates.value, { skipUnchanged: !!checkpoint }),
                 saveCharactersNow()
@@ -14326,7 +14113,7 @@ let removedProviderConfigCleared = false;
                 const floorCount = getPostprocessedChatMessages(sourceChatHistory, { includeSystem: false }).length;
                 const wordCount = getConversationBodyLength(sourceChatHistory);
 
-                await setScopedStoredValue('chat', branchScopeId, cloneForStorage(sourceChatHistory), { clone: false });
+                await setScopedStoredValue('chat', branchScopeId, sourceChatHistory, { display: true });
                 await setScopedStoredValue('classic_memories', branchScopeId, cloneForStorage(branchClassicMemories), { clone: false });
 
                 getUiTemplatesForRuntime(char).forEach(template => {
@@ -14629,10 +14416,10 @@ let removedProviderConfigCleared = false;
                 (targetId && targetId !== char.uuid) ||
                 previousCharacterIndex !== currentCharacterIndex.value ||
                 (checkpoint && (checkpoint.scope !== getCurrentStoryBranchScopeId() ||
-                    checkpoint.saveQueue !== chatHistorySaveQueue ||
-                    checkpoint.chat !== JSON.stringify(chatHistory.value) ||
+                    checkpoint.saveQueue !== chatPersistence.queue ||
+                    !serverClient.matchesChat(checkpoint.chat, chatHistory.value) ||
                     checkpoint.memories !== JSON.stringify(classicMemories.value) ||
-                    isConversationBusy.value || chatHistorySaveTimer || storyBranchSwitching.value))) {
+                    isConversationBusy.value || chatPersistence.pending || storyBranchSwitching.value))) {
                 showToast('当前会话已变化，已保留原会话，请重新切换', 'warning');
                 return;
             }
@@ -14757,11 +14544,6 @@ let removedProviderConfigCleared = false;
             if (typeof syncTavernHelperRuntime === 'function' && tavernHelperRuntime) {
                 syncTavernHelperRuntime();
             }
-        };
-
-        const syncWorldInfoToCurrentCharacter = () => {
-            const char = characters.value[currentCharacterIndex.value];
-            if (char) char.worldInfo = JSON.parse(JSON.stringify(worldInfo.value));
         };
 
         const parseWorldInfoKeysText = cardUtils.parseWorldInfoKeysText;
@@ -15856,7 +15638,9 @@ let removedProviderConfigCleared = false;
                         const set = getActivePresetSet();
                         if (set) applyPresetSetToLive(set, { forceRegexSync: Boolean(opts.forceRegexSync), skipScriptSync: Boolean(opts.skipScriptSync) });
                     },
-                    saveData: () => { if (_initComplete) debouncedSave(); },
+                    saveData: () => { if (_initComplete && !_isApplyingCharacterScopedData) debouncedSave(); },
+                    saveChat: () => { if (_initComplete && !_isApplyingCharacterScopedData) scheduleChatHistorySave(); },
+                    saveCharacter: () => { if (_initComplete && !_isApplyingCharacterScopedData) debouncedCharacterSave(); },
                     getGlobalRegexScripts: () => globalRegexScripts.value,
                     setGlobalRegexScripts: (list) => {
                         globalRegexScripts.value = Array.isArray(list) ? list : [];
@@ -15879,7 +15663,7 @@ let removedProviderConfigCleared = false;
                     getCharacters: () => characters.value,
                     getCurrentCharacterIndex: () => currentCharacterIndex.value,
                     getUser: () => user,
-                    onMessageVariablesChanged: () => { forceRefreshChatMessages(); scheduleChatHistorySave(); },
+                    onMessageVariablesChanged: () => forceRefreshChatMessages(),
                     getMvuState: id => mvuAt.value(id),
                     getWorldInfo: () => worldInfo.value.filter(e => e && e.scope !== 'global'),
                     setWorldInfo: (list) => {
@@ -16228,7 +16012,10 @@ let removedProviderConfigCleared = false;
             if (!script) return;
             script.enabled = checked === undefined ? !(script.enabled !== false) : Boolean(checked);
             syncTavernHelperRuntime();
-            if (_initComplete) debouncedSave();
+            if (_initComplete) {
+                if (scope === 'character') debouncedCharacterSave();
+                else debouncedSave();
+            }
         };
 
         const reloadTavernHelperScript = (scope, script) => {
@@ -16326,7 +16113,7 @@ let removedProviderConfigCleared = false;
             else list.push(node);
             showTavernHelperScriptModal.value = false;
             syncTavernHelperRuntime();
-            saveData();
+            saveData([editingTavernHelperScript.scope === 'character' ? 'characters' : 'settings']);
             showToast(`已保存脚本「${name}」`, 'success');
         };
 
@@ -16337,7 +16124,7 @@ let removedProviderConfigCleared = false;
                 const idx = list.findIndex(item => item && item.id === script.id);
                 if (idx >= 0) list.splice(idx, 1);
                 syncTavernHelperRuntime();
-                saveData();
+                saveData([scope === 'character' ? 'characters' : 'settings']);
                 showToast(`已删除脚本「${script.name}」`, 'success');
             });
         };
@@ -16365,7 +16152,7 @@ let removedProviderConfigCleared = false;
                 else list.push(item);
             });
             syncTavernHelperRuntime();
-            saveData();
+            saveData([targetScope === 'character' ? 'characters' : 'settings']);
             showToast(`成功导入 ${imported.length} 个酒馆助手脚本`, 'success');
         }, error => showToast(`导入失败: ${error.message}`, 'error'));
 
@@ -16401,7 +16188,9 @@ let removedProviderConfigCleared = false;
                     throw new Error('变量根结构必须是 JSON 对象');
                 }
                 tavernHelperRuntime?.api?.replaceVariables?.(parsed, { type: tavernHelperVarScope.value });
-                saveData();
+                if (tavernHelperVarScope.value !== 'message') {
+                    saveData([tavernHelperVarScope.value === 'character' ? 'characters' : 'settings']);
+                }
                 showToast('变量已更新并保存', 'success');
             } catch (err) {
                 showToast(`变量 JSON 格式错误: ${err.message}`, 'error');
@@ -16751,11 +16540,11 @@ let removedProviderConfigCleared = false;
             }
             _applyingPresetSet = false;
 
-            // Save enforced defaults immediately (仅保存预设/正则等结构性数据)
-            saveData({ saveMemories: false, saveCharacters: false });
-
-            // 初始化守卫解除：此后 saveData 才允许写入 user / memorySettings
+            // 所有数据载入成功后才能保存迁移的人设。会话由独立的保存路径处理。
             _initComplete = true;
+            saveData(['settings', 'worldinfo_settings', 'global_regex', 'global_worldinfo',
+                'global_ui_templates', 'active_tools', ...(serverAuth.enabled ? [] : ['regex', 'worldinfo']),
+                ...(migratedUserProfile ? ['user', 'user_profiles', 'active_profile_id'] : [])]);
 
             // Restore Last Active Session
             if (lastActiveCharacterId.value !== null && characters.value[lastActiveCharacterId.value]) {
@@ -16911,10 +16700,9 @@ let removedProviderConfigCleared = false;
             }, (status) => {
                 serverAuth.sseStatus = status;
             });
-            // 账号详情/管理员面板在后台异步刷新，不再阻塞主界面与角色卡加载
+            // 管理员列表在首次打开高级设置时获取。
             if (!initialMe?.user) refreshServerAccountInfo().catch(() => {});
             await bootstrapAppData();
-            if (initialMe?.user?.role === 'admin') refreshAdminPanel().catch(() => {});
         };
 
         const initializeWorkspace = async () => {
@@ -16950,7 +16738,6 @@ let removedProviderConfigCleared = false;
 
         onMounted(async () => {
             const splash = document.querySelector('.entry-transition');
-            const started = performance.now();
             try {
                 await initializeWorkspace();
             } catch (error) {
@@ -16960,14 +16747,14 @@ let removedProviderConfigCleared = false;
                 await nextTick();
                 if (splash) {
                     // 动画独立循环，工作区就绪后再结束开场。
-                    const remaining = Math.max(0, 850 - (performance.now() - started));
-                    setTimeout(() => splash.classList.add('is-ready'), remaining);
-                    setTimeout(() => splash.remove(), remaining + 200);
+                    splash.classList.add('is-ready');
+                    setTimeout(() => splash.remove(), 200);
                 }
             }
         });
 
         onBeforeUnmount(() => {
+            clearTimeout(sectionSaveTimer);
             serverClient?.disconnectEvents?.();
             activeSortable?.destroy();
             generatedImageObserver?.disconnect();
@@ -17058,7 +16845,7 @@ let removedProviderConfigCleared = false;
             if (profile) {
                 activeProfileId.value = id;
                 Object.assign(user, { preferences: '', ...JSON.parse(JSON.stringify(profile)) });
-                saveData();
+                saveData(['user', 'user_profiles', 'active_profile_id']);
                 showToast(`已切换为人设: ${user.name}`, 'success');
             }
         };
@@ -17091,7 +16878,7 @@ let removedProviderConfigCleared = false;
                     if (activeProfileId.value === id) {
                         switchProfile(userProfiles.value[0].uuid);
                     } else {
-                        saveData();
+                        saveData(['user_profiles']);
                     }
                     showToast('人设已删除', 'success');
                 }
@@ -17208,7 +16995,7 @@ let removedProviderConfigCleared = false;
             if (thirdPersonPreset) thirdPersonPreset.enabled = user.person === 'third';
         };
 
-        return {
+        const workspace = {
             switchProfile, createNewProfile, deleteProfile, userProfiles, activeProfileId, showProfileDropdown,
             processMainContent, replaceUserNamePlaceholder,
             currentView, showDescriptionPanel, showModelSelector, modelSelectionTarget, openModelSelector, showChatModelSelector, showCharacterEditor, showAddCharacterMenu, showPresetEditor, showUiTemplateEditor,
@@ -17297,7 +17084,7 @@ let removedProviderConfigCleared = false;
             chatRoundStats, conversationBodyLength, summaryCompressedBodyLength, summaryCompressionRate,
             editingCharacter, editingPreset, editingUiTemplate, toasts, chatContainer, isChatFullscreen, isMobileKeyboardOpen, inputBox, messageElements,
             isGeneratorLoading, generatorUrl, onGeneratorLoad, // Generator exports
-            hasOpenedSquare, isSquareLoading, squareUrl, onSquareLoad, // Square exports
+            hasOpenedSquare, isSquareLoading, squareUrl, onSquareLoad, squareFrameKey, squareWaiting, startSquareLoad,
             isNovelLoading, novelUrl, onNovelLoad, // Novel exports
             editorTab, characterDisplayLimit, hasOpenedCharacterManager, isDesktopCharacterLayout, characterGridView, characterDeck, useCharacterDeck, displayedCharacters, loadMoreCharacters, getCharacterWICount, getCharacterRegexCount,
             isAutoImageGenEnabled,
@@ -17610,7 +17397,6 @@ let removedProviderConfigCleared = false;
                 if (entries.length > 0) {
                     const normalizedEntries = entries.map(normalizeWorldInfoEntry);
                     worldInfo.value = [...worldInfo.value, ...normalizedEntries];
-                    syncWorldInfoToCurrentCharacter();
                     showToast('世界书导入成功', 'success');
                 }
             }, () => showToast('导入失败: 格式错误', 'error')),
@@ -17684,14 +17470,12 @@ let removedProviderConfigCleared = false;
                 } else {
                     worldInfo.value.push(data);
                 }
-                syncWorldInfoToCurrentCharacter();
                 showWorldInfoEditor.value = false;
 
             },
             deleteWorldInfo: (index) => {
                 confirmAction('确定要删除这个世界书条目吗？此操作无法撤销。', () => {
                     worldInfo.value.splice(index, 1);
-                    syncWorldInfoToCurrentCharacter();
                     showToast('世界书条目已删除', 'success');
                 });
             },
@@ -17712,7 +17496,7 @@ let removedProviderConfigCleared = false;
                         } catch (err) {
                             user.avatar = e.target.result;
                         }
-                        saveData();
+                        saveData(['user']);
                     };
                     reader.readAsDataURL(file);
                 }
@@ -17726,7 +17510,7 @@ let removedProviderConfigCleared = false;
                 applyPersonPresetSelection(tempUserSetup.person);
 
                 showUserSetupModal.value = false;
-                saveData();
+                saveData(['user', 'settings']);
                 showToast('用户信息已保存', 'success');
             },
 
@@ -17735,7 +17519,7 @@ let removedProviderConfigCleared = false;
             togglePerson: (person) => {
                 applyPersonPresetSelection(person);
                 showToast(user.person === 'second' ? '已切换至第二人称视角' : '已切换至第三人称视角', 'success');
-                saveData();
+                saveData(['user', 'settings']);
             },
 
             // Auto Image Gen Inquiry
@@ -17752,6 +17536,8 @@ let removedProviderConfigCleared = false;
                 saveData();
             }
         };
+        window.RPHubModules.featureViews.provideSettings(workspace);
+        return workspace;
     }
 });
 

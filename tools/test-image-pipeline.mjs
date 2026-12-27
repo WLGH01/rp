@@ -630,9 +630,8 @@ assertTrue('同步服务提供读图路由', serverSource.includes("url.pathname
 assertTrue('读图路由有文件名白名单校验', serverSource.includes('ARCHIVED_FILE_PATTERN'));
 assertTrue('归档响应带 url / apiUrl', serverSource.includes('imageUrlsOf'));
 
-assertTrue('index.html 暴露自定义分辨率 UI',
-    readFileSync(join(root, 'index.html'), 'utf8').includes('settings.sdCustomSizeEnabled'));
-const indexSource = readFileSync(join(root, 'index.html'), 'utf8');
+const indexSource = readFileSync(join(root, 'assets/js/modules/views/image-settings.js'), 'utf8');
+assertTrue('生图设置暴露自定义分辨率 UI', indexSource.includes('settings.sdCustomSizeEnabled'));
 assertTrue('index.html 暴露 VAE 选择框', indexSource.includes('settings.sdVae') && indexSource.includes('sdVaeOptions'));
 assertTrue('VAE 默认项文案是「不使用」', appSource.includes('不使用 VAE（默认）'));
 assertTrue('mock 服务提供 /sdapi/v1/sd-vae', readFileSync(join(root, 'tools/mock-sdapi.mjs'), 'utf8').includes("'/sdapi/v1/sd-vae'"));
@@ -855,7 +854,7 @@ assertTrue('取消时同时清理队列项', appSource.includes("'/queue'"));
 assertTrue('ComfyUI 图片是远程地址（归档要按 URL 下载而非当 base64）', appSource.includes('remoteImage'));
 assertTrue('探活走 /system_stats（根路径会 403/重定向）', appSource.includes('/system_stats'));
 assertTrue('watch 里重建正则带上 ComfyUI 尺寸', appSource.includes('settings.comfyOverrideSize'));
-const comfyIndexSource = readFileSync(join(root, 'index.html'), 'utf8');
+const comfyIndexSource = indexSource;
 assertTrue('index.html 暴露工作流输入框', comfyIndexSource.includes('settings.comfyWorkflow'));
 assertTrue('index.html 暴露参数绑定表格', comfyIndexSource.includes('setComfyBinding'));
 assertTrue('index.html 暴露取消开关', comfyIndexSource.includes('settings.comfyAllowCancel'));
@@ -2167,9 +2166,10 @@ assertTrue('老存档缺这个键时用 2 万兜底并夹范围',
 assertTrue('落盘时把上限传给 selectImageCacheEntriesForPersist',
     /\{ maxEntries: settings\.imageCacheMaxEntries \}/.test(appJs));
 assertTrue('改上限立即按新上限整理一次', /watch\(\(\) => settings\.imageCacheMaxEntries/.test(appJs));
-assertTrue('设置页显示当前条数', appJs.includes('imageCacheEntryCount') && indexSource.includes('imageCacheEntryCount'));
+const advancedSettings = readFileSync(join(root, 'assets/js/modules/views/advanced-settings.js'), 'utf8');
+assertTrue('设置页显示当前条数', appJs.includes('imageCacheEntryCount') && advancedSettings.includes('imageCacheEntryCount'));
 assertTrue('控件在高级设置里（跨设备同步之前）',
-    /历史图缓存[\s\S]{0,3000}settings\.imageCacheMaxEntries[\s\S]{0,3000}Cross-Device Sync/.test(indexSource));
+    /历史图缓存[\s\S]{0,3000}settings\.imageCacheMaxEntries[\s\S]{0,3000}Cross-Device Sync/.test(advancedSettings));
 
 // 21c. 「哪些图允许自动生成」的判定
 assertTrue('只有本会话新回复里出现过的 tag 才自动出图', appJs.includes('liveImageTagKeys'));

@@ -1315,12 +1315,12 @@ await checkAsync('旧 RPHubApiClient.requestChatCompletion 对 OpenAI 兼容端�
 
 await checkAsync('ACP 无论辅助任务开关状态都拒绝工具续写，普通聊天仍可用', async () => {
     const app = await fs.readFile(path.join(ROOT, 'assets/js/app.js'), 'utf8');
-    const source = app.match(/const requestTrackedChatCompletion = [\s\S]*?\n        \};/)[0];
+    const { createChatCompletion } = await import('../assets/js/modules/chat-completion.js');
     const settings = {};
     const calls = [];
-    const request = vm.runInNewContext(source + '\nrequestTrackedChatCompletion', {
+    const request = createChatCompletion({
         settings, resolveProviderRequestTarget: () => ({ kind: settings.acpEnabled === false ? 'disabled' : 'acp' }),
-        currentCharacter: {}, activeStoryBranchId: {}, buildStoryBranchScopeId: () => '',
+        getCurrentCharacter: () => null, activeStoryBranchId: {}, buildStoryBranchScopeId: () => '',
         getCurrentAcpConversationKey: () => 'main', pendingFreshAcpChats: new Set(),
         acpState: { pendingKeepAliveKeys: [] }, generateUUID: () => 'test',
         acpProvider: { requestChatCompletion: async data => calls.push(data.conversationKey) }
@@ -1348,10 +1348,12 @@ await checkAsync('index.html / app.js / docker 配置接线完整', async () => 
     const entrypoint = await fs.readFile(path.join(ROOT, 'docker/entrypoint.sh'), 'utf8');
 
     assert.ok(indexHtml.includes('assets/js/acp-provider.js'), 'index.html 必须注册 acp-provider.js');
-    assert.ok(indexHtml.includes('v-if="isAcpApiProvider"'), 'index.html 必须渲染独立 ACP 设置面板');
-    assert.ok(indexHtml.includes('startAcpLogin') && indexHtml.includes('logoutAcp'), 'index.html 必须暴露官方登录/退出控件');
+    const apiSettings = await fs.readFile(path.join(ROOT, 'assets/js/modules/views/api-settings.js'), 'utf8');
+    assert.ok(indexHtml.includes('<api-settings') && apiSettings.includes('v-if="isAcpApiProvider"'), '必须渲染独立 ACP 设置面板');
+    const acpSettings = await fs.readFile(path.join(ROOT, 'assets/js/modules/views/acp-settings.js'), 'utf8');
+    assert.ok(acpSettings.includes('startAcpLogin') && acpSettings.includes('logoutAcp'), '必须暴露官方登录/退出控件');
     assert.ok(appJs.includes('const acpProvider = window.RPHubAcpProvider;'), 'app.js 必须引入 RPHubAcpProvider');
-    assert.ok(appJs.includes("if (target.kind === 'acp')"), 'app.js 统一出口必须原生分流到 ACP Provider');
+    assert.ok(appJs.includes('window.RPHubModules.createChatCompletion('), 'app.js 必须接入统一的聊天请求出口');
     assert.ok(appJs.includes('isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession'), 'app.js return 白名单必须暴露 ACP 状态与方法');
     const streaming = nginxConf.match(/^\s*location ~ (\S+) \{([^}]+)\}/m);
     assert.ok(streaming && new RegExp(streaming[1]).test('/api/v1/acp/chat') && streaming[2].includes('proxy_buffering off;'));
@@ -1369,7 +1371,7 @@ await checkAsync('index.html / app.js / docker 配置接线完整', async () => 
     const acpPoolSrc = await fs.readFile(path.join(ROOT, 'server/acp/acp-pool.js'), 'utf8');
     assert.ok(acpPoolSrc.includes('acp-home') && acpPoolSrc.includes('config.usersDir'), 'acp-pool.js 必须按 user_id 隔离持久化 ACP 目录');
     assert.ok(entrypoint.includes('/app/server/index.js'), 'entrypoint.sh 必须启动多租户服务端 server/index.js');
-    assert.ok(indexHtml.includes('setAcpConnectionMode') && indexHtml.includes('acpState.pendingAuthUrl') && indexHtml.includes('getAcpAuthMethodLabel'), 'index.html 必须包含双模式切换、中文登录标签与无界面授权码引导');
+    assert.ok(acpSettings.includes('setAcpConnectionMode') && acpSettings.includes('acpState.pendingAuthUrl') && acpSettings.includes('getAcpAuthMethodLabel'), 'ACP 设置面板必须包含双模式切换、中文登录标签与无界面授权码引导');
 });
 
 // =========================================================================

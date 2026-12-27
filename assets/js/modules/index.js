@@ -1,6 +1,10 @@
+import { createChatPersistence } from './chat-persistence.js';
+import { createChatCompletion } from './chat-completion.js';
+import { createMemoryContext } from './memory-context.js';
 // RP-Hub ES Modules 统一入口与全局变量兼容桥接层。
 // 保证既有经典脚本（app.js / ui-components.js）与现代 ES Module 无缝共存、零循环依赖。
 import * as perfHelpers from './perf-helpers.js';
+import * as featureViews from './feature-views.js';
 import * as regexGroups from './regex-groups.js';
 import * as characterSort from './character-sort.js';
 import * as characterTaxonomy from './character-taxonomy.js';
@@ -30,6 +34,8 @@ export {
 
 if (typeof window !== 'undefined') {
     window.RPHubModules = Object.freeze({
+        featureViews,
+        createChatPersistence, createChatCompletion, createMemoryContext,
         perf: Object.freeze({ ...perfHelpers }),
         regexGroups: Object.freeze({ ...regexGroups }),
         characterSort: Object.freeze({ ...characterSort }),

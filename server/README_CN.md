@@ -39,8 +39,10 @@
 - `GET|PUT /v1/settings` — 支持乐观锁（`If-Match`），密钥加密落盘且仅返回脱敏掩码
 - `GET|PUT|POST /v1/characters`、`DELETE /v1/characters/:uuid`
 - `GET|PUT|DELETE /v1/scoped/:name/:scopeId`（`chat` / `classic_memories` / `branches`）
+- `PATCH /v1/scoped/chat/:scopeId` 使用分支的 `If-Match` 版本。请求示例为 `{"baseLength":2,"changes":[{"start":2,"remove":0,"items":[{"role":"user","content":"你好"}]}]}`。区间按原记录的零基下标升序排列，不可重叠，最多一个区间可改变长度。以空 `items` 表示删除。服务端在同一事务中检查版本和长度，冲突返回 409。
+- `GET /v1/character-session/:uuid` 可同时传入 `chatScope`、`chatRevision` 和 `chatLength`。当分支相同且版本未变或仅相差一次可用的增量时，返回 `chatDelta`，按下标从后往前应用各区间。切换分支、缺少增量或未传参数时分块传输完整 `chat`，JSON 结构不变。附带同一分支的 `memoryRevision` 时，未变化的记忆以 `memoriesUnchanged: true` 代替。
 - `GET|PUT /v1/collections/:key`（`worldinfo` / `global_worldinfo` / `regex` / `global_regex` / `global_ui_templates` / `active_tools` / `chargen`）
-- `GET|PUT /v1/image-cache`、`GET|PUT /v1/usage`
+- `GET|PUT /v1/image-cache`、`GET|PATCH /v1/usage`。GET 返回最近 1,000 条用量和 `generation`。PATCH 传入 `expectedUserId`、`generation` 和 `data` 数组，按账号和记录 ID 去重，费用可延后回填。清空须传 `clear: true` 和空数组，旧版本写入返回 409。旧版 PUT 仅在首次清空前合并非空数据。
 - `POST /v1/files/images`、`GET /v1/files/stats`、`GET /v1/files/:id`（强校验文件归属）
 - `POST /v1/proxy/chat/completions`、`POST /v1/proxy/models`、`POST /v1/proxy/embeddings`（服务端加密密钥代理）
 - `GET /v1/events` — 按用户隔离的多端实时变更 SSE

@@ -175,6 +175,7 @@ const state = {
     globalWorldInfo: [],
     refreshCount: 0,
     saveCount: 0,
+    chatSaveCount: 0,
     lastInputText: '',
     toasts: []
 };
@@ -186,6 +187,7 @@ const runtime = thMod.createRuntime({
     setActivePresetSetById: () => {},
     syncLiveFromActivePreset: () => {},
     saveData: () => { state.saveCount += 1; },
+    saveChat: () => { state.chatSaveCount += 1; },
     getGlobalRegexScripts: () => state.globalRegexScripts,
     setGlobalRegexScripts: (list) => { state.globalRegexScripts = list; },
     getCharacterRegexScripts: () => state.charRegexScripts,
@@ -283,12 +285,14 @@ assert('deleteVariable 支持点路径删除', delRes.delete_occurred === true &
 assert('getLastMessageId 返回 1', api.getLastMessageId() === 1);
 const allMsgs = api.getChatMessages('0-{{last_message_id}}');
 assert('getChatMessages 范围语法正确', allMsgs.length === 2 && allMsgs[1].message === '出发吧');
+const beforeChat = { ...state };
 await api.createChatMessages([{ role: 'assistant', message: '新楼层' }]);
 assert('createChatMessages 追加新消息', api.getLastMessageId() === 2);
 await api.setChatMessages([{ message_id: 2, message: '修改后楼层' }]);
 assert('setChatMessages 修改指定楼层', api.getChatMessages(-1)[0].message === '修改后楼层');
 await api.deleteChatMessages([2]);
 assert('deleteChatMessages 删除指定楼层', api.getLastMessageId() === 1);
+assert('楼层增改删只触发聊天保存', state.chatSaveCount === beforeChat.chatSaveCount + 3 && state.saveCount === beforeChat.saveCount);
 
 // Worldbook API
 const wbNames = api.getWorldbookNames();

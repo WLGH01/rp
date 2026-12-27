@@ -10,7 +10,6 @@
     <title>角色卡工坊</title>
     <!-- 全部第三方资源已固化到 ../assets/vendor/，离线可用。 -->
     <link href="../assets/vendor/fonts/lora.css" rel="stylesheet">
-    <script src="../assets/vendor/tailwind/tailwind-play.js"></script>
     <link href="../assets/vendor/daisyui/daisyui-4.7.2.full.min.css" rel="stylesheet" type="text/css" />
     <script src="../assets/vendor/vue/vue.global.prod.js"></script>
     <script src="../assets/vendor/localforage/localforage.min.js"></script>
@@ -333,16 +332,7 @@
             100% { stroke-dasharray: 90, 150; stroke-dashoffset: -124; }
         }
     </style>
-    <script src="../assets/js/tailwind-theme.js"></script>
-    <script>
-        // DaisyUI owns the workshop's semantic colors (tokens live in theme.css).
-        (function ({ extend }) {
-            const daisy = token => `oklch(var(--${token}) / <alpha-value>)`;
-            Object.assign(extend.colors, { primary: daisy('p'), secondary: daisy('s'), accent: daisy('a') });
-            extend.textColor.primary = daisy('p');
-            tailwind.config.future = { hoverOnlyWhenSupported: true };
-        })(tailwind.config.theme);
-    </script>
+    <link rel="stylesheet" href="../assets/css/character-utilities.css">
 </head>
 
 <body class="flex flex-col overflow-hidden bg-base-200/30">

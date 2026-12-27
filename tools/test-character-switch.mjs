@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { createChatPersistence } from '../assets/js/modules/chat-persistence.js';
 
 const script = name => readFile(new URL('../assets/js/' + name + '.js', import.meta.url), 'utf8');
 const [app, client] = await Promise.all(['app', 'server-client'].map(script));
@@ -38,7 +39,7 @@ function setup() {
         isConversationBusy: ref(false), storyBranchSwitching: ref(false),
         retryingClassicMemoryId: ref(null), storyBranches: ref(session('a').branches.branches),
         chatHistory: ref(session('a').chat), classicMemories: ref(session('a').memories),
-        _classicMemoriesLoaded: true, chatHistorySaveTimer: null, chatHistorySaveQueue: Promise.resolve(true),
+        _classicMemoriesLoaded: true, isDatabaseClosingError: () => false,
         activeStoryBranchId: ref('main'), selectedStoryBranchId: ref('main'), STORY_BRANCH_MAIN_ID: 'main',
         globalUiTemplates: ref([]), memorySettings: {}, _initComplete: true,
         recentGenerationTimes: ref([]), isAutoImageGenEnabled: ref(false), tavernHelperRuntime: null,
@@ -66,11 +67,14 @@ function setup() {
     api.acceptCards({ characters: c.characters.value, revision: 1 });
     c.setScopedStoredValue = storage.setScopedStoredValue;
     c.setStoredValue = storage.setStoredValue;
-    const functions = ['restoreChatMessages', 'saveChatHistoryNow', 'flushPendingChatHistorySave', 'saveClassicMemoriesNow',
+    c.chatPersistence = createChatPersistence(c);
+    c.saveChatHistoryNow = c.chatPersistence.saveChatHistoryNow;
+    c.flushPendingChatHistorySave = c.chatPersistence.flushPendingChatHistorySave;
+    const functions = ['restoreChatMessages', 'saveClassicMemoriesNow',
         'saveMemorySettingsNow', 'saveCharactersNow', 'saveStoryBranchesForCharacter', 'acceptDisplayedSession',
         'saveCurrentStoryBranchState', 'selectCharacter'];
     c.initial = session('a');
-    vm.runInContext(functions.map(extract).join('\n') + '\nacceptDisplayedSession(initial); this.choose = i => selectCharacter(i, false, {silent:true})', c);
+    vm.runInContext(functions.map(extract).join('\n') + '\nacceptDisplayedSession(initial); this.save = saveChatHistoryNow; this.choose = i => selectCharacter(i, false, {silent:true})', c);
     return { c, calls, api, storage };
 }
 
@@ -130,13 +134,39 @@ function setup() {
     assert.ok(calls[0].url.endsWith('/character-session/b'));
     const put = calls.find(r => r.url.endsWith('/scoped/chat/a'));
     assert.equal(put.headers['If-Match'], '7');
-    assert.equal(JSON.parse(put.body).data[0].content, 'x');
+    assert.equal(put.method, 'PATCH');
+    assert.deepEqual(JSON.parse(put.body), { baseLength: 1, changes: [{ start: 0, remove: 1, items: [{ content: 'x' }] }] });
     api.invalidateCharacterSession('b::branch::demo');
     c.read = id => ({ ...session(id), chat: [{ content: 'remote' }] });
     gate.resolve(Response.json({ revision: 8 }));
     assert.equal(await switching, true);
     assert.equal(c.chatHistory.value[0].content, 'remote');
     assert.equal(c.classicMemories.value[0].text, 'b');
+}
+{
+    const { c, calls } = setup();
+    const gate = Promise.withResolvers();
+    c.write = () => gate.promise;
+    c.chatHistory.value[0].meta = { nested: [1] };
+    const first = c.save();
+    await tick();
+    c.chatHistory.value[0].meta.nested[0] = 2;
+    const second = c.save();
+    c.chatHistory.value[0].meta.nested[0] = 3;
+    c.write = () => Response.json({ revision: 9 });
+    gate.resolve(Response.json({ revision: 8 }));
+    assert.ok(await first && await second);
+    assert.deepEqual(calls.map(r => r.headers['If-Match']), ['7', '8']);
+    assert.deepEqual(calls.map(r => JSON.parse(r.body).changes[0].items[0].meta.nested[0]), [1, 2]);
+}
+{
+    const { c, calls } = setup();
+    c.write = () => calls.length === 1 ? Response.json({}, { status: 405 }) : Response.json({ revision: 8 });
+    c.chatHistory.value[0].content = 'legacy server';
+    assert.ok(await c.save());
+    assert.deepEqual(calls.map(r => r.method), ['PATCH', 'PUT']);
+    assert.deepEqual(calls.map(r => r.headers['If-Match']), ['7', '7']);
+    assert.equal(JSON.parse(calls[1].body).data[0].content, 'legacy server');
 }
 for (const failure of ['conflict', 'network', 'mismatch', 'edit', 'incomplete']) {
     const { c } = setup();

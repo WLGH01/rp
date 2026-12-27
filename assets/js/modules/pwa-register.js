@@ -104,7 +104,7 @@ export const initPwa = ({ swUrl = './sw.js', scope = './' } = {}) => {
         || /^(localhost|127\.0\.0\.1)$/i.test(window.location?.hostname || '');
     if ('serviceWorker' in navigator && isSecureOrigin && window.location?.protocol !== 'file:') {
         const register = () => {
-            navigator.serviceWorker.register(swUrl, { scope }).then((reg) => {
+            navigator.serviceWorker.register(swUrl, { scope, updateViaCache: 'none' }).then((reg) => {
                 swRegistration = reg;
                 notifyListeners();
                 if (reg.active) refreshOfflineReadyStatus(reg);

@@ -381,7 +381,7 @@ await checkAsync('index.html 与 app.js 正确将额度/用量放在底部分支
     assert.ok(runtimeServicesJs.includes('storyScopeId: String(meta.storyScopeId'), 'recordApiUsage 必须记录 storyScopeId 以区分不同聊天/分支');
     assert.ok(appJs.includes('tokenUsageChatScope') && indexHtml.includes(':chat-scope="tokenUsageChatScope"'), '完整用量统计页也必须支持当前聊天 / 全部聊天筛选');
     assert.ok(appJs.includes('tokenUsageModelFilter') && indexHtml.includes(':model-filter="tokenUsageModelFilter"') && indexHtml.includes(':model-breakdown="tokenUsageModelBreakdown"'), '完整用量统计页必须接入模型筛选与按模型分组统计');
-    const uiComponentsJs = await fs.readFile(path.join(ROOT, 'assets/js/ui-components.js'), 'utf8');
+    const uiComponentsJs = await fs.readFile(path.join(ROOT, 'assets/js/modules/views/token-usage.js'), 'utf8');
     assert.ok(uiComponentsJs.includes('按模型统计') && uiComponentsJs.includes('usage-model-card'), 'TokenUsageView 必须渲染按模型统计卡片');
 
     // 3) ACP 手动查额度 & DeepSeek 仅总余额

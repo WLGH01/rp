@@ -30,6 +30,8 @@ try {
     }));
     const device = () => {
         const listeners = {};
+        const requests = [];
+        const sessionBytes = [];
         const window = {};
         const context = vm.createContext({
             window, setTimeout, clearTimeout, URLSearchParams, AbortController,
@@ -37,20 +39,55 @@ try {
                 addEventListener(key, fn) { listeners[key] = fn; }
                 close() {}
             },
-            fetch(url, opts) {
+            async fetch(url, opts) {
+                if (url.includes('/scoped/chat/') && opts.body) {
+                    requests.push({ method: opts.method, bytes: Buffer.byteLength(opts.body) });
+                }
                 opts.headers.Authorization = 'Bearer ' + token;
-                return fetch(base + url, opts);
+                const response = await fetch(base + url, opts);
+                if (url.includes('chatRevision=')) sessionBytes.push((await response.clone().arrayBuffer()).byteLength);
+                return response;
             }
         });
         scripts.forEach(src => vm.runInContext(src, context));
         const client = window.RPHubServer;
-        return { client, adapter: client.createServerStorageAdapter(undefined, {
+        return { client, requests, sessionBytes, adapter: client.createServerStorageAdapter(undefined, {
             owner: user.id, onImageCacheCount: count => { window.imageCount = count; }
         }), listeners, window };
     };
     const a = device(), b = device();
     assert.notEqual(a.client.clientId, b.client.clientId);
     await Promise.all([a, b].map(d => d.adapter.getStoredValue('settings')));
+    const usageKey = 'token_usage_history';
+    const writeUsage = (method, payload) => fetch(base + '/api/v1/usage', {
+        method, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    });
+    assert.equal((await writeUsage('PATCH', { expectedUserId: 'wrong', generation: 0, data: [] })).status, 409);
+    assert.equal((await writeUsage('PUT', { data: [{ timestamp: 1, model: 'legacy' }] })).status, 200);
+    assert.equal((await writeUsage('PUT', { data: [] })).status, 400);
+    const usageRows = Array.from({ length: 1000 }, (_, i) => ({ id: 'r' + i, timestamp: i + 1, inputTokens: i }));
+    await a.adapter.setStoredValue(usageKey, usageRows);
+    assert.equal((await b.adapter.getStoredValue(usageKey)).length, 1000);
+    const entry = { id: 'new', timestamp: 1001, model: 'test' };
+    await Promise.all([
+        a.adapter.setStoredValue(usageKey, [entry]),
+        b.adapter.setStoredValue(usageKey, [{ id: 'other', timestamp: 1002 }])
+    ]);
+    await a.adapter.setStoredValue(usageKey, [{ ...entry, usageLogKey: 'log', actualQuota: 42 }]);
+    await b.adapter.setStoredValue(usageKey, [entry]);
+    assert.equal((await writeUsage('PUT', { data: [entry] })).status, 200);
+    const usageLatest = await a.adapter.getStoredValue(usageKey);
+    assert.equal(usageLatest.length, 1000);
+    assert.equal(usageLatest[0].id, 'other');
+    assert.equal(usageLatest[1].actualQuota, 42);
+    assert.equal(usageLatest.at(-1).id, 'r2');
+    await a.adapter.setStoredValue(usageKey, [], { usageClear: true });
+    await assert.rejects(b.adapter.setStoredValue(usageKey, [entry]), { status: 409 });
+    assert.equal((await writeUsage('PUT', { data: [entry] })).status, 409);
+    assert.equal((await a.adapter.getStoredValue(usageKey)).length, 0);
+    await a.adapter.setStoredValue(usageKey, [entry]);
+    assert.equal((await b.adapter.getStoredValue(usageKey)).length, 1);
     const v1 = await a.client.reserveImageVersion(user.id);
     const v2 = await b.client.reserveImageVersion(user.id);
     const saveImage = (d, version, url) => d.client.upsertImageCacheEntry('shared', {
@@ -62,7 +99,9 @@ try {
     assert.equal(b.window.imageCount, 1);
     await assert.rejects(a.adapter.setStoredValue('settings', { imageCacheMaxEntries: 100 }), { status: 409 });
     assert.equal((await a.client.lookupImageCache(['shared'], user.id)).entries.shared.resolvedUrl, '/new');
-    await a.adapter.setStoredValue('characters', [{ uuid: 'a', name: 'Alice', description: 'full' }]);
+    const ack = await a.adapter.setStoredValue('characters', [{ uuid: 'a', name: 'Alice', description: 'full' }]);
+    assert.equal(ack.count, 1);
+    assert.ok(ack.revision && !('characters' in ack));
     const old = await a.adapter.getStoredValue('characters');
     assert.equal(old[0]._summary, true);
     const list = await b.adapter.getStoredValue('characters');
@@ -102,6 +141,137 @@ try {
     await assert.rejects(save(a, ['late']), { status: 409 });
     assert.equal((await b.adapter.getScopedStoredValue('chat', scope)).length, 0);
 
+    // Drive the real client through the development proxy, including edits that
+    // share a save with an insertion or a deletion in the middle of a branch.
+    const writer = device(), reader = device(), viewer = device();
+    const branch = 'a::branch::long';
+    const history = Array.from({ length: 512 }, (_, i) => ({
+        id: 'msg-' + i, role: 'user', content: 'x'.repeat(2048), vars: { count: i }
+    }));
+    const persist = () => writer.adapter.setScopedStoredValue('chat', branch, history);
+    const read = async () => structuredClone(await reader.adapter.getScopedStoredValue('chat', branch));
+    const initial = await persist();
+    await writer.adapter.setScopedStoredValue('branches', 'a', { activeBranchId: 'long' });
+    const largeSummary = '记忆'.repeat(25000);
+    await writer.adapter.setScopedStoredValue('classic_memories', branch, [{ summary: largeSummary, turn: 1 }]);
+    const remoteRead = async () => {
+        const session = await viewer.client.fetchCharacterSession('a', { force: true, forDisplay: true, incremental: true });
+        assert.equal(session.scopeId, branch);
+        assert.deepEqual(structuredClone(session.chat), history);
+        assert.equal(session.memories[0].summary, largeSummary);
+        viewer.client.acceptChat(branch, session.revision, session);
+        if (session.chat[0]) session.chat[0].vars.count = -99; // must not mutate the checkpoint
+    };
+    await remoteRead();
+    await remoteRead();
+    const stale = await reader.adapter.getScopedStoredValue('chat', branch, { adopt: true });
+    history[42].skipReveal = true;
+    history[42].shouldAnimate = false;
+    await persist();
+    assert.equal(writer.requests.length, 1, 'unchanged chat must not send a request');
+    delete history[42].skipReveal;
+    delete history[42].shouldAnimate;
+    history.push({ id: 'end', role: 'assistant', content: 'y'.repeat(2048) });
+    const appended = await persist();
+    await remoteRead();
+    assert.equal(appended.revision, initial.revision + 1);
+    stale[1].content = 'stale edit';
+    await assert.rejects(reader.adapter.setScopedStoredValue('chat', branch, stale), { status: 409 });
+    assert.deepEqual(reader.requests.map(r => r.method), ['PATCH'], 'never retry a conflict as PUT');
+
+    history[2].vars.count = -1;
+    history.splice(22, 0, { id: 'middle', role: 'assistant', content: '插入' });
+    history[502].content = '改写';
+    await persist();
+    assert.deepEqual(await read(), history);
+    await remoteRead();
+    history.splice(7, 4);
+    const deleted = await persist();
+    assert.deepEqual(await read(), history);
+    await remoteRead();
+    assert.equal(viewer.sessionBytes.length, 4);
+    assert.ok(viewer.sessionBytes.every(size => size < 5000));
+    console.log('Session JSON bytes (unchanged, append, mixed, delete)', viewer.sessionBytes);
+    assert.ok(writer.requests.slice(1).every(r => r.method === 'PATCH' && r.bytes < 5000));
+    assert.ok(writer.requests.at(-1).bytes < 256);
+    console.log('Chat JSON bytes (initial, append, mixed, delete)', writer.requests.map(r => r.bytes));
+
+    const patch = changes => fetch(base + '/api/v1/scoped/chat/' + encodeURIComponent(branch), {
+        method: 'PATCH', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json',
+            'If-Match': String(deleted.revision) }, body: JSON.stringify({ baseLength: history.length, changes })
+    });
+    assert.equal((await patch([{ start: 1, remove: 2, items: [] }, { start: 2, remove: 1, items: [history[0]] }])).status, 400);
+    assert.equal((await patch([{ start: history.length, remove: 1, items: [] }])).status, 400);
+    assert.deepEqual(await read(), history);
+    history.length = 0;
+    assert.equal((await persist()).count, 0);
+    assert.deepEqual(await read(), []);
+    history.push({ id: 'new', role: 'user', content: 'after reset', vars: { count: 1 } });
+    await persist();
+    await remoteRead(); // two missed revisions require a full snapshot
+    const refresh = () => viewer.client.fetchCharacterSession('a', { incremental: true, reuseDisplayed: true });
+    const same = await refresh();
+    assert.ok(same.keepChat && same.keepMemories && !same.chat && !same.memories);
+    viewer.client.acceptChat(branch, same.revision, same);
+    await writer.adapter.deleteScopedStoredValue('classic_memories', branch);
+    const cleared = await refresh();
+    assert.ok(cleared.keepChat && !cleared.keepMemories);
+    assert.equal(cleared.memories.length, 0);
+    await writer.adapter.setScopedStoredValue('branches', 'a', { activeBranchId: 'main' });
+    const main = await viewer.client.fetchCharacterSession('a', { incremental: true });
+    assert.equal(main.scopeId, 'a');
+    assert.equal(main.chat[0].content.length, 1024 * 1024);
+    assert.equal((await writer.adapter.getScopedStoredValue('chat', 'a'))[0].content.length, 1024 * 1024);
+
+    const key = 'global_worldinfo';
+    await Promise.all([a, b].map(d => d.adapter.getStoredValue(key)));
+    const edit = (d, text) => d.adapter.setStoredValue(key, [{ text }]);
+    await Promise.all([edit(a, 'first'), edit(a, 'second'), edit(a, 'second')]);
+    const latest = await b.client.readCollection(key);
+    assert.equal(latest.revision, 2);
+    assert.equal(latest.data[0].text, 'second');
+    // Fetching an update without applying it must not authorize overwriting it.
+    await assert.rejects(edit(b, 'stale'), { status: 409 });
+    await assert.rejects(b.adapter.deleteStoredValue(key), { status: 409 });
+    const refreshed = Promise.withResolvers();
+    const sync = b.window.createRemoteSync({
+        client: b.client, activeId: () => null, busy: () => false, version: () => 0,
+        warn: refreshed.reject, apply: ({ collections }) => {
+            for (const [name, value] of collections) b.client.acceptCollection(name, value);
+            refreshed.resolve(collections);
+        }
+    });
+    sync({ entity: 'collection', key });
+    sync({ entity: 'collection', key });
+    sync({ entity: 'collection', key: 'global_regex' });
+    const deadline = setTimeout(() => refreshed.reject(new Error('collection timeout')), 3000);
+    const changes = await refreshed.promise.finally(() => clearTimeout(deadline));
+    assert.equal(changes.length, 2);
+    assert.equal((await edit(b, 'merged')).revision, 3);
+    await assert.rejects(edit(a, 'late'), { status: 409 });
+
+    // Compare the actual PUT payloads for editing one card in the same large library.
+    const library = await a.adapter.getStoredValue('characters');
+    while (library.length < 1000) {
+        const id = String(library.length);
+        library.push({ uuid: 'card-' + id, name: 'Character ' + id, description: 'x'.repeat(300) });
+    }
+    await a.adapter.setStoredValue('characters', library);
+    library[0].rating = 5;
+    const small = await a.adapter.setStoredValue('characters', library);
+    assert.equal(small.count, 1);
+    const legacy = await fetch(base + '/api/v1/characters?mode=summary', {
+        method: 'PUT', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json',
+            'If-Match': String(small.revision) },
+        body: JSON.stringify({ characters: [{ ...library[0], rating: 6 }], order: library.map(c => c.uuid) })
+    });
+    assert.equal(legacy.status, 200);
+    const full = await legacy.json();
+    assert.equal(full.characters.length, 1000);
+    const bytes = value => Buffer.byteLength(JSON.stringify(value));
+    assert.ok(bytes(small) < 128);
+    console.log('1000 cards, one edit, JSON bytes: legacy', bytes(full), 'minimal', bytes(small));
+
     let busy = true, epoch = 0, attempts = 0;
     const applied = Promise.withResolvers();
     const handle = a.window.createRemoteSync({
@@ -124,6 +294,9 @@ try {
     const keys = await applied.promise.finally(() => clearTimeout(timeout));
     assert.equal(attempts, 2);
     for (const key of ['chat', 'settings', 'characters', 'branches']) assert.ok(keys.has(key));
+    for (const name of ['global_worldinfo', 'global_regex', 'global_ui_templates', 'active_tools']) {
+        assert.ok(keys.has('collection:' + name));
+    }
     console.log('Passed: two clients, dev proxy, branch paging, stale writes, delete, reconnect and deferred refresh');
 } finally {
     await new Promise(resolve => proxy.close(resolve));

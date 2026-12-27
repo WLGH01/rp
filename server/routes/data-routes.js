@@ -1,5 +1,7 @@
 // 核心业务 CRUD、媒体文件隔离访问、Tag 代理与旧版数据迁移路由（全部强制绑定 req.user.id）。
 import fs from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { buildCorsHeaders, getClientIp } from '../config.js';
 import { readJsonBody, sendJson } from '../http-utils.js';
 
@@ -71,6 +73,23 @@ const fetchTagLookup = async (body) => {
 export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus }) => {
     const clientIdOf = (req) => String(req.headers['x-rphub-client-id'] || '').trim().slice(0, 80);
 
+    const streamChat = (req, res, uid, scope, metadata, field) => {
+        res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+            ...buildCorsHeaders(req, config)
+        });
+        async function* encode() {
+            yield JSON.stringify(metadata).slice(0, -1) + ',"' + field + '":[';
+            for (const chunk of dataRepo.chatJsonChunks(uid, scope, metadata.revision)) {
+                yield chunk;
+                await yieldToIO();
+            }
+            yield ']}';
+        }
+        return pipeline(encode(), res);
+    };
+
     return async (req, res, url, auth) => {
         const uid = auth.user.id;
         const clientId = clientIdOf(req);
@@ -105,6 +124,9 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
                 const addedIds = [];
                 const saved = dataRepo.replaceCharacters(uid, body?.characters ?? body, req.headers['if-match'], body?.order, addedIds);
                 eventBus.publish(uid, { entity: 'characters', count: saved.count }, { excludeClientId: clientId, addedIds });
+                if (url.searchParams.get('return') === 'minimal') {
+                    return sendJson(req, res, config, 200, { ok: true, ...saved });
+                }
                 const returnSummary = url.searchParams.get('mode') === 'summary';
                 return sendJson(req, res, config, 200, { ok: true, ...saved, characters: dataRepo.listCharacters(uid, { summary: returnSummary }) });
             }
@@ -137,7 +159,15 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
         const charSessionMatch = /^\/v1\/character-session\/([^/]+)$/.exec(p);
         if (charSessionMatch && req.method === 'GET') {
             const charUuid = decodeURIComponent(charSessionMatch[1]);
-            const session = dataRepo.getCharacterSession(uid, charUuid);
+            const params = url.searchParams;
+            const known = params.has('chatRevision') && params.has('chatLength') ? {
+                scope: params.get('chatScope'), version: Number(params.get('chatRevision')), length: Number(params.get('chatLength')),
+                memoryRevision: params.has('memoryRevision') ? Number(params.get('memoryRevision')) : null
+            } : null;
+            const session = dataRepo.getCharacterSession(uid, charUuid, known, { deferChat: true });
+            if (!session.chatDelta && !session.chat) {
+                return streamChat(req, res, uid, session.scopeId, { ok: true, ...session }, 'chat');
+            }
             return sendJson(req, res, config, 200, { ok: true, ...session });
         }
         if (req.method === 'GET' && p === '/v1/scoped-keys') {
@@ -166,11 +196,20 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
                             hasMore: page.hasMore
                         });
                     }
-                    return sendJson(req, res, config, 200, { ok: true, revision: dataRepo.revisionOf(uid, 'chat', scopeId), data: dataRepo.getChatMessages(uid, scopeId) });
+                    return streamChat(req, res, uid, scopeId, { ok: true, revision: dataRepo.revisionOf(uid, 'chat', scopeId) }, 'data');
                 }
                 if (name === 'classic_memories') return sendJson(req, res, config, 200, { ok: true, data: dataRepo.getMemories(uid, scopeId) });
                 const state = dataRepo.getBranchesState(uid, scopeId);
                 return sendJson(req, res, config, 200, { ok: true, data: state?.data ?? null, revision: state?.revision || 0 });
+            }
+            if (req.method === 'PATCH' && name === 'chat') {
+                const body = await readJsonBody(req, config.maxJsonBodyBytes);
+                if (body?.expectedUserId && body.expectedUserId !== uid) {
+                    return sendJson(req, res, config, 409, { error: '登录账号已切换，请刷新后再保存聊天' });
+                }
+                const saved = dataRepo.saveChatMessages(uid, scopeId, body, req.headers['if-match'], { incremental: true });
+                if (saved.changed) eventBus.publish(uid, { entity: name, scopeId }, { excludeClientId: clientId });
+                return sendJson(req, res, config, 200, { ok: true, ...saved });
             }
             if (req.method === 'PUT') {
                 const body = await readJsonBody(req, config.maxJsonBodyBytes);
@@ -205,6 +244,9 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
             }
             if (req.method === 'PUT') {
                 const body = await readJsonBody(req, config.maxJsonBodyBytes);
+                if (body?.expectedUserId && body.expectedUserId !== uid) {
+                    return sendJson(req, res, config, 409, { error: '登录账号已切换，请刷新后再保存集合' });
+                }
                 const expectedRev = req.headers['if-match'] ?? body?.expectedRevision ?? null;
                 const saved = dataRepo.saveCollection(uid, key, body?.data, { expectedRevision: expectedRev });
                 eventBus.publish(uid, { entity: 'collection', key, revision: saved.revision }, { excludeClientId: clientId });
@@ -263,10 +305,19 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
         }
 
         if (p === '/v1/usage') {
-            if (req.method === 'GET') return sendJson(req, res, config, 200, { ok: true, data: dataRepo.getTokenUsageHistory(uid) });
-            if (req.method === 'PUT') {
+            if (req.method === 'GET') return sendJson(req, res, config, 200, { ok: true, data: dataRepo.getTokenUsageHistory(uid), generation: dataRepo.usageVersion(uid), owner: uid });
+            if (req.method === 'PATCH' || req.method === 'PUT') {
                 const body = await readJsonBody(req, config.maxJsonBodyBytes);
-                const saved = dataRepo.saveTokenUsageHistory(uid, body?.data ?? body);
+                const legacy = req.method === 'PUT';
+                if (!legacy && body?.expectedUserId !== uid) {
+                    return sendJson(req, res, config, 409, { error: '登录账号已切换，请刷新后重试' });
+                }
+                if (legacy ? !(body?.data ?? body)?.length : !Number.isSafeInteger(body?.generation)) {
+                    return sendJson(req, res, config, 400, { error: '请刷新客户端后再操作用量记录' });
+                }
+                const saved = dataRepo.saveTokenUsageHistory(uid, body?.data ?? body, {
+                    legacy, generation: legacy ? 0 : body.generation, clear: !legacy && body.clear === true
+                });
                 return sendJson(req, res, config, 200, { ok: true, ...saved });
             }
         }

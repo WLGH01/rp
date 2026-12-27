@@ -497,6 +497,8 @@
 
     const useTokenUsage = ({
         pageSize = 10,
+        serverStorage = () => false,
+        storageOwner = () => null,
         cloneForStorage,
         confirm,
         ensureStorage,
@@ -889,15 +891,23 @@
         };
 
         let saveQueue = Promise.resolve();
-        const saveTokenUsageHistoryNow = () => {
-            const snapshot = cloneForStorage(tokenUsageHistory.value);
+        const saveTokenUsageHistoryNow = (record, clear = false) => {
+            const owner = storageOwner();
+            const snapshot = cloneForStorage(record ? [record] : tokenUsageHistory.value);
             const saveTask = async () => {
                 await ensureStorage();
-                await saveStoredValue('token_usage_history', snapshot, { clone: false });
+                if (storageOwner() !== owner) throw new Error('登录账号已切换');
+                await saveStoredValue('token_usage_history', snapshot, {
+                    clone: false, usageClear: clear, usagePatch: Boolean(record)
+                });
             };
             saveQueue = saveQueue.then(saveTask, saveTask);
             return saveQueue;
         };
+        const saveRecord = record => saveTokenUsageHistoryNow(record).catch(error => {
+            console.error('Token usage history save failed:', error);
+            toast('用量保存失败，' + (error.message || '请检查连接'), 'error');
+        });
         const shouldSkipNewApiLogProbe = (record) => {
             const pid = String(record?.providerId || '').trim().toLowerCase();
             const url = String(record?.apiUrl || '').trim().toLowerCase();
@@ -929,10 +939,11 @@
                         && (!Number.isFinite(record.outputTokens) || Number(item?.completion_tokens) === record.outputTokens))
                         .sort((a, b) => Math.abs(Number(a.created_at) * 1000 - record.timestamp) - Math.abs(Number(b.created_at) * 1000 - record.timestamp))[0];
                     if (!log || !Number.isFinite(Number(log.quota))) continue;
+                    if (!tokenUsageHistory.value.includes(record)) return;
                     record.actualQuota = Number(log.quota);
                     record.usageGroup = String(log.group || '');
                     record.usageLogKey = getLogKey(log);
-                    saveTokenUsageHistoryNow().catch(error => console.error('Token usage history save failed:', error));
+                    saveRecord(record);
                     return;
                 }
             } catch (error) {
@@ -986,15 +997,25 @@
                 }
             }
             tokenUsageHistory.value.unshift(record);
+            if (serverStorage() && tokenUsageHistory.value.length > 1000) tokenUsageHistory.value.length = 1000;
             const apiKey = String(meta.apiKey ?? getApiKey?.() ?? '').trim();
             if (record.apiUrl && apiKey) fetchLatestQuota(record, apiKey);
-            saveTokenUsageHistoryNow().catch(error => console.error('Token usage history save failed:', error));
+            saveRecord(record);
         };
         const clearTokenUsageHistory = () => {
             confirm('确定要清空全部 Token 用量记录吗？此操作无法撤销。', async () => {
+                const owner = storageOwner();
+                const previous = tokenUsageHistory.value;
                 tokenUsageHistory.value = [];
+                try {
+                    await saveTokenUsageHistoryNow(null, true);
+                } catch (error) {
+                    if (storageOwner() !== owner) return;
+                    tokenUsageHistory.value = tokenUsageHistory.value.concat(previous);
+                    toast('清空用量失败，' + (error.message || '请检查连接'), 'error');
+                    return;
+                }
                 tokenUsagePage.value = 1;
-                await saveTokenUsageHistoryNow();
                 toast('Token 用量记录已清空', 'success');
             });
         };

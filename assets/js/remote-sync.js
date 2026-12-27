@@ -9,21 +9,24 @@
         }
     };
 
+    const liveCollections = ['global_worldinfo', 'global_regex', 'global_ui_templates', 'active_tools'];
     const readRemote = ({ client, activeId, apply }) => async (batch, valid) => {
         if (batch.has('full_reload')) { window.location.reload(); return true; }
         const id = activeId();
         const reloadSession = id && ['branches', 'chat', 'classic_memories'].some(k => batch.has(k));
-        const [cards, detail, bundle, session] = await Promise.all([
+        const keys = liveCollections.filter(key => batch.has('collection:' + key));
+        const [cards, detail, bundle, session, collections] = await Promise.all([
             batch.has('characters') && client.readCards(),
             batch.has('characters') && id && client.fetchCharacterDetail(id).catch(err => {
                 if (err.status !== 404) throw err;
                 return null;
             }),
             batch.has('settings') && client.readBundle(),
-            reloadSession && client.fetchCharacterSession(id, { force: true, forDisplay: true })
+            reloadSession && client.fetchCharacterSession(id, { force: true, forDisplay: true, incremental: true, reuseDisplayed: true }),
+            Promise.all(keys.map(async key => [key, await client.readCollection(key)]))
         ]);
         if (!valid()) return false;
-        await apply({ id, cards, detail, bundle, session });
+        await apply({ id, cards, detail, bundle, session, collections });
         return true;
     };
 
@@ -59,8 +62,12 @@
             if (stopped()) return;
             const key = evt?.entity;
             if (evt?.scopeId && options.activeId && evt.scopeId.split('::branch::')[0] !== options.activeId()) return;
-            if (key === 'reconnect') ['characters', 'settings', 'branches'].forEach(k => pending.add(k));
-            else if (['full_reload', 'characters', 'settings', 'branches', 'chat', 'classic_memories'].includes(key)) pending.add(key);
+            if (key === 'reconnect') {
+                ['characters', 'settings', 'branches'].forEach(k => pending.add(k));
+                liveCollections.forEach(k => pending.add('collection:' + k));
+            } else if (key === 'collection' && liveCollections.includes(evt.key)) {
+                pending.add('collection:' + evt.key);
+            } else if (['full_reload', 'characters', 'settings', 'branches', 'chat', 'classic_memories'].includes(key)) pending.add(key);
             schedule();
         };
     };

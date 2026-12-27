@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { createMemoryContext } from '../assets/js/modules/memory-context.js';
 import {
     createLruCache,
     createRafCoalescer,
@@ -454,7 +455,40 @@ await test('服务端 SQLite 摘要合并正确清空分组/标签/收藏、统�
     }
 });
 
+await test('经典记忆按来源匹配，二次压缩仅计一次且保留最近楼层', () => {
+    const history = Array.from({ length: 6 }, (_, index) => ({
+        role: index % 2 ? 'assistant' : 'user', id: 'm' + index, content: 'x'.repeat(20)
+    }));
+    const turns = [1, 2, 3].map(turn => ({
+        turn, messageIndexes: [turn * 2 - 2, turn * 2 - 1],
+        assistant: { _sourceIndexes: [turn * 2 - 1] }, user: { _sourceIndexes: [turn * 2 - 2] }
+    }));
+    const memory = { id: 'one', turn: 7, sourceAssistantIds: ['m1'], summary: 'abc' };
+    const memories = [memory, { turn: 3, summary: 'recent' }, { turn: 2, summary: 'disabled', enabled: false }];
+    const ctx = createMemoryContext({
+        computed: get => ({ get value() { return get(); } }),
+        memorySettings: { enabled: true, summaryKeepFloors: 2 }, chatHistory: { value: history },
+        classicMemories: { value: memories }, conversationBodyLength: { value: 120 },
+        getPostprocessedChatMessages: messages => messages,
+        buildConversationTurnSnapshot: () => ({ turns }), parseCot: main => ({ main })
+    });
+    assert.equal(ctx.summaryCompressedBodyLength.value, 103);
+    const secondary = { id: 'two', secondaryCompressed: true, turnStart: 1, turnEnd: 2, summary: 'compressed' };
+    memories.push(secondary);
+    assert.equal(ctx.summaryCompressedBodyLength.value, 40 + '总结记忆 第 1-2 轮'.length + secondary.summary.length);
+});
+
 console.log('\n[6] PWA 清单、图标与 Service Worker 隔离契约');
+await test('三个页面使用预编译样式，保留响应式与任意值工具类', () => {
+    for (const name of ['', 'character', 'novel']) {
+        const html = fs.readFileSync(path.join(ROOT, name, 'index.html'), 'utf8').split('</head>')[0];
+        const file = 'assets/css/' + (name ? name + '-' : '') + 'utilities.css';
+        assert.ok(html.includes(file));
+        assert.doesNotMatch(html, /tailwind-(?:play|theme)\.js/);
+        const css = fs.readFileSync(path.join(ROOT, file), 'utf8');
+        assert.ok(css.includes('.md\\:flex{') && css.includes('.text-\\[11px\\]'));
+    }
+});
 await test('manifest.webmanifest 有效、图标存在，sw.js 隔离清理缓存且不误删同源其他应用缓存', async () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.webmanifest'), 'utf8'));
     assert.equal(manifest.display, 'standalone');
@@ -478,7 +512,7 @@ await test('manifest.webmanifest 有效、图标存在，sw.js 隔离清理缓�
         Response,
         fetch: async (url) => {
             if (String(url).includes('app.js')) return { ok: false, status: 503 };
-            return { ok: true, status: 200, clone() { return this; } };
+            return new Response(url);
         },
         self: {
             registration: { scope: 'https://example.com/' },
@@ -512,11 +546,10 @@ await test('manifest.webmanifest 有效、图标存在，sw.js 隔离清理缓�
     assert.equal(cacheNames.has('rphub-root-admin-shell-v2'), true, '根作用域不得误删 /root-admin/ 子作用域缓存');
     assert.equal(cacheNames.has('rphub-shell-v1'), false, '根作用域应清理历史 v1 缓存');
 
-    // 验证 CORE_SHELL_URLS 中的本地文件全部真实存在
-    const urlsMatch = swText.match(/const CORE_SHELL_URLS = \[([\s\S]*?)\];/);
-    assert.ok(urlsMatch, '应存在 CORE_SHELL_URLS');
-    const urls = [...urlsMatch[1].matchAll(/'([^']+)'/g)].map(m => m[1]).filter(u => u !== './');
+    const urls = Object.keys(vm.runInNewContext('ASSET_REVISIONS', sandbox));
     assert.ok(urls.length >= 25, '预缓存应覆盖完整启动脚本与核心依赖');
+    assert.ok(urls.includes('./assets/js/modules/views/image-settings.js'));
+    assert.ok(!urls.some(url => url.includes('tailwind-play')));
     for (const u of urls) {
         assert.ok(fs.existsSync(path.join(ROOT, u.replace(/^\.\//, ''))), `SW 预缓存路径缺失: ${u}`);
     }
@@ -524,6 +557,33 @@ await test('manifest.webmanifest 有效、图标存在，sw.js 隔离清理缓�
     const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     assert.ok(html.includes('href="manifest.webmanifest"'));
     assert.ok(html.includes('assets/icons/icon-192.png'));
+
+    // Retry the failed install, then update one file and reuse every other revision.
+    const downloads = [];
+    sandbox.fetch = async url => { downloads.push(url); return new Response(url); };
+    listeners.install({ waitUntil: p => { installPromise = p; } });
+    await installPromise;
+    assert.deepEqual(downloads, ['https://example.com/assets/js/app.js']);
+    downloads.length = 0;
+    const updated = swText.replace(/const CACHE_VERSION = '[^']+'/, "const CACHE_VERSION = 'next'")
+        .replace(/"(\.\/assets\/js\/app\.js)": "[^"]+"/, '"$1": "changed"');
+    vm.runInNewContext(updated, { ...sandbox });
+    listeners.install({ waitUntil: p => { installPromise = p; } });
+    await installPromise;
+    assert.deepEqual(downloads, ['https://example.com/assets/js/app.js']);
+    listeners.activate({ waitUntil: p => { waitPromise = p; } });
+    await waitPromise;
+    const request = (path, options) => {
+        let response;
+        listeners.fetch({ request: new Request('https://example.com/' + path, options), respondWith: p => { response = p; } });
+        return response;
+    };
+    assert.equal(await (await request('')).text(), 'https://example.com/index.html');
+    assert.equal(await (await request('assets/js/app.js')).text(), 'https://example.com/assets/js/app.js');
+    assert.equal(request('api/v1/health'), undefined);
+    assert.equal(request('assets/js/app.js', { method: 'POST' }), undefined);
+    assert.equal(request('assets/js/app.js', { headers: { accept: 'text/event-stream' } }), undefined);
+    assert.equal(downloads.length, 1);
 
     const dockerfile = fs.readFileSync(path.join(ROOT, 'docker/Dockerfile'), 'utf8');
     assert.ok(dockerfile.includes('manifest.webmanifest'));
@@ -599,7 +659,7 @@ await test('行为回归：重叠角色编辑在旧保存落盘后不受 SSE 远
         _initComplete: true,
         _characterSwitchEpoch: 1,
         _isApplyingCharacterScopedData: false,
-        chatHistorySaveTimer: null,
+        chatPersistence: { pending: false },
         storyBranchSwitching: { value: false },
         switchingCharacterIndex: { value: -1 },
         isConversationBusy: { value: false },

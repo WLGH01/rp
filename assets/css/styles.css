@@ -4294,3 +4294,76 @@ dialog.style-viewer[open] {
     }
     .style-manager article :is(input[type=text], textarea) { font-size: 16px; }
 }
+
+.usage-cost-help { font-size: .8125rem; color: var(--c-text-3); }
+.usage-cost-help summary { cursor: pointer; color: var(--c-accent-text); }
+.usage-cost-help p { line-height: 1.65; padding: .375rem 0; }
+.square-status {
+    position: absolute;
+    z-index: 20;
+    bottom: max(1rem, env(safe-area-inset-bottom));
+    align-self: center;
+    max-width: calc(100% - 1.5rem);
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .5rem;
+    padding: .25rem .875rem;
+    border: 1px solid var(--c-border);
+    border-radius: 1rem;
+    background: var(--c-surface);
+    color: var(--c-text-2);
+    box-shadow: var(--shadow-3);
+    font-size: .8125rem;
+}
+.square-status button { color: var(--c-accent-text); min-height: 40px; font-weight: 600; }
+@media (max-width: 639px) {
+    /* All shortcuts remain visible. Only wrap when the two groups cannot fit. */
+    .island-toolbar { flex-wrap: wrap; gap: 4px; padding-inline: 0; }
+    .island-toolbar > div:last-child { margin-left: auto; }
+    .message-action-bar { max-width: calc(100vw - 4.75rem); overflow-x: auto; scrollbar-width: thin; }
+    .message-action-bar .message-action-button { width: 36px; height: 32px; }
+    .message-action-button--danger { margin-left: .25rem; }
+    .tools-page #active-tools-list .tool-description-preview {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+    }
+    .tools-page #active-tools-list .is-off .sortable-item-main { opacity: .8; }
+    .tools-page #active-tools-list .sortable-item-heading h3 { white-space: normal; overflow-wrap: anywhere; }
+    .tools-page #active-tools-list .sortable-item-actions { gap: .25rem; }
+    .tools-page #active-tools-list .sortable-item-buttons { padding-left: .25rem; }
+    .tools-page .helper-switches { gap: .375rem; }
+    .tools-page .helper-switches label { min-height: 42px; gap: .25rem; padding: .375rem .5rem; }
+    .tools-page .helper-switches label:last-child { grid-column: 1 / -1; }
+    .tools-page .helper-switches .truncate { white-space: normal; overflow-wrap: anywhere; }
+    .tools-page .studio-tool p { white-space: normal; }
+    .helper-actions > div:first-child { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); width: 100%; }
+    .tools-page .helper-actions > div:first-child button { grid-column: span 2; padding-inline: .125rem; }
+    .tools-page .helper-actions > div:first-child button:nth-child(n+4) { grid-column: span 3; }
+    .helper-actions > div:last-child { display: grid; grid-template-columns: repeat(4, 1fr); width: 100%; }
+    .tools-page .helper-actions > div:last-child > * { padding-inline: .25rem; white-space: nowrap; }
+    .helper-actions > div:last-child > :only-child { grid-column: 1 / -1; }
+    .helper-actions :is(button,label) { min-height: 38px; align-content: center; text-align: center; }
+    .usage-page .usage-toolbar__filters { width: 100%; gap: .5rem; }
+    .usage-page .usage-toolbar__filters > * { flex: 1; min-width: 0; }
+    .usage-page .usage-toolbar__filters .usage-range-button {
+        width: 100%; max-width: none; justify-content: center; font-size: .8125rem;
+    }
+    .usage-page .token-usage-model-filter-container { position: static; }
+    .usage-page .usage-toolbar__filters { position: relative; }
+    .usage-page .usage-toolbar__filters .usage-model-menu { left: 0; right: 0; width: 100%; max-width: none; }
+    .usage-page .usage-console-tab, .usage-page .usage-categories button { min-height: 36px; }
+    .usage-page .usage-legend { gap: .25rem .75rem; }
+    .usage-page .usage-ranking-heading { flex-direction: column; align-items: stretch; gap: .5rem; }
+    .usage-ranking-heading > div { justify-content: space-between; }
+    .usage-ranking-heading .usage-rank-switch button { min-height: 32px; }
+}
+@media (max-width: 374px) {
+    .helper-actions > div:last-child { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 349px) {
+    .island-toolbar .island-button { width: 32px; }
+    .island-toolbar > div:last-child { gap: 4px; }
+}

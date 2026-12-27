@@ -456,6 +456,8 @@
         const saveDebounced = () => {
             safeCall(bridge.saveData);
         };
+        const saveChatDebounced = () => safeCall(bridge.saveChat || bridge.saveData);
+        const saveScriptDebounced = scope => safeCall((scope === 'character' && bridge.saveCharacter) || bridge.saveData);
 
         // --- Event System ---
         const getButtonEvent = (buttonName) => `button_event_${String(buttonName || '')}`;
@@ -1023,7 +1025,7 @@
                 .filter(isPlainObject)
                 .map((n, i) => normalizeScriptNode(n, i));
             store.set(normalized);
-            saveDebounced();
+            saveScriptDebounced(store.type);
             syncRunningScripts();
             scheduleNotify();
             return deepClone(normalized, []);
@@ -1115,7 +1117,8 @@
             const oldVars = deepClone(store.get(), {});
             const nextVars = isPlainObject(variables) ? deepClone(variables, {}) : {};
             store.set(nextVars);
-            saveDebounced();
+            if (store.type === 'message') saveChatDebounced();
+            else if (store.type !== 'cache') saveScriptDebounced(store.type === 'script' ? scriptCtx?.scope : store.type);
             eventEmit(TAVERN_EVENTS.VARIABLE_UPDATED, store.type, oldVars, nextVars);
             scheduleNotify();
             return deepClone(nextVars, {});
@@ -1228,7 +1231,7 @@
                 affected.push(idx);
             }
             if (affected.length) {
-                saveDebounced();
+                saveChatDebounced();
                 if (option?.refresh !== 'none') safeCall(() => bridge.refreshMessages?.());
                 affected.forEach(id => {
                     if (id === 0 && updates.some(u => Number(u?.message_id) === 0 && u?.swipe_id !== undefined)) {
@@ -1274,7 +1277,7 @@
             });
             if (created.length) {
                 chat.splice(insertAt, 0, ...created);
-                saveDebounced();
+                saveChatDebounced();
                 if (option?.refresh !== 'none') safeCall(() => bridge.refreshMessages?.());
                 created.forEach((m, i) => {
                     const id = insertAt + i;
@@ -1295,7 +1298,7 @@
                 eventEmit(TAVERN_EVENTS.MESSAGE_DELETED, id);
             }
             if (ids.length) {
-                saveDebounced();
+                saveChatDebounced();
                 if (option?.refresh !== 'none') safeCall(() => bridge.refreshMessages?.());
             }
             return ids;
@@ -1874,7 +1877,7 @@
                     stream_openai: settings.stream !== false
                 },
                 saveSettingsDebounced: saveDebounced,
-                saveChat: saveDebounced,
+                saveChat: saveChatDebounced,
                 substituteParams: (str) => substitudeMacros(str),
                 SlashCommandParser: {
                     commands: {}
@@ -1911,7 +1914,7 @@
             const replaceScriptData = (nextData) => {
                 if (!scriptCtx?.script) return {};
                 scriptCtx.script.data = isPlainObject(nextData) ? deepClone(nextData, {}) : {};
-                saveDebounced();
+                saveScriptDebounced(scriptCtx.scope);
                 return deepClone(scriptCtx.script.data, {});
             };
             const getScriptButtons = () => deepClone(scriptCtx?.script?.button?.buttons, []);
@@ -1924,7 +1927,7 @@
                     enabled: clean.length > 0,
                     buttons: clean
                 };
-                saveDebounced();
+                saveScriptDebounced(scriptCtx.scope);
                 scheduleNotify();
                 return deepClone(clean, []);
             };

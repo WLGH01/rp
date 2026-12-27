@@ -237,6 +237,22 @@ export const openDatabase = (config) => {
                 ON CONFLICT(user_id, kind, scope) DO UPDATE SET revision = revision + 1;
             END;`);
     }
+    // Legacy rows used a random SQL primary key on every save. Keep these rows and
+    // index the stable client id within the account for idempotent updates.
+    if (!db.prepare('PRAGMA table_info(token_usage_logs)').all().some(c => c.name === 'record_id')) {
+        runTransaction(db, () => db.exec(`
+            INSERT OR IGNORE INTO sync_revisions
+                SELECT DISTINCT user_id, 'classic_memories',
+                    CASE WHEN branch_id = 'main' THEN character_uuid ELSE character_uuid || '::branch::' || branch_id END, 1
+                FROM memories;
+            ALTER TABLE token_usage_logs ADD COLUMN record_id TEXT;
+            CREATE UNIQUE INDEX idx_usage_record ON token_usage_logs(user_id, record_id);
+            UPDATE OR IGNORE token_usage_logs SET record_id = json_extract(meta_json, '$.id')
+                WHERE json_valid(meta_json) AND json_type(meta_json, '$.id') = 'text'
+                    AND length(json_extract(meta_json, '$.id')) > 0;
+            UPDATE token_usage_logs SET record_id = 'legacy:' || lower(hex(randomblob(16))) WHERE record_id IS NULL;
+        `));
+    }
     try { db.exec('PRAGMA optimize;'); } catch { }
     return db;
 };

@@ -99,8 +99,32 @@
     const scopedStorageKey = (name, id) => `${storageKey(name)}_${id}`;
     const legacyScopedStorageKey = (name, id) => `${legacyStorageKey(name)}_${id}`;
 
+    // Read and merge in the same transaction so two local tabs cannot overwrite
+    // one another. A delayed quota lookup must not recreate a cleared entry.
+    const patchLocalUsage = (db, key, record) => new Promise((resolve, reject) => {
+        const transaction = db.transaction('store', 'readwrite');
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(transaction.error);
+        const store = transaction.objectStore('store');
+        if (!record) { store.put([], key); return; }
+        const read = store.get(key);
+        read.onsuccess = () => {
+            const rows = read.result ?? [];
+            if (!Array.isArray(rows)) return transaction.abort();
+            const index = rows.findIndex(row => row?.id === record.id);
+            if (index === -1) {
+                if (record.usageLogKey) return;
+                rows.unshift(record);
+            } else if (record.usageLogKey && !rows[index].usageLogKey) {
+                rows[index] = record;
+            } else return;
+            store.put(rows, key);
+        };
+    });
+
     const dbSetTo = (targetDb, key, value, options = {}) => new Promise((resolve, reject) => {
         if (!targetDb) return reject('DB not initialized');
+        if (options.usagePatch || options.usageClear) return resolve(patchLocalUsage(targetDb, key, value[0]));
         const request = targetDb.transaction(['store'], 'readwrite')
             .objectStore('store')
             .put(options.clone === false ? value : cloneForStorage(value), key);
@@ -171,7 +195,10 @@
         request.onsuccess = () => {
             const cursor = request.result;
             if (!cursor) return resolve();
-            inspect(source, String(cursor.key), cursor.value);
+            const key = String(cursor.key);
+            if (!key.startsWith('rp_hub_novel_library') || key === 'rp_hub_novel_library:' + window.getRPHubNovelScope?.()) {
+                inspect(source, key, cursor.value);
+            }
             cursor.continue();
         };
         request.onerror = () => reject(request.error);
@@ -194,6 +221,12 @@
         return value;
     };
 
+    let localUsageRead;
+    const readLocal = name => {
+        const read = () => dbGetWithLegacy(storageKey(name), legacyStorageKey(name));
+        if (name !== 'token_usage_history') return read();
+        return localUsageRead ??= read().finally(() => { localUsageRead = null; });
+    };
     let serverAdapter = null;
     const enableServerStorage = (adapter) => {
         serverAdapter = adapter || null;
@@ -217,7 +250,7 @@
             : dbGetWithLegacy(scopedStorageKey(name, id), legacyScopedStorageKey(name, id)),
         getStoredValue: (name) => serverAdapter
             ? serverAdapter.getStoredValue(name)
-            : dbGetWithLegacy(storageKey(name), legacyStorageKey(name)),
+            : readLocal(name),
         getStorageLogicalKey,
         initDB,
         isDatabaseClosingError,
@@ -229,7 +262,9 @@
             : dbSet(scopedStorageKey(name, id), value, options),
         setStoredValue: (name, value, options = {}) => serverAdapter
             ? serverAdapter.setStoredValue(name, value, options)
-            : dbSet(storageKey(name), value, options),
+            : name === 'token_usage_history' && localUsageRead
+                ? localUsageRead.then(() => dbSet(storageKey(name), value, options))
+                : dbSet(storageKey(name), value, options),
         unwrapForStorage
     });
 })();
