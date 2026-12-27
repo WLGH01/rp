@@ -32,8 +32,8 @@ const toProxiedPath = (rawPath, publicPrefix) => {
     if (!str.startsWith('/') || str.startsWith('//')) return str;
     if (str === publicPrefix || str.startsWith(`${publicPrefix}/`)) return str;
     if (STATIC_EXT_RE.test(str)) {
-        // 让已缓存过原始脚本的浏览器也能拿到登录路径修复。
-        const revision = isHubScript(str) ? '&shim=2' : '';
+        // 广场按内容版本长期缓存脚本，改变代理注入的模板时也要更新版本。
+        const revision = isHubScript(str) ? '&shim=3' : '';
         return `${publicPrefix}/_asset?p=${encodeURIComponent(str)}${revision}`;
     }
     return `${publicPrefix}${str}`;
@@ -130,6 +130,22 @@ const rewriteLocationHeader = (location, publicPrefix) => {
     }
     return value;
 };
+
+// 嵌入模式的下载按钮原本只容纳一个图标。仅在显示再次下载提示时扩宽，窄屏允许分两行。
+const repeatDownloadStyle = `<style>
+#app .rd-bottom .wx-download.rd-quiet:has(> .rphub-redownload) {
+  width: auto; min-width: 100px; padding-inline: 8px; border-radius: 16px;
+}
+#app .rd-bottom .rphub-redownload {
+  display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline;
+  font-size: 14px; font-weight: 600; line-height: 1.3; white-space: nowrap;
+}
+#app .rd-bottom .rphub-redownload small { font-size: 12px; font-weight: 400; }
+@media (max-width: 420px) {
+  #app .rd-bottom:has(.rphub-redownload) { gap: 4px; padding-inline: 10px; }
+  #app .rd-bottom:has(.rphub-redownload) .wx-import { padding-inline: 8px; font-size: 13px; }
+}
+</style>`;
 
 const buildBootstrapScript = (publicPrefix) => {
     const prefixJson = JSON.stringify(publicPrefix);
@@ -323,7 +339,7 @@ export const rewriteSquareHtml = (html, publicPrefix = DEFAULT_PUBLIC_PREFIX) =>
     let out = String(html || '');
 
     // 1. 注入 crypto.randomUUID polyfill 与 fetch/XHR/history 路径重写脚本
-    const shim = buildBootstrapScript(publicPrefix);
+    const shim = buildBootstrapScript(publicPrefix) + repeatDownloadStyle;
     if (/<head\b[^>]*>/i.test(out)) {
         out = out.replace(/<head\b[^>]*>/i, (match) => `${match}\n${shim}`);
     } else {
@@ -372,10 +388,19 @@ export const rewriteSquareCss = (css, publicPrefix = DEFAULT_PUBLIC_PREFIX) => {
     );
 };
 
+// 新版详情页的按钮在外部 Vue 模板中。沿用广场的详情/列表标记，让首次获取后的回执也能即时更新文字。
+const downloaded = '(user || admin) && !card.sample && (data?.already_downloaded || card.already_downloaded)';
+const rewriteDownloadButton = (_, opening, content) => {
+    const button = opening.replace(/\b(title|aria-label)="下载 PNG"/g,
+        `:$1="${downloaded} ? '再次下载（不消耗次数）' : '下载 PNG'"`);
+    return `${button}<span v-if="${downloaded}" class="rphub-redownload"><span>再次下载</span><small>（不消耗次数）</small></span><template v-else>${content}</template></button>`;
+};
+
 // 新版广场把 square-hub.js 拆进了 plaza-*.js，登录弹窗和 storage 事件须使用同一个地址。
 const isHubScript = path => /^\/(?:square-hub|plaza-\d+)\.js(?:[?#]|$)/.test(path);
 export const rewriteSquareHub = (script, publicPrefix = DEFAULT_PUBLIC_PREFIX) =>
-    script.replace(/(["'])\/studio\.html(?=[?#"'])/g, (_, quote) => quote + publicPrefix + '/studio.html');
+    script.replace(/(["'])\/studio\.html(?=[?#"'])/g, (_, quote) => quote + publicPrefix + '/studio.html')
+        .replace(/(<button\b[^>]*\bclass="wx-download rd-(?:quiet|get)"[^>]*>)(\s*<ico n="Download"\s*\/>\s*(?:下载角色卡)?\s*)<\/button>/g, rewriteDownloadButton);
 
 // 只预取首页实际引用、带内容版本号的公开脚本和样式。HTML、接口和封面始终走原鉴权链路。
 const SHELL_ASSET = /^\/(?:theme\.js|events\/page-motion\.js|plaza-\d+\.(?:css|js))\?v=[a-f\d]{8,64}$/i;

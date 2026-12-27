@@ -41,7 +41,7 @@ test('已代理路径不重复添加前缀，外站地址不变', () => {
 
 test('登录弹窗和账号变更监听使用同一代理地址', () => {
     const html = rewriteSquareHtml('<script src="/square-hub.js?v=123"></script>');
-    assert.ok(html.includes('/_asset?p=%2Fsquare-hub.js%3Fv%3D123&shim=2'));
+    assert.ok(html.includes('/_asset?p=%2Fsquare-hub.js%3Fv%3D123&shim=3'));
     const script = rewriteSquareHub(`
         const src = new URL("/studio.html?open=" + name + "&dialog=" + id, origin).href;
         trackForm(src);
@@ -53,6 +53,41 @@ test('登录弹窗和账号变更监听使用同一代理地址', () => {
     });
     assert.equal(src, origin + prefix + '/studio.html?open=login&dialog=abc');
     assert.equal(tracked, src);
+});
+
+test('再次下载提示跟随详情和列表的获取状态，保留原下载、导入与确认操作', () => {
+    const action = `@click="transfer('download',$event.currentTarget)" :disabled="!!transferMode"`;
+    const embedded = `<button ${action} class="wx-download rd-quiet" title="下载 PNG" aria-label="下载 PNG"><ico n="Download"/></button>`;
+    const standalone = `<button v-else ${action} class="wx-download rd-get"><ico n="Download"/>下载角色卡</button>`;
+    const other = `<button class="wx-import rd-get">导入 RP-Hub</button><button @click="confirmTransfer">确认</button>`;
+    const result = rewriteSquareHub(embedded + standalone + other);
+    assert.equal(result.split(action).length - 1, 2);
+    assert.ok(result.endsWith(other));
+    assert.equal(result.split('class="rphub-redownload"').length - 1, 2);
+    assert.match(result, /:aria-label="[^"]+再次下载（不消耗次数）[^"]+下载 PNG/);
+    assert.match(result, /<template v-else><ico n="Download"\/>下载角色卡<\/template>/);
+    assert.equal(rewriteSquareHub(result), result);
+    const show = new vm.Script(result.match(/v-if="([^"]+)" class="rphub-redownload"/)[1]);
+    const state = { user: { id: 1 }, admin: null, card: {}, data: null };
+    const visible = () => Boolean(show.runInNewContext(state));
+    assert.equal(visible(), false);
+    state.data = { already_downloaded: true };
+    assert.equal(visible(), true);
+    state.data = null;
+    state.card.already_downloaded = true;
+    assert.equal(visible(), true);
+    state.card.sample = true;
+    assert.equal(visible(), false);
+    state.card.sample = false;
+    state.user = null;
+    assert.equal(visible(), false);
+});
+
+test('旧版内联按钮仍显示再次下载提示，新版脚本使用更新的浏览器缓存地址', () => {
+    const html = rewriteSquareHtml(`<script src="/plaza-2.js?v=ee90cc75883792b0"></script>
+        {{rphubImportOrigin !== null ? '下载' : downloadButtonLabel}}`);
+    assert.ok(html.includes('plaza-2.js%3Fv%3Dee90cc75883792b0&shim=3'));
+    assert.ok(html.includes("selectedCard?.already_downloaded ? '再次下载（不消耗次数）'"));
 });
 
 const asset = '/plaza-1.js?v=f857e7dda6462ca0';
@@ -128,9 +163,9 @@ test('首页并行预取版本化静态文件，合并在途请求，缓存命�
         return makePublic('dialog.src = "/studio.html?form=1";');
     });
     const html = await request('/');
-    assert.match(html.body, /plaza-1\.js%3Fv%3Df857e7dda6462ca0&shim=2/);
+    assert.match(html.body, /plaza-1\.js%3Fv%3Df857e7dda6462ca0&shim=3/);
     assert.deepEqual(calls, ['/', asset, css]);
-    const scriptPath = '/_asset?p=' + encodeURIComponent(asset) + '&shim=2';
+    const scriptPath = '/_asset?p=' + encodeURIComponent(asset) + '&shim=3';
     const script = request(scriptPath);
     pending.resolve();
     const response = await script;
