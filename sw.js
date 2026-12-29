@@ -5,7 +5,7 @@
 //   3. 预缓存全部首屏关键启动依赖且严格校验全部成功，避免预缓存失败时误报离线就绪。
 
 // BEGIN GENERATED ASSETS — node tools/build-frontend.mjs
-const CACHE_VERSION = '346471ab47b84c2657a2';
+const CACHE_VERSION = '4a7f3d18e35c47f1d741';
 const ASSET_REVISIONS = {
     "./assets/css/styles.css": "15973251a32b0255aa59",
     "./assets/css/theme.css": "aa4fa91abdace03b13e4",
@@ -14,7 +14,7 @@ const ASSET_REVISIONS = {
     "./assets/icons/icon.svg": "dcbb78a5d7a17e9f3e1a",
     "./assets/js/acp-provider.js": "c209876c115550c70067",
     "./assets/js/api-utils.js": "012a7f0794e9b427c726",
-    "./assets/js/app.js": "5cd19b4925dee432f46b",
+    "./assets/js/app.js": "6ec84aa5641b452f399b",
     "./assets/js/built-in-content.js": "4eb6ec89aaf0030baa58",
     "./assets/js/core-utils.js": "2ede5bd1711d143bc022",
     "./assets/js/data-services.js": "05cee1b6ad216c2f0fa8",
@@ -53,7 +53,7 @@ const ASSET_REVISIONS = {
     "./assets/js/tavern-helper.js": "838a9747e803684d64ff",
     "./assets/js/theme.js": "56c20d53d428bf52d07d",
     "./assets/js/tts-services.js": "2fe8eaaf368b9c98a54a",
-    "./assets/js/ui-components.js": "fed306725c50fcd1c545",
+    "./assets/js/ui-components.js": "22f7a5157dd34255968f",
     "./assets/vendor/dompurify/purify.min.js": "ea4b09082ca4ba0ae71b",
     "./assets/vendor/fonts/lora.css": "afff94e118472040a9b8",
     "./assets/vendor/jquery/jquery.min.js": "fc9a93dd241f6b045cbf",

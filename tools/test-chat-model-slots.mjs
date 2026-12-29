@@ -38,9 +38,9 @@ const modal = context.window.RPHubComponents.ModelSelectorModal;
 const editor = {
     ...modal.data(), ...modal.methods, target: 'quickModels', baseSlotCount: 5,
     slotModels: slots.chatModelSlots.value, currentSlotMode: 'quality',
-    $nextTick() {}, $emit(event, data) {
+    $nextTick() {}, $emit(event, data, releasedIndex) {
         assert.equal(event, 'select-slots');
-        slots.selectQuickModels(data);
+        slots.selectQuickModels(data, releasedIndex);
     }
 };
 modal.watch.show.call(editor, true);
@@ -103,3 +103,59 @@ assert.equal(settings.model, acp.model);
 settings.acpEnabled = true;
 assert.equal(slots.visibleChatModelSlots.value[5].model, acp.model);
 console.log('Disabled active model and final extra slot survive editing');
+
+// Simulate the reported layout: an empty #10 followed by a hidden ACP binding in #11.
+const reopen = () => {
+    editor.slotModels = slots.visibleChatModelSlots.value;
+    editor.currentSlotMode = currentModelMode.value;
+    modal.watch.show.call(editor, true);
+};
+settings.acpEnabled = false;
+settings.chatModelSlots = [settings.chatModelSlots[0], {}, {}, {}, {}, {}, {}, {}, {}, {}, acp];
+slots.normalizeChatModelSlots();
+reopen();
+editor.focusSlot(9);
+editor.clearSlot();
+assert.equal(settings.chatModelSlots.length, 10);
+assert.equal(currentModelMode.value, 'slot10');
+assert.equal(settings.chatModelSlots[9].model, acp.model);
+assert.equal(editor.draftSlotModels[9].disabled, true);
+context.window.confirm = () => false;
+editor.releaseSlot();
+assert.equal(settings.chatModelSlots.length, 10);
+assert.equal(editor.draftSlotModels.length, 10);
+context.window.confirm = () => true;
+editor.releaseSlot();
+assert.equal(editor.activeSlot, 8);
+assert.equal(settings.chatModelSlots.length, 9);
+assert.equal(currentModelMode.value, 'quality');
+assert.equal(settings.modelProviderId, 'provider-a');
+slots.normalizeChatModelSlots();
+assert.equal(settings.chatModelSlots.length, 9);
+
+// Removing a gap must keep the exact active provider even with duplicate model names.
+settings.chatModelSlots[1] = acp;
+settings.chatModelSlots[5] = { model: '', providerId: acp.providerId };
+settings.chatModelSlots[6] = { model: 'shared', providerId: 'provider-b' };
+settings.chatModelSlots[7] = { model: 'different', providerId: 'provider-a' };
+settings.modelProviderId = 'provider-b';
+slots.normalizeChatModelSlots();
+reopen();
+assert.equal(editor.activeSlot, 6);
+editor.focusSlot(5);
+assert.equal(editor.draftSlotModels[5].disabled, false);
+context.window.confirm = () => assert.fail('Empty slots should not require confirmation');
+editor.clearSlot();
+assert.equal(currentModelMode.value, 'slot6');
+assert.equal(settings.modelProviderId, 'provider-b');
+assert.equal(settings.chatModelSlots[5].providerId, 'provider-b');
+assert.equal(settings.chatModelSlots[1].model, acp.model);
+editor.focusSlot(1);
+context.window.confirm = () => true;
+editor.releaseSlot();
+assert.equal(settings.chatModelSlots.length, 8);
+assert.equal(settings.balancedModel, '');
+editor.chooseModel({ id: 'new', providerId: 'provider-a' });
+assert.equal(settings.balancedModel, 'new');
+assert.equal(settings.modelProviderId, 'provider-b');
+console.log('Empty gaps, active slot shifts, disabled slot confirmation and legacy mirrors passed');

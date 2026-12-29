@@ -8,7 +8,7 @@ const checks = [
     ...[
         'frontend-modules', 'summary-upgrade', 'server-multitenant', 'device-sync',
         'character-switch', 'autosave', 'cardvault-sync', 'auto-backup',
-        'backup-rotation', 'chat-memory', 'lorebook-cache', 'sync-state'
+        'backup-rotation', 'chat-memory', 'chat-model-slots', 'lorebook-cache', 'sync-state'
     ].map(name => ['test-' + name])
 ];
 for (const [name, ...args] of checks) {

@@ -122,6 +122,39 @@ function smoke() {
                 if (document.querySelector(selector) !== panel) throw new Error('Remounted ' + name);
             }
             if (loaded().some(file => /\/(admin|acp)-settings/.test(file))) throw new Error('Premature admin or ACP load');
+            // A disabled ACP binding used to look like an unclickable empty slot at the end of the rail.
+            const originalSlots = app.settings.chatModelSlots;
+            const originalConfirm = window.confirm;
+            app.settings.acpEnabled = false;
+            app.settings.chatModelSlots = [
+                ...Array.from({ length: 10 }, () => ({ model: '', providerId: '' })),
+                { model: 'retained', providerId: 'antigravity-acp' }
+            ];
+            app.openModelSelector('quickModels');
+            const rail = () => document.querySelectorAll('.slot-rail button');
+            const action = () => document.querySelector('.slot-editor > :last-child button');
+            await waitFor(() => rail().length === 11, 'chat slot editor');
+            rail()[10].click();
+            await Vue.nextTick();
+            if (!rail()[10].textContent.includes('已停用') || action()?.textContent.trim() !== '移除槽位') throw Error('Cannot select disabled slot');
+            window.confirm = () => false;
+            action().click();
+            await Vue.nextTick();
+            if (rail().length !== 11 || app.settings.chatModelSlots[10]?.model !== 'retained') throw Error('Cancelled removal lost binding');
+            rail()[9].click();
+            await Vue.nextTick();
+            action().click();
+            await Vue.nextTick();
+            if (rail().length !== 10 || app.settings.chatModelSlots[9]?.model !== 'retained') throw Error('Cannot remove middle slot');
+            window.confirm = () => true;
+            action().click();
+            await Vue.nextTick();
+            if (rail().length !== 9 || app.settings.chatModelSlots.length !== 9) throw Error('Cannot remove final ACP slot');
+            window.confirm = originalConfirm;
+            document.querySelector('[aria-label="关闭模型选择"]').click();
+            app.settings.chatModelSlots = originalSlots;
+            app.settings.acpEnabled = true;
+            await Vue.nextTick();
             app.settings.apiProviderId = 'antigravity-acp';
             await waitFor(() => document.querySelector('#settings-section-api').textContent.includes('Google Antigravity ACP Runtime'), 'ACP');
             // Synthetic admin in this isolated profile only. Suppress account requests.

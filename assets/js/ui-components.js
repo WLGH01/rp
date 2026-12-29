@@ -888,8 +888,8 @@
                     if (item) rail.scrollLeft = item.offsetLeft - (rail.clientWidth - item.offsetWidth) / 2;
                 });
             },
-            publishSlots() {
-                this.$emit('select-slots', this.draftSlotModels.map(item => ({ ...item })));
+            publishSlots(releasedIndex = -1) {
+                this.$emit('select-slots', this.draftSlotModels.map(item => ({ ...item })), releasedIndex);
             },
             addSlot() {
                 this.draftSlotModels.push({ model: '', providerId: '', providerName: '' });
@@ -901,11 +901,24 @@
                 if (!slot || slot.disabled) return;
                 if (slot.model) {
                     this.draftSlotModels[this.activeSlot] = { model: '', providerId: '', providerName: '' };
-                } else if (this.activeSlot === this.draftSlotModels.length - 1 && this.activeSlot >= this.baseSlotCount) {
-                    this.draftSlotModels.pop();
-                    this.focusSlot(this.activeSlot - 1);
+                    this.publishSlots();
+                } else if (this.activeSlot >= this.baseSlotCount) {
+                    this.releaseSlot();
                 }
-                this.publishSlots();
+            },
+            releaseSlot() {
+                const index = this.activeSlot;
+                const slot = this.draftSlotModels[index];
+                const remove = index >= this.baseSlotCount;
+                if (!slot || slot.model || (!remove && !slot.disabled)) return;
+                if (slot.disabled && !window.confirm(`槽位 ${index + 1} 仍绑定着已停用的 ACP 模型。确定${remove ? '移除此槽位' : '清空此槽位'}并解除绑定吗？`)) return;
+                if (remove) {
+                    this.draftSlotModels.splice(index, 1);
+                    this.focusSlot(Math.min(index, this.draftSlotModels.length - 1));
+                } else {
+                    this.draftSlotModels[index] = { model: '', providerId: '', providerName: '' };
+                }
+                this.publishSlots(index);
             },
             providerNameOf(model) {
                 return model?.providerName || '';
@@ -980,7 +993,7 @@
                 this.$emit('select-bound-models', []);
             },
             slotLabel(slot) {
-                if (slot?.disabled) return '提供商已关闭，槽位已保留';
+                if (slot?.disabled) return 'ACP 已停用，模型绑定已保留';
                 if (!slot?.model) return '未选择';
                 return slot.providerName ? `${slot.model} · ${slot.providerName}` : slot.model;
             }
@@ -1037,10 +1050,10 @@
                             <div class="flex items-center gap-2">
                                 <div ref="slotRail" class="slot-rail" role="group" aria-label="选择要配置的槽位">
                                     <button v-for="(slot, index) in draftSlotModels" :key="index" type="button"
-                                        @click="focusSlot(index)" :aria-pressed="activeSlot === index" :disabled="slot.disabled"
-                                        :class="{ 'opacity-50': slot.disabled }"
+                                        @click="focusSlot(index)" :aria-pressed="activeSlot === index"
                                         :title="slotLabel(slot)" :aria-label="'槽位 ' + (index + 1) + '，' + slotLabel(slot)">
-                                        <span :class="{ filled: slot.model }"></span>{{ index + 1 }}
+                                        <span v-if="!slot.disabled" :class="{ filled: slot.model }"></span>{{ index + 1 }}
+                                        <small v-if="slot.disabled">已停用</small>
                                     </button>
                                 </div>
                                 <button type="button" class="slot-add" @click="addSlot">＋ 新增</button>
@@ -1050,7 +1063,11 @@
                                 <span class="flex-1 truncate text-gray-500" :title="slotLabel(draftSlotModels[activeSlot])">
                                     {{ draftSlotModels[activeSlot]?.disabled || draftSlotModels[activeSlot]?.model ? slotLabel(draftSlotModels[activeSlot]) : '从下方选择模型' }}
                                 </span>
-                                <button v-if="!draftSlotModels[activeSlot]?.disabled && (draftSlotModels[activeSlot]?.model || (activeSlot >= baseSlotCount && activeSlot === draftSlotModels.length - 1))"
+                                <button v-if="draftSlotModels[activeSlot]?.disabled"
+                                    type="button" class="shrink-0 text-red-500 py-2" @click="releaseSlot">
+                                    {{ activeSlot >= baseSlotCount ? '移除槽位' : '解除绑定' }}
+                                </button>
+                                <button v-else-if="draftSlotModels[activeSlot]?.model || activeSlot >= baseSlotCount"
                                     type="button" class="shrink-0 text-gray-500 hover:text-red-500 py-2" @click="clearSlot">
                                     {{ draftSlotModels[activeSlot]?.model ? '清空' : '移除空槽' }}
                                 </button>
@@ -1133,6 +1150,7 @@
                             </div>
                             <div class="space-y-1">
                                 <button v-for="model in models" :key="model.providerId + '::' + model.id" @click="chooseModel(model)"
+                                    :disabled="target === 'quickModels' && draftSlotModels[activeSlot]?.disabled"
                                     :class="{ 'model-row-selected': target === 'quickModels' && isSlotModel(model) }"
                                     class="w-full text-left px-4 py-3 rounded-xl hover:bg-gray-50 hover:shadow-[0_2px_4px_rgba(0,0,0,0.02)] transition-colors flex justify-between items-center group border border-transparent hover:border-gray-100 active:bg-gray-100">
                                     <span class="min-w-0 flex flex-col">

@@ -2086,7 +2086,7 @@ let removedProviderConfigCleared = false;
         // 隐藏停用的提供商，保留槽位编号和原始绑定，重新开启后可继续使用。
         const visibleChatModelSlots = computed(() => chatModelSlots.value.map(slot =>
             isProviderDisabled(slot.providerId)
-                ? { mode: slot.mode, index: slot.index, disabled: true, model: '', providerId: '', providerName: '', requestUrl: '' }
+                ? { mode: slot.mode, index: slot.index, disabled: !!slot.model, model: '', providerId: '', providerName: '', requestUrl: '' }
                 : slot));
         const configuredChatModelSlotCount = computed(() => visibleChatModelSlots.value.filter(slot => slot.model).length);
         const ensureChatModelSlots = () => {
@@ -8739,14 +8739,34 @@ let removedProviderConfigCleared = false;
         };
 
         // 编辑器每次回传完整槽位列表，包括新加的空槽位。
-        const selectQuickModels = (drafts) => {
+        const selectQuickModels = (drafts, releasedIndex = -1) => {
             if (!Array.isArray(drafts)) return;
-            if (settings.chatModelSlots.slice(drafts.length).some(slot => isProviderDisabled(slot?.providerId))) return;
+            // 删除时只操作原数组中的指定槽位。草稿隐藏了停用模型，不能用它覆盖前移后的绑定。
+            if (releasedIndex >= 0) {
+                const list = settings.chatModelSlots;
+                const slot = list[releasedIndex];
+                const remove = releasedIndex >= CHAT_MODEL_SLOT_MODES.length;
+                if (!slot || (slot.model && !isProviderDisabled(slot.providerId))
+                    || drafts.length !== list.length - Number(remove)) return;
+                const activeIndex = chatModelSlots.value.findIndex(item => item.mode === currentModelMode.value);
+                if (remove) list.splice(releasedIndex, 1);
+                else list[releasedIndex] = { model: '', providerId: '' };
+                syncLegacySlotMirrors();
+                if (remove && activeIndex > releasedIndex) currentModelMode.value = chatModelSlots.value[activeIndex - 1].mode;
+                if (activeIndex === releasedIndex) {
+                    const next = visibleChatModelSlots.value.find(item => item.model);
+                    currentModelMode.value = next?.mode || 'quality';
+                    settings.model = next?.model || '';
+                    settings.modelProviderId = next?.providerId || '';
+                }
+                return;
+            }
+            if (drafts.length < settings.chatModelSlots.length) return;
             const hadConfiguredSlots = configuredChatModelSlotCount.value > 0;
             settings.chatModelSlots = drafts.map((draft, index) => {
                 const model = String(typeof draft === 'string' ? draft : draft?.model || '');
                 const previous = settings.chatModelSlots[index];
-                if (isProviderDisabled(previous?.providerId)) return previous;
+                if (previous?.model && isProviderDisabled(previous.providerId)) return previous;
                 return { model, providerId: String(draft?.providerId || '') };
             });
             syncLegacySlotMirrors();
