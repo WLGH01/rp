@@ -31,6 +31,7 @@ try {
     const device = () => {
         const listeners = {};
         const requests = [];
+        const memoryRequests = [];
         const sessionBytes = [];
         const window = {};
         const context = vm.createContext({
@@ -43,6 +44,9 @@ try {
                 if (url.includes('/scoped/chat/') && opts.body) {
                     requests.push({ method: opts.method, bytes: Buffer.byteLength(opts.body) });
                 }
+                if (url.includes('/scoped/classic_memories/') && opts.body) {
+                    memoryRequests.push({ method: opts.method, bytes: Buffer.byteLength(opts.body) });
+                }
                 opts.headers.Authorization = 'Bearer ' + token;
                 const response = await fetch(base + url, opts);
                 if (url.includes('chatRevision=')) sessionBytes.push((await response.clone().arrayBuffer()).byteLength);
@@ -51,7 +55,7 @@ try {
         });
         scripts.forEach(src => vm.runInContext(src, context));
         const client = window.RPHubServer;
-        return { client, requests, sessionBytes, adapter: client.createServerStorageAdapter(undefined, {
+        return { client, requests, memoryRequests, sessionBytes, adapter: client.createServerStorageAdapter(undefined, {
             owner: user.id, onImageCacheCount: count => { window.imageCount = count; }
         }), listeners, window };
     };
@@ -128,6 +132,7 @@ try {
     assert.equal(page.data.length, 1);
     assert.equal(page.data[0].content, 'two');
     await b.adapter.getScopedStoredValue('chat', scope, { adopt: true });
+    await b.adapter.getScopedStoredValue('branches', 'b', { adopt: true });
     const guarded = { guardChat: true };
     await b.adapter.setScopedStoredValue('classic_memories', scope, [], guarded);
     await b.adapter.setScopedStoredValue('branches', 'b', { activeBranchId: 'demo' }, guarded);
@@ -140,6 +145,115 @@ try {
     await b.client.deleteCharacter('b');
     await assert.rejects(save(a, ['late']), { status: 409 });
     assert.equal((await b.adapter.getScopedStoredValue('chat', scope)).length, 0);
+
+    // Both tabs have the same chat revision. Neither an export nor a rejected
+    // write may advance the version used by the stale tab.
+    const left = device(), right = device();
+    const adopt = async d => {
+        const s = await d.client.fetchCharacterSession('conflict', { force: true });
+        d.client.acceptChat(s.scopeId, s.revision, s);
+        return s;
+    };
+    const put = (d, kind, data) => d.adapter.setScopedStoredValue(kind, 'conflict', data, guarded);
+    await adopt(left);
+    await adopt(right);
+    for (const [kind, value, stale] of [
+        ['classic_memories', [{ summary: 'new' }], [{ summary: 'stale' }]],
+        ['branches', { activeBranchId: 'main', name: 'new' }, { activeBranchId: 'main', name: 'stale' }]
+    ]) {
+        await put(left, kind, value);
+        await right.adapter.getScopedStoredValue(kind, 'conflict');
+        await assert.rejects(put(right, kind, stale), { status: 409 });
+        await assert.rejects(right.adapter.deleteScopedStoredValue(kind, 'conflict'), { status: 409 });
+        const current = await left.adapter.getScopedStoredValue(kind, 'conflict');
+        assert.equal(kind === 'branches' ? current.name : current[0].summary, 'new');
+        await adopt(right);
+        await left.adapter.deleteScopedStoredValue(kind, 'conflict');
+        await put(left, kind, value);
+        await assert.rejects(put(right, kind, stale), { status: 409 });
+        await adopt(right);
+        await Promise.all([put(right, kind, stale), put(right, kind, value)]);
+    }
+
+    // A stale memory version must not leave a half-deleted branch without chat.
+    const child = 'atomic::branch::child';
+    const remaining = { activeBranchId: 'main', branches: [{ id: 'main' }] };
+    await left.adapter.setScopedStoredValue('branches', 'atomic', {
+        activeBranchId: 'main', branches: [{ id: 'main' }, { id: 'child' }]
+    });
+    await left.adapter.setScopedStoredValue('chat', child, [{ role: 'user', content: 'keep' }]);
+    await right.adapter.getScopedStoredValue('branches', 'atomic', { adopt: true });
+    await right.adapter.getScopedStoredValue('classic_memories', child, { adopt: true });
+    await left.adapter.setScopedStoredValue('classic_memories', child, [{ summary: 'keep' }]);
+    const remove = () => right.adapter.setScopedStoredValue('branches', 'atomic', remaining, { removeBranchId: 'child' });
+    await assert.rejects(remove(), { status: 409 });
+    assert.equal((await left.adapter.getScopedStoredValue('chat', child))[0].content, 'keep');
+    assert.equal((await left.adapter.getScopedStoredValue('branches', 'atomic')).branches.length, 2);
+    assert.equal((await right.adapter.getScopedStoredValue('classic_memories', child, { adopt: true }))[0].summary, 'keep');
+    await remove();
+    for (const kind of ['chat', 'classic_memories']) assert.equal((await left.adapter.getScopedStoredValue(kind, child)).length, 0);
+    assert.equal((await left.adapter.getScopedStoredValue('branches', 'atomic')).branches.length, 1);
+
+    // A long branch is displayed tail-first. Changes between pages must never
+    // produce a mixed history or leave a partial session in the client cache.
+    const paged = device();
+    const longChat = Array.from({ length: 1024 }, (_, i) => ({
+        id: 'row-' + i, content: '历史'.repeat(450), role: 'assistant', vars: { turn: i }
+    }));
+    const pagedScope = 'pages::branch::alternate';
+    await left.adapter.setScopedStoredValue('branches', 'pages', { activeBranchId: 'alternate' });
+    await left.adapter.setScopedStoredValue('chat', pagedScope, longChat);
+    const previewPages = [];
+    const loaded = await paged.client.fetchCharacterSession('pages', {
+        forDisplay: true, onPage: p => previewPages.push(p)
+    });
+    const tail = previewPages[0];
+    assert.equal(tail.start, 964);
+    assert.equal(tail.messages.length, 60);
+    assert.deepEqual(structuredClone(tail.messages), longChat.slice(-60));
+    assert.deepEqual(structuredClone(loaded.chat), longChat);
+    console.log('Chat JSON bytes (full, first page)', ...[loaded.chat, tail.messages].map(x => Buffer.byteLength(JSON.stringify(x))));
+    await assert.rejects(paged.client.fetchCharacterSession('pages', {
+        forDisplay: true, force: true, onPage: () => {
+            app.dataRepo.saveMemories(user.id, pagedScope, [{ summary: 'new' }], 0);
+        }
+    }), /分页期间已变化/);
+    assert.equal((await paged.client.fetchCharacterSession('pages', { forDisplay: true })).memories[0].summary, 'new');
+
+    // One edited memory must produce one SQL write and a small HTTP request.
+    const mem = device(), memScope = 'memory-test';
+    const memoryList = Array.from({ length: 1000 }, (_, i) => ({
+        id: 'memory-' + i, summary: 'source-'.repeat(150), turn: i + 1, enabled: true,
+        embeddingQ: 'abc', embeddingScale: 0.75, sourceMemories: [{ id: i }]
+    }));
+    const saveMemory = () => mem.adapter.setScopedStoredValue('classic_memories', memScope, memoryList, guarded);
+    await saveMemory();
+    const memSession = await mem.client.fetchCharacterSession(memScope);
+    mem.client.acceptChat(memScope, memSession.revision, memSession);
+    const unchanged = () => app.db.prepare('SELECT id, updated_at FROM memories WHERE user_id=? AND character_uuid=? AND turn=2').get(user.id, memScope);
+    const original = unchanged();
+    memoryList[750].sourceMemories[0].id = 'edited';
+    const edited = await saveMemory();
+    assert.equal(edited.written, 1);
+    assert.deepEqual(unchanged(), original);
+    assert.equal(mem.memoryRequests[1].method, 'PATCH');
+    assert.ok(mem.memoryRequests[1].bytes < 2000);
+    console.log('Memory JSON bytes (full, one edit)', mem.memoryRequests.map(x => x.bytes));
+    memoryList.splice(10, 0, { id: 'extra', turn: 11, summary: 'same turn', enabled: false });
+    await saveMemory();
+    memoryList.splice(333, 3);
+    memoryList[5].enabled = false;
+    await saveMemory();
+    const checkMemory = async () => assert.deepEqual(structuredClone(await mem.adapter.getScopedStoredValue('classic_memories', memScope)), memoryList);
+    await checkMemory();
+    const rev = app.dataRepo.revisionOf(user.id, 'classic_memories', memScope);
+    const delta = { changes: [{ start: 2, remove: 1, items: [] }], baseLength: memoryList.length };
+    const applyDelta = body => app.dataRepo.saveMemories(user.id, memScope, body, rev, { incremental: true });
+    assert.throws(() => applyDelta({ ...delta, baseLength: 5 }), { statusCode: 409 });
+    assert.throws(() => applyDelta({ ...delta, changes: [...delta.changes, ...delta.changes] }), { statusCode: 400 });
+    assert.throws(() => applyDelta({ ...delta, expectedChatRevision: 42 }), { statusCode: 409 });
+    assert.equal(app.dataRepo.revisionOf(user.id, 'classic_memories', memScope), rev);
+    await checkMemory();
 
     // Drive the real client through the development proxy, including edits that
     // share a save with an insertion or a deletion in the middle of a branch.

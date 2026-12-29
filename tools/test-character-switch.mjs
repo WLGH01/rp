@@ -23,16 +23,16 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 function setup() {
     const calls = [];
     const c = vm.createContext({
-        window: {}, setTimeout, clearTimeout, AbortController, console: { error: noop },
+        window: {}, setTimeout, clearTimeout, AbortController, URLSearchParams, console: { error: noop },
         serverAuth: { enabled: true, sseStatus: 'connected', syncConflict: false },
         async fetch(url, options) {
-            const id = url.split('/').at(-1);
+            const id = url.split('/').at(-1).split('?')[0];
             calls.push({ url, ...options });
             if (options.method === 'GET') return Response.json(await c.read(id));
             if (url.includes('/scoped/chat/')) return c.write(id);
             return Response.json({ revision: 8 });
         },
-        read: session, write: () => Response.json({ revision: 8 }),
+        read: session, write: () => Response.json({ revision: 8 }), clearPreview: noop,
         characters: ref(['a', 'b', 'c'].map(uuid => ({ uuid }))),
         currentCharacterIndex: ref(0), switchingCharacterIndex: ref(-1),
         _characterSwitchEpoch: 0, _characterSwitchSavePromise: Promise.resolve(),
@@ -131,7 +131,7 @@ function setup() {
     const switching = c.choose(1);
     await tick();
     assert.equal(c.currentCharacter.value.uuid, 'a');
-    assert.ok(calls[0].url.endsWith('/character-session/b'));
+    assert.ok(calls[0].url.endsWith('/character-session/b?limit=60'));
     const put = calls.find(r => r.url.endsWith('/scoped/chat/a'));
     assert.equal(put.headers['If-Match'], '7');
     assert.equal(put.method, 'PATCH');

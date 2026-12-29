@@ -36,7 +36,7 @@ export const createRphubServer = (overrides = {}) => {
     const dataRepo = createDataRepo(db, config);
     const eventBus = createUserEventBus();
     const acpPool = createUserAcpPool({ config, log });
-    const autoBackup = createAutoBackupService({ db, config, usersRepo, log });
+    const autoBackup = createAutoBackupService({ config, usersRepo, log });
     autoBackup.start();
 
     const authAdmin = createAuthAdminHandler({ config, usersRepo, eventBus, acpPool });
@@ -144,10 +144,11 @@ export const createRphubServer = (overrides = {}) => {
     server.requestTimeout = 0;
 
     const close = async () => {
-        autoBackup.stop();
+        const backupDone = autoBackup.stop();
         eventBus.dispose();
         await acpPool.disposeAll();
         await new Promise(resolve => server.close(() => resolve()));
+        await backupDone;
         try { db.close(); } catch { }
     };
 

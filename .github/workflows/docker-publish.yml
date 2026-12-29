@@ -44,8 +44,26 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
-  build-and-push:
+  regression:
     if: ${{ inputs.cleanup_only != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        node: ['22.20.0', '24.x']
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: 校验前端资源并运行离线回归测试
+        run: node tools/test-release.mjs
+
+  build-and-push:
+    needs: regression
+    if: ${{ inputs.cleanup_only != true && needs.regression.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -109,7 +127,7 @@ jobs:
 
   cleanup-old-images:
     needs: build-and-push
-    if: ${{ always() && (needs.build-and-push.result == 'success' || needs.build-and-push.result == 'skipped') }}
+    if: ${{ !cancelled() && (needs.build-and-push.result == 'success' || inputs.cleanup_only == true) }}
     runs-on: ubuntu-latest
     permissions:
       packages: write

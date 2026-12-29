@@ -73,6 +73,8 @@ SYNC_PORT=8791 node tools/serve.mjs 8788
 
 运行 `node tools/build-frontend.mjs --check` 可检查产物是否最新。`node tools/test-frontend-browser.mjs` 使用临时浏览器配置验证离线重载和面板按需加载，可用 `CHROME_PATH` 指定 Chromium。首次安装 PWA 会在后台缓存面板文件，后续版本复用内容未变的文件。
 
+运行 `node tools/test-release.mjs` 可在本地执行 Docker 发布前的构建检查和离线回归测试。GitHub Actions 在 Node.js 22.20 和 24 上全部通过后才会构建和推送镜像。手动选择仅清理旧镜像时跳过测试和构建。
+
 </details>
 
 ## Google AI Studio

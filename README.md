@@ -73,6 +73,8 @@ The generated CSS and offline manifest are checked in. After editing pages, styl
 
 Run `node tools/build-frontend.mjs --check` to detect stale outputs. Run `node tools/test-frontend-browser.mjs` to test offline reload and lazy panels in an isolated browser profile. Set `CHROME_PATH` to select a Chromium executable. The first PWA install precaches panel files in the background. Updates reuse unchanged files.
 
+Run `node tools/test-release.mjs` locally for the Docker release checks and offline regression suite. GitHub Actions requires passing results on Node.js 22.20 and 24 before building and publishing images. Manual cleanup-only runs skip testing and building.
+
 </details>
 
 ## Google AI Studio

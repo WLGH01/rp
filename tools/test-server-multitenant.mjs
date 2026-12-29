@@ -295,6 +295,10 @@ try {
         // 用户 B 越权探测全部失败或为空
         const bChars = await api('/v1/characters', { token: userBToken });
         assert.equal(bChars.data.characters.length, 0);
+        const summary = async token => (await api('/v1/characters?mode=summary', { token })).data.characters;
+        assert.equal((await summary(adminToken))[0].rating, undefined);
+        assert.deepEqual(await summary(userBToken), []);
+        assert.equal((await summary(adminToken))[0].uuid, 'char-alice-secret');
 
         const bChat = await api('/v1/scoped/chat/char-alice-secret', { token: userBToken });
         assert.equal(bChat.data.data.length, 0);

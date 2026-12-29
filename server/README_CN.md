@@ -18,6 +18,7 @@
 | `server/db/data-repo.js` | 强制绑定 `user_id` 的业务读写层（设置与加密凭据、角色卡与头像自动剥离、分支/消息/记忆、全局资产集合、媒体文件配额与鉴权、生图缓存、用量统计与旧数据迁移） |
 | `server/acp/acp-pool.js` | 按 `user_id` 严格隔离的 `AcpRuntimeBridge` 进程池（`<DATA_DIR>/users/<uid>/acp-home`），带空闲回收与权限门控 |
 | `server/services/event-bus.js` | 按 `user_id` 隔离的 SSE 多端实时同步广播总线（显式设置 `X-Accel-Buffering: no`） |
+| `server/services/auto-backup.js`、`auto-backup-worker.js` | 调度每日备份，在工作线程中生成 SQLite 快照并轮转文件。关闭服务时等待进行中的备份完成。 |
 | `server/routes/auth-admin.js` | 首账号初始化、注册/登录/登出、改密、设备踢下线与超级管理员后台接口 |
 | `server/routes/llm-proxy.js` | 服务端解密用户 API Key 并零缓冲透传上游 SSE 流式响应 |
 | `server/routes/data-routes.js` | 业务 CRUD、鉴权媒体读取、Tag 查询代理与旧版数据迁移接口 |
@@ -26,7 +27,9 @@
 
 ## 核心接口一览
 
-角色卡列表和每个聊天分支独立维护版本。先 GET 对应列表或聊天，写入时将返回的 `revision` 原样作为 `If-Match` 请求头。角色卡 PUT、POST、DELETE 使用列表版本，聊天 PUT、DELETE 使用对应分支版本。缺少请求头按版本 0 处理。遇到 409 请保留本地编辑，重新读取并合并后再提交。角色卡 PUT 只更新提交的卡片，空数组不删除角色。删除角色必须调用单卡 DELETE 接口。
+角色卡列表、每个角色的分支列表、每条分支的聊天和记忆各自维护版本。先 GET 对应数据，写入或删除时将返回的 `revision` 原样作为 `If-Match` 请求头。会话接口分别用 `branchRevision`、`revision` 和 `memoryRevision` 表示分支列表、聊天和记忆的版本。缺少请求头按版本 0 处理。遇到 409 请保留本地编辑，重新读取并合并后再提交。升级时请同时更新前后端，刷新已打开的页面。
+
+角色卡 PUT、POST、DELETE 使用列表版本。PUT 只更新提交的卡片，空数组不删除角色。删除角色必须调用单卡 DELETE 接口。升级后每个账号首次读取 `GET /v1/characters?mode=summary` 时会自动补齐旧卡摘要，角色较多时首次请求可能较慢。后续请求使用独立摘要表和按账号、版本区分的缓存。
 
 ### 公开接口
 - `GET /v1/health` — 健康检查与多租户模式探测
@@ -38,7 +41,10 @@
 - `GET /v1/auth/me`、`POST /v1/auth/logout`、`POST /v1/auth/password`、`DELETE /v1/auth/sessions/:id`
 - `GET|PUT /v1/settings` — 支持乐观锁（`If-Match`），密钥加密落盘且仅返回脱敏掩码
 - `GET|PUT|POST /v1/characters`、`DELETE /v1/characters/:uuid`
-- `GET|PUT|DELETE /v1/scoped/:name/:scopeId`（`chat` / `classic_memories` / `branches`）
+- `GET|PUT|DELETE /v1/scoped/:name/:scopeId`（`chat` / `classic_memories` / `branches`）。GET 带上 `?mode=revision` 可只读取版本。
+- `GET /v1/character-session/:uuid?limit=60` 返回最近 60 条消息和 `chatPage`。若 `hasMore` 为真，用 `GET /v1/scoped/chat/:scopeId?beforeSeq=上一页的oldestSeq&limit=120` 补齐。每页核对总数、游标和聊天、记忆、分支列表版本。完整读取前仅供预览。省略参数仍可读取完整会话。
+- `PATCH /v1/scoped/classic_memories/:scopeId` 使用记忆的 `If-Match` 版本，沿用聊天增量的 `baseLength`、`changes` 格式。下标按上次读取的顺序计算，可附带 `expectedChatRevision` 校验聊天版本。返回的 `written` 是实际写入或删除的记忆行数。
+- `PATCH /v1/scoped/branches/:uuid` 用分支列表版本作为 `If-Match`。`data` 传入删除后的列表状态，`removal` 包含待删分支的 `id`、`chatRevision` 和 `memoryRevision`。服务端在同一事务中更新列表并删除该分支的聊天与记忆，任一版本冲突都会回滚。
 - `PATCH /v1/scoped/chat/:scopeId` 使用分支的 `If-Match` 版本。请求示例为 `{"baseLength":2,"changes":[{"start":2,"remove":0,"items":[{"role":"user","content":"你好"}]}]}`。区间按原记录的零基下标升序排列，不可重叠，最多一个区间可改变长度。以空 `items` 表示删除。服务端在同一事务中检查版本和长度，冲突返回 409。
 - `GET /v1/character-session/:uuid` 可同时传入 `chatScope`、`chatRevision` 和 `chatLength`。当分支相同且版本未变或仅相差一次可用的增量时，返回 `chatDelta`，按下标从后往前应用各区间。切换分支、缺少增量或未传参数时分块传输完整 `chat`，JSON 结构不变。附带同一分支的 `memoryRevision` 时，未变化的记忆以 `memoriesUnchanged: true` 代替。
 - `GET|PUT /v1/collections/:key`（`worldinfo` / `global_worldinfo` / `regex` / `global_regex` / `global_ui_templates` / `active_tools` / `chargen`）

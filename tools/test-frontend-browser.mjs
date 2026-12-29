@@ -40,6 +40,20 @@ function smoke() {
             if (!sessionStorage.offline) {
                 await waitFor(() => navigator.serviceWorker.controller, 'service worker');
                 if (initial.length || errors.length) throw new Error('Unexpected startup resources or errors');
+                const previous = app.chatHistory;
+                await window.testPreview('Demo', {
+                    total: 1024, start: 964,
+                    messages: Array.from({ length: 60 }, (_, i) => ({ role: 'assistant', content: 'preview ' + i + ' <b>raw</b>' }))
+                });
+                const preview = document.querySelector('[aria-label="聊天记录预览"]');
+                if (preview?.querySelectorAll('article').length !== 20 || preview.querySelector('b') ||
+                    !preview.textContent.includes('preview 59') || app.chatHistory !== previous) throw Error('Invalid chat preview');
+                app.previewList.scrollTop = 0;
+                await app.revealPreview();
+                if (preview.querySelectorAll('article').length !== 40) throw Error('Missing older messages');
+                preview.querySelector('button').click();
+                await Vue.nextTick();
+                if (app.chatPreview || app.chatHistory !== previous) throw Error('Preview cancellation changed the chat');
                 const storage = window.RPHubStorage;
                 const addUsage = record => storage.setStoredValue('token_usage_history', [record], { usagePatch: true });
                 await Promise.all([addUsage({ id: 'a' }), addUsage({ id: 'b' })]);
@@ -221,7 +235,9 @@ const server = http.createServer(async (req, res) => {
     let body = fs.readFileSync(file);
     if (name === '/index.html') body = body.toString().replace('<head>', () => '<head><script>(' + smoke.toString() + ')()</script>');
     if (name === '/novel/index.html') body = body.toString().replace('        createApp({', '        window.testNovel = createApp({');
-    if (name === '/assets/js/app.js') body = body.toString().replace("app.mount('#app');", "window.testApp = app.mount('#app');");
+    if (name === '/assets/js/app.js') body = body.toString()
+        .replace("app.mount('#app');", "window.testApp = app.mount('#app');")
+        .replace('const cancelChatPreview =', 'window.testPreview = showPreview; const cancelChatPreview =');
     res.writeHead(200, { 'Content-Type': (mime[path.extname(name)] || 'application/octet-stream') + '; charset=utf-8' }).end(body);
 });
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'rphub-browser-'));

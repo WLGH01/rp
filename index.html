@@ -4052,6 +4052,26 @@
         </div>
         <!-- 第三方全屏卡片覆盖保护条：防止卡片脚本占满屏幕后无法选模型、进设置或退出 -->
         <teleport to="body">
+            <section v-if="chatPreview" class="fixed inset-0 z-[9999] flex flex-col bg-white text-gray-800"
+                role="dialog" aria-modal="true" aria-label="聊天记录预览" @keydown.esc.stop="cancelChatPreview"
+                @keydown.tab.prevent="$event.currentTarget.querySelector('button').focus()">
+                <header class="flex items-center gap-4 px-5 py-4 border-b border-gray-200">
+                    <div class="flex-1 min-w-0">
+                        <h2 class="truncate font-bold">{{ chatPreview.name }}</h2>
+                        <div class="text-xs text-gray-500" role="status">正在加载完整记录 · {{ chatPreview.loaded }} / {{ chatPreview.total }} · 只读预览</div>
+                    </div>
+                    <button type="button" class="rounded-xl px-4 py-2 bg-gray-100 text-sm" @click="cancelChatPreview">取消切换</button>
+                </header>
+                <div ref="previewList" class="flex-1 overflow-y-auto overscroll-contain bg-gray-50 p-4"
+                    style="overflow-anchor:none" @scroll.passive="revealPreview">
+                    <article v-for="(msg, i) in chatPreview.messages" :key="chatPreview.total - chatPreview.messages.length + i"
+                        :data-index="chatPreview.total - chatPreview.messages.length + i" class="max-w-3xl mx-auto mb-5">
+                        <div class="text-xs font-bold mb-1 text-gray-500">{{ msg.name || (msg.role === 'user' ? '我' : chatPreview.name) }}</div>
+                        <div class="rounded-2xl px-4 py-3 whitespace-pre-wrap break-words"
+                            :class="msg.role === 'user' ? 'bg-primary-50' : 'bg-white'">{{ parseCot(msg.content).main }}</div>
+                    </article>
+                </div>
+            </section>
             <div v-if="hasCardFullscreenOverlay && currentView === 'chat'" id="rphub-overlay-guard"
                 :class="['rphub-overlay-guard', { 'is-collapsed': cardOverlayGuardCollapsed }]"
                 role="region" aria-label="RP Hub 快捷控制">

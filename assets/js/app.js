@@ -2235,11 +2235,11 @@ let removedProviderConfigCleared = false;
         const switchingCharacterIndex = ref(-1);
 
         const chatHistory = ref([]);
-        const CHAT_RENDER_INITIAL_LIMIT = 20;
-        const CHAT_RENDER_BATCH_SIZE = 10;
-        const chatRenderLimit = ref(CHAT_RENDER_INITIAL_LIMIT);
-        let isLoadingEarlierChatMessages = false;
-        let isChatTopUnlockArmed = true;
+        const {
+            resetChatRenderWindow, hiddenChatMessageCount, firstUserMessageIndex, lastSelfMessageIndex,
+            parseCotMemo, displayedChatMessages, loadEarlierChatMessages, handleChatScroll,
+            preview: chatPreview, previewList, showPreview, revealPreview, clearPreview, finishPreview
+        } = window.RPHubModules.createChatWindow({ ref, computed, nextTick, chatHistory, chatContainer, messageElements, parseCot });
         const lastActiveCharacterId = ref(null); // For persistence
         function hasActiveToolContinuationWork() {
             return !!(activeToolContinuationPending.value || (
@@ -3452,7 +3452,8 @@ let removedProviderConfigCleared = false;
         ) => {
             if (!storyScopeId || (!_classicMemoriesLoaded && memorySource === classicMemories.value)) return;
             if (!getMainDb()) await initDB();
-            await setScopedStoredValue('classic_memories', storyScopeId, cloneForStorage(memorySource), { clone: false, guardChat });
+            await setScopedStoredValue('classic_memories', storyScopeId,
+                serverAuth.enabled ? memorySource : cloneForStorage(memorySource), { clone: false, guardChat });
         };
 
         const saveCharactersNow = async () => {
@@ -7983,157 +7984,6 @@ let removedProviderConfigCleared = false;
             characterDisplayLimit.value += 8;
         };
 
-        const resetChatRenderWindow = () => {
-            chatRenderLimit.value = CHAT_RENDER_INITIAL_LIMIT;
-            isChatTopUnlockArmed = true;
-        };
-
-        const hiddenChatMessageCount = computed(() => Math.max(0, chatHistory.value.length - chatRenderLimit.value));
-
-        // O(1) 预计算首条用户消息和末条己方消息下标，消除模板里对每条消息调用 chatHistory.slice().some() 的 O(N²) 开销。
-        const firstUserMessageIndex = computed(() => {
-            const list = chatHistory.value;
-            for (let i = 0; i < list.length; i += 1) {
-                if (list[i]?.role === 'user') return i;
-            }
-            return -1;
-        });
-        const lastSelfMessageIndex = computed(() => {
-            const list = chatHistory.value;
-            for (let i = list.length - 1; i >= 0; i -= 1) {
-                if (list[i]?.isSelf) return i;
-            }
-            return -1;
-        });
-
-        // parseCot 轻量 LRU 缓存：单条消息在模板内会被多次读取，缓存后仅解析一次。
-        const _parseCotCache = new Map();
-        const parseCotMemo = (text) => {
-            const key = typeof text === 'string' ? text : '';
-            if (!key) return { cot: '', main: '', isClosed: true, closingTags: false };
-            const hit = _parseCotCache.get(key);
-            if (hit) return hit;
-            const res = parseCot(key);
-            _parseCotCache.set(key, res);
-            if (_parseCotCache.size > 400) _parseCotCache.delete(_parseCotCache.keys().next().value);
-            return res;
-        };
-
-        const displayedChatMessages = computed(() => {
-            const startIndex = Math.max(0, chatHistory.value.length - chatRenderLimit.value);
-            return chatHistory.value.slice(startIndex).map((msg, offset) => ({
-                msg,
-                index: startIndex + offset
-            }));
-        });
-
-        const getChatScrollAnchor = () => {
-            const container = chatContainer.value;
-            const rawElements = messageElements.value;
-            if (!container || !Array.isArray(rawElements) || rawElements.length === 0) return null;
-
-            const containerTop = container.getBoundingClientRect().top;
-            let anchorElement = null;
-            let anchorIndex = Infinity;
-            for (let i = 0; i < rawElements.length; i += 1) {
-                const el = rawElements[i];
-                const idx = Number(el?.dataset?.chatIndex);
-                if (!el || !Number.isFinite(idx)) continue;
-                const rect = el.getBoundingClientRect();
-                if (rect.bottom >= containerTop + 8 && idx < anchorIndex) {
-                    anchorIndex = idx;
-                    anchorElement = el;
-                }
-            }
-            if (!anchorElement) {
-                anchorElement = rawElements.find(el => el?.dataset?.chatIndex) || null;
-            }
-            if (!anchorElement) return null;
-
-            return {
-                index: anchorElement.dataset.chatIndex,
-                topOffset: anchorElement.getBoundingClientRect().top - containerTop
-            };
-        };
-
-        const restoreChatScrollAnchor = async (anchor, scrollSnapshot = null) => {
-            const container = chatContainer.value;
-            if (!container) return;
-
-            await nextTick();
-
-            const restoreByHeight = () => {
-                if (!scrollSnapshot) return;
-                container.scrollTop = scrollSnapshot.scrollTop + (container.scrollHeight - scrollSnapshot.scrollHeight);
-            };
-
-            if (!anchor) {
-                restoreByHeight();
-                return;
-            }
-
-            const anchorElement = container.querySelector(`[data-chat-index="${anchor.index}"]`);
-            if (!anchorElement) {
-                restoreByHeight();
-                return;
-            }
-
-            const containerTop = container.getBoundingClientRect().top;
-            const newTopOffset = anchorElement.getBoundingClientRect().top - containerTop;
-            container.scrollTop += newTopOffset - anchor.topOffset;
-        };
-
-        const loadEarlierChatMessages = async (batchSize = CHAT_RENDER_BATCH_SIZE) => {
-            if (hiddenChatMessageCount.value <= 0 || isLoadingEarlierChatMessages) return;
-            isLoadingEarlierChatMessages = true;
-            const anchor = getChatScrollAnchor();
-            const container = chatContainer.value;
-            const scrollSnapshot = container ? {
-                scrollTop: container.scrollTop,
-                scrollHeight: container.scrollHeight
-            } : null;
-            const previousStartIndex = Math.max(0, chatHistory.value.length - chatRenderLimit.value);
-            const nextRenderLimit = Math.min(
-                chatHistory.value.length,
-                chatRenderLimit.value + batchSize
-            );
-            const nextStartIndex = Math.max(0, chatHistory.value.length - nextRenderLimit);
-
-            for (let i = nextStartIndex; i < previousStartIndex; i++) {
-                const message = chatHistory.value[i];
-                if (!message || !['user', 'assistant'].includes(message.role)) continue;
-                message.skipReveal = true;
-                message.shouldAnimate = false;
-            }
-
-            chatRenderLimit.value = nextRenderLimit;
-
-            await restoreChatScrollAnchor(anchor, scrollSnapshot);
-            isLoadingEarlierChatMessages = false;
-        };
-
-        let chatScrollRafId = null;
-        const handleChatScroll = () => {
-            if (chatScrollRafId !== null) return;
-            const run = () => {
-                chatScrollRafId = null;
-                const container = chatContainer.value;
-                if (!container || hiddenChatMessageCount.value <= 0) return;
-                if (container.scrollTop > 160) {
-                    isChatTopUnlockArmed = true;
-                    return;
-                }
-                if (isChatTopUnlockArmed && container.scrollTop <= 80) {
-                    isChatTopUnlockArmed = false;
-                    loadEarlierChatMessages();
-                }
-            };
-            if (typeof requestAnimationFrame === 'function') {
-                chatScrollRafId = requestAnimationFrame(run);
-            } else {
-                run();
-            }
-        };
 
         // Reset limit when search query or sort mode changes
         watch([characterSearchQuery, characterCategoryFilter, characterSelectedTags, characterTagMatchMode, characterFavoritesOnly], () => {
@@ -13070,6 +12920,8 @@ let removedProviderConfigCleared = false;
 
         const clearCurrentCharacterData = () => {
             _characterSwitchEpoch++;
+            switchingCharacterIndex.value = -1;
+            clearPreview();
             currentCharacterIndex.value = -1;
             chatHistory.value = [];
             classicMemories.value = [];
@@ -13864,7 +13716,7 @@ let removedProviderConfigCleared = false;
 
         const readStoryBranchesForCharacter = async (char) => {
             if (!getMainDb()) await initDB();
-            const saved = char?.uuid ? await getScopedStoredValue('branches', char.uuid) : null;
+            const saved = char?.uuid ? await getScopedStoredValue('branches', char.uuid, { adopt: true }) : null;
             return restoreBranchState(char, saved);
         };
 
@@ -13912,7 +13764,9 @@ let removedProviderConfigCleared = false;
                 keepMemories: session.keepMemories,
                 chat: session.chat?.length ? chatHistory.value : undefined,
                 memories: classicMemories.value,
+                persistedMemories: session.memories,
                 memoryRevision: session.memoryRevision,
+                branchRevision: session.branchRevision,
                 branches: session.branches ? storyBranches.value : undefined
             });
         };
@@ -13944,7 +13798,7 @@ let removedProviderConfigCleared = false;
             if (checkpoint) {
                 checkpoint.scope = storyScopeId;
                 checkpoint.chat = serverClient.captureChat(storyScopeId, chatHistory.value);
-                checkpoint.memories = JSON.stringify(classicMemories.value);
+                checkpoint.memories = serverClient.captureMemories(storyScopeId, classicMemories.value);
             }
             const chatClean = saved('chat', checkpoint?.chat);
             const memoriesClean = saved('classic_memories', checkpoint?.memories);
@@ -13952,7 +13806,7 @@ let removedProviderConfigCleared = false;
             if (!branchesClean) updateCurrentStoryBranchSummary();
             const historySource = checkpoint ? checkpoint.chat : [...chatHistory.value];
             const classicMemoriesLoadedAtSnapshot = _classicMemoriesLoaded;
-            const classicMemorySource = memoriesClean ? null : checkpoint ? JSON.parse(checkpoint.memories)
+            const classicMemorySource = memoriesClean ? null : checkpoint ? checkpoint.memories
                 : Array.isArray(classicMemories.value) ? [...classicMemories.value] : [];
             const branchState = branchesClean ? null : {
                 activeBranchId: activeStoryBranchId.value,
@@ -14053,19 +13907,24 @@ let removedProviderConfigCleared = false;
                         storyBranchSwitching.value = true;
                         if (!getMainDb()) await initDB();
                         const scopeId = getStoryBranchScopeId(char.uuid, target.id);
-                        await deleteScopedStoredValue('chat', scopeId);
-                        await deleteScopedStoredValue('classic_memories', scopeId);
+                        const branches = storyBranches.value.filter(branch => branch.id !== target.id)
+                            .map(branch => branch.parentId === target.id ? { ...branch, parentId } : branch);
+                        if (serverAuth.enabled) {
+                            await setScopedStoredValue('branches', char.uuid, {
+                                version: 1, activeBranchId: activeStoryBranchId.value, branches: cloneForStorage(branches)
+                            }, { removeBranchId: target.id });
+                        } else {
+                            await deleteScopedStoredValue('chat', scopeId);
+                            await deleteScopedStoredValue('classic_memories', scopeId);
+                            await saveStoryBranchesForCharacter(char, { branches });
+                        }
                         getUiTemplatesForRuntime(char).forEach(template => {
                             if (!template.runtimeByCharacter) return;
                             delete template.runtimeByCharacter[scopeId];
                         });
-                        storyBranches.value.forEach(branch => {
-                            if (branch.parentId === target.id) branch.parentId = parentId;
-                        });
-                        storyBranches.value = storyBranches.value.filter(branch => branch.id !== target.id);
+                        storyBranches.value = branches;
                         selectedStoryBranchId.value = parentId;
                         await Promise.all([
-                            saveStoryBranchesForCharacter(char),
                             saveMemorySettingsNow(),
                             setStoredValue('global_ui_templates', globalUiTemplates.value),
                             saveCharactersNow()
@@ -14242,7 +14101,7 @@ let removedProviderConfigCleared = false;
                 const targetScopeId = getStoryBranchScopeId(char.uuid, branchId);
                 const [loadedChatHistory, savedClassicMemories] = await Promise.all([
                     loadStoredChatHistory(char, null, targetScopeId),
-                    getScopedStoredValue('classic_memories', targetScopeId)
+                    getScopedStoredValue('classic_memories', targetScopeId, { adopt: true })
                 ]);
 
                 _isApplyingCharacterScopedData = true;
@@ -14286,7 +14145,7 @@ let removedProviderConfigCleared = false;
             let summaryMemories = [];
             let summaryLoaded = false;
             try {
-                const savedMemories = await getScopedStoredValue('classic_memories', characterId);
+                const savedMemories = await getScopedStoredValue('classic_memories', characterId, { adopt: true });
                 summaryMemories = numberClassicMemories(prepareClassicMemoriesForRuntime(savedMemories));
                 summaryLoaded = true;
             } catch (error) {
@@ -14307,6 +14166,14 @@ let removedProviderConfigCleared = false;
             return loaded;
         };
 
+        const cancelChatPreview = () => {
+            const uuid = characters.value[switchingCharacterIndex.value]?.uuid;
+            if (uuid) serverClient.invalidateCharacterSession(uuid);
+            _characterSwitchEpoch++;
+            switchingCharacterIndex.value = -1;
+            clearPreview();
+        };
+
         const selectCharacter = async (index, isNewImport = false, { silent = false } = {}) => {
             let char = characters.value[index];
             if (!char) {
@@ -14316,12 +14183,18 @@ let removedProviderConfigCleared = false;
             const targetId = char.uuid;
             const switchEpoch = ++_characterSwitchEpoch;
             const isLatestSwitch = () => switchEpoch === _characterSwitchEpoch;
+            clearPreview();
             switchingCharacterIndex.value = index;
             try {
             const readSession = uuid => {
                 const token = serverClient.beginSessionRead(uuid);
                 const result = serverClient.fetchCharacterSession(uuid, {
-                    forDisplay: true, force: serverAuth.sseStatus !== 'connected'
+                    forDisplay: true, force: serverAuth.sseStatus !== 'connected',
+                    onPage: page => {
+                        if (!silent && isLatestSwitch() && switchingCharacterIndex.value === index && !token.invalidated) {
+                            showPreview(char.name, page);
+                        }
+                    }
                 }).then(session => ({ session }), error => ({ error }));
                 return { token, result };
             };
@@ -14396,6 +14269,7 @@ let removedProviderConfigCleared = false;
                     let result = await pending.result;
                     if (!isLatestSwitch()) return;
                     if (pending.token.invalidated) {
+                        clearPreview();
                         pending = readSession(char.uuid);
                         result = await pending.result;
                         if (!isLatestSwitch()) return;
@@ -14445,7 +14319,7 @@ let removedProviderConfigCleared = false;
                 (checkpoint && (checkpoint.scope !== getCurrentStoryBranchScopeId() ||
                     checkpoint.saveQueue !== chatPersistence.queue ||
                     !serverClient.matchesChat(checkpoint.chat, chatHistory.value) ||
-                    checkpoint.memories !== JSON.stringify(classicMemories.value) ||
+                    !serverClient.matchesMemories(checkpoint.memories, classicMemories.value) ||
                     isConversationBusy.value || chatPersistence.pending || storyBranchSwitching.value))) {
                 showToast('当前会话已变化，已保留原会话，请重新切换', 'warning');
                 return;
@@ -14494,7 +14368,7 @@ let removedProviderConfigCleared = false;
 
             if (!silent) {
                 currentView.value = 'chat';
-                await scrollChatToBottom();
+                if (!await finishPreview()) await scrollChatToBottom();
                 if (!isLatestSwitch()) return;
                 showToast(`已切换到角色: ${char.name}`, 'success');
 
@@ -14514,7 +14388,10 @@ let removedProviderConfigCleared = false;
                 if (isLatestSwitch()) showToast('角色切换失败，请检查同步状态后重试', 'error');
                 return false;
             } finally {
-                if (isLatestSwitch()) switchingCharacterIndex.value = -1;
+                if (isLatestSwitch()) {
+                    clearPreview();
+                    switchingCharacterIndex.value = -1;
+                }
             }
         };
 
@@ -16588,7 +16465,12 @@ let removedProviderConfigCleared = false;
                     const [detail, snapshot] = await Promise.all([
                         ensureCharacterDetailLoaded(currentCharacterIndex.value),
                         serverAuth.enabled && char.uuid && serverClient?.fetchCharacterSession
-                            ? serverClient.fetchCharacterSession(char.uuid, { forDisplay: true }).catch(() => null)
+                            ? serverClient.fetchCharacterSession(char.uuid, {
+                                forDisplay: true,
+                                onPage: ({ total, start }) => {
+                                    if (status) status.textContent = `正在恢复聊天… ${total - start} / ${total}`;
+                                }
+                            }).catch(() => null)
                             : null
                     ]);
                     char = detail || char;
@@ -17068,6 +16950,7 @@ let removedProviderConfigCleared = false;
             updateModalRef, latestUpdateConfig,
             showConfirmModal, confirmMessage, modelMode, isGeminiModel, isCurrentChatModelAcp, isTruncationEnabled, isPresetEnabled, chatModelSlots: visibleChatModelSlots, selectChatModelSlot, reasoningEffortSlider, reasoningEffortLabel, showNoMemoryNeededModal, // Export for template
             hiddenChatMessageCount, loadEarlierChatMessages,
+            chatPreview, previewList, revealPreview, cancelChatPreview,
             firstUserMessageIndex, lastSelfMessageIndex,
             isGenerating, isRemoteGenerating, remoteEstimatedTime, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, isRecognizingImages, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, characterSortMode, filteredModels, filteredCharacters,
             user, settings, apiProviderOptions, allApiProviders, customApiProviderOptions, selectedCustomApiProvider, selectedApiProvider, isCustomApiProvider, isAcpApiProvider, acpState, acpMixedContentWarning, getAcpAuthMethodLabel, setAcpConnectionMode, refreshAcpStatus, startAcpLogin, completeAcpLogin, cancelAcpLogin, copyAcpAuthUrl, logoutAcp, resetCurrentAcpSession, saveAcpProxy, refreshAcpQuota, setAcpTrailingDedupMode, sanitizeAcpNumberSettings, acpRolloverBusy, showAcpRolloverModal, acpRolloverModalMode, acpRolloverDraft, acpRolloverPendingPlan, currentAcpRolloverState, currentAcpRolloverStats, DEFAULT_ACP_ROLLOVER_PROMPT, runManualAcpRollover, openAcpRolloverSummaryEditor, confirmAcpRolloverModal, clearAcpRolloverSummary, showApiProviderSelector, selectApiProvider, addCustomApiProvider, renameCustomApiProvider, removeCustomApiProvider, getApiProviderLabel, baseChatSlotCount: CHAT_MODEL_SLOT_MODES.length, configuredChatModelSlotCount, modelProviderTags, activeModelProvider, currentModelSelectionValue, currentModelSelectionProviderId, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, imageWorldbookVersionOptions, activeImageWorldbookRuleLabel, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,

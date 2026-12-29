@@ -204,6 +204,11 @@ export const openDatabase = (config) => {
 
     const db = new DatabaseSync(config.dbPath);
     db.exec(SCHEMA_SQL);
+    // Equal-turn memories used to rely on insertion order. Preserve that
+    // order for old rows and give newly inserted siblings an explicit rank.
+    if (!db.prepare('PRAGMA table_info(memories)').all().some(c => c.name === 'turn_order')) {
+        db.exec('ALTER TABLE memories ADD COLUMN turn_order INTEGER NOT NULL DEFAULT 0');
+    }
     // 旧版账号已把 1024 写入数据库。只在首次升级且默认不限额时转换，之后尊重管理员设置。
     runTransaction(db, () => {
         const migration = db.prepare(`
@@ -227,6 +232,32 @@ export const openDatabase = (config) => {
                 ELSE character_uuid || '::branch::' || branch_id END, 1 FROM chat_messages;
         `));
     }
+    // Seed keys only. Each account builds its legacy summaries on first read.
+    // Triggers also invalidate rows written by older versions of the server.
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='character_summaries'").get()) {
+        runTransaction(db, () => db.exec(`
+            CREATE TABLE character_summaries (
+                user_id TEXT NOT NULL, uuid TEXT NOT NULL,
+                sort_order INTEGER NOT NULL, created_at INTEGER NOT NULL,
+                summary_json TEXT,
+                PRIMARY KEY(user_id, uuid),
+                FOREIGN KEY(user_id, uuid) REFERENCES characters(user_id, uuid) ON DELETE CASCADE
+            );
+            CREATE INDEX idx_summary_order ON character_summaries(user_id, sort_order, created_at);
+            CREATE INDEX idx_summary_missing ON character_summaries(user_id, uuid) WHERE summary_json IS NULL;
+            INSERT INTO character_summaries SELECT user_id, uuid, sort_order, created_at, NULL FROM characters;
+            CREATE TRIGGER summary_insert AFTER INSERT ON characters BEGIN
+                INSERT INTO character_summaries VALUES (NEW.user_id, NEW.uuid, NEW.sort_order, NEW.created_at, NULL);
+            END;
+            CREATE TRIGGER summary_update AFTER UPDATE ON characters BEGIN
+                UPDATE character_summaries SET sort_order = NEW.sort_order, created_at = NEW.created_at, summary_json = NULL
+                    WHERE user_id = NEW.user_id AND uuid = NEW.uuid;
+            END;
+        `));
+    }
+    // Keep the revision even after a branch list is deleted and re-created.
+    db.exec(`INSERT OR IGNORE INTO sync_revisions
+        SELECT user_id, 'branches', character_uuid, revision FROM story_branches WHERE branch_id = '__state__'`);
     // Include CardVault writes and explicit deletes in the same version as browser writes.
     for (const op of ['INSERT', 'UPDATE', 'DELETE']) {
         const row = op === 'DELETE' ? 'OLD' : 'NEW';

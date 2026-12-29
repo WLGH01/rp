@@ -1,4 +1,5 @@
 import { createChatPersistence } from './chat-persistence.js';
+import { createChatWindow } from './chat-window.js';
 import { createChatCompletion } from './chat-completion.js';
 import { createMemoryContext } from './memory-context.js';
 // RP-Hub ES Modules 统一入口与全局变量兼容桥接层。
@@ -35,7 +36,7 @@ export {
 if (typeof window !== 'undefined') {
     window.RPHubModules = Object.freeze({
         featureViews,
-        createChatPersistence, createChatCompletion, createMemoryContext,
+        createChatPersistence, createChatCompletion, createMemoryContext, createChatWindow,
         perf: Object.freeze({ ...perfHelpers }),
         regexGroups: Object.freeze({ ...regexGroups }),
         characterSort: Object.freeze({ ...characterSort }),

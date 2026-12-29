@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { buildCorsHeaders, getClientIp } from '../config.js';
-import { readJsonBody, sendJson } from '../http-utils.js';
+import { readJsonBody, sendJson, sendSerializedJson } from '../http-utils.js';
 
 const DANBOORU_TAGS_ENDPOINT = process.env.TAG_LOOKUP_DANBOORU_URL || 'https://danbooru.donmai.us/tags.json';
 const SAFEBOORU_TAGS_ENDPOINT = process.env.TAG_LOOKUP_FALLBACK_URL || 'https://safebooru.org/index.php';
@@ -71,6 +71,25 @@ const fetchTagLookup = async (body) => {
 };
 
 export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus }) => {
+    // Cache only response bytes, never cookies or request-dependent CORS headers.
+    // Keep at most eight 1 MiB entries per server, one revision per account.
+    const summaries = new Map();
+    const summaryResponse = (uid, revision) => {
+        const cached = summaries.get(uid);
+        summaries.delete(uid);
+        if (cached?.revision === revision) {
+            summaries.set(uid, cached);
+            return cached.bytes;
+        }
+        const bytes = Buffer.from(JSON.stringify({
+            ok: true, revision, characters: dataRepo.listCharacters(uid, { summary: true })
+        }));
+        if (bytes.length <= 1024 * 1024) {
+            summaries.set(uid, { revision, bytes });
+            if (summaries.size > 8) summaries.delete(summaries.keys().next().value);
+        }
+        return bytes;
+    };
     const clientIdOf = (req) => String(req.headers['x-rphub-client-id'] || '').trim().slice(0, 80);
 
     const streamChat = (req, res, uid, scope, metadata, field) => {
@@ -116,8 +135,11 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
         // --- 2. 角色卡 ---
         if (p === '/v1/characters') {
             if (req.method === 'GET') {
-                const summary = url.searchParams.get('mode') === 'summary';
-                return sendJson(req, res, config, 200, { ok: true, revision: dataRepo.revisionOf(uid, 'cards'), characters: dataRepo.listCharacters(uid, { summary }) });
+                const revision = dataRepo.revisionOf(uid, 'cards');
+                if (url.searchParams.get('mode') === 'summary') {
+                    return sendSerializedJson(req, res, config, 200, summaryResponse(uid, revision));
+                }
+                return sendJson(req, res, config, 200, { ok: true, revision, characters: dataRepo.listCharacters(uid) });
             }
             if (req.method === 'PUT') {
                 const body = await readJsonBody(req, config.maxJsonBodyBytes);
@@ -165,6 +187,12 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
                 memoryRevision: params.has('memoryRevision') ? Number(params.get('memoryRevision')) : null
             } : null;
             const session = dataRepo.getCharacterSession(uid, charUuid, known, { deferChat: true });
+            if (!known && params.has('limit')) {
+                const { messages, ...chatPage } = dataRepo.getChatMessagesPage(uid, session.scopeId, {
+                    limit: Number(params.get('limit'))
+                });
+                return sendJson(req, res, config, 200, { ok: true, ...session, chat: messages, chatPage });
+            }
             if (!session.chatDelta && !session.chat) {
                 return streamChat(req, res, uid, session.scopeId, { ok: true, ...session }, 'chat');
             }
@@ -177,9 +205,12 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
         if (scopedMatch) {
             const name = scopedMatch[1];
             const scopeId = decodeURIComponent(scopedMatch[2]).replace(/::branch::main$/, '');
-            if (!scopeId || scopeId.split('::branch::').length > 2)
+            if (!scopeId || scopeId.split('::branch::').length > 2 || (name === 'branches' && scopeId.includes('::branch::')))
                 return sendJson(req, res, config, 400, { ok: false, error: '无效的分支标识' });
             if (req.method === 'GET') {
+                if (url.searchParams.get('mode') === 'revision') {
+                    return sendJson(req, res, config, 200, { ok: true, revision: dataRepo.revisionOf(uid, name, scopeId) });
+                }
                 if (name === 'chat') {
                     const limitParam = url.searchParams.get('limit');
                     const beforeSeqParam = url.searchParams.get('beforeSeq');
@@ -191,6 +222,8 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
                         return sendJson(req, res, config, 200, {
                             ok: true,
                             revision: dataRepo.revisionOf(uid, 'chat', scopeId), data: page.messages,
+                            branchRevision: dataRepo.revisionOf(uid, 'branches', scopeId.split('::branch::')[0]),
+                            memoryRevision: dataRepo.revisionOf(uid, 'classic_memories', scopeId),
                             total: page.total,
                             oldestSeq: page.oldestSeq,
                             hasMore: page.hasMore
@@ -198,16 +231,24 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
                     }
                     return streamChat(req, res, uid, scopeId, { ok: true, revision: dataRepo.revisionOf(uid, 'chat', scopeId) }, 'data');
                 }
-                if (name === 'classic_memories') return sendJson(req, res, config, 200, { ok: true, data: dataRepo.getMemories(uid, scopeId) });
-                const state = dataRepo.getBranchesState(uid, scopeId);
-                return sendJson(req, res, config, 200, { ok: true, data: state?.data ?? null, revision: state?.revision || 0 });
+                const data = name === 'classic_memories' ? dataRepo.getMemories(uid, scopeId)
+                    : dataRepo.getBranchesState(uid, scopeId)?.data ?? null;
+                return sendJson(req, res, config, 200, { ok: true, data, revision: dataRepo.revisionOf(uid, name, scopeId) });
             }
-            if (req.method === 'PATCH' && name === 'chat') {
+            if (req.method === 'PATCH' && name === 'branches') {
+                const body = await readJsonBody(req, config.maxJsonBodyBytes);
+                if (!body?.removal) return sendJson(req, res, config, 400, { error: '缺少待删除的分支' });
+                const saved = dataRepo.saveBranchesState(uid, scopeId, body.data, req.headers['if-match'], body.removal);
+                eventBus.publish(uid, { entity: name, scopeId }, { excludeClientId: clientId });
+                return sendJson(req, res, config, 200, { ok: true, ...saved });
+            }
+            if (req.method === 'PATCH' && (name === 'chat' || name === 'classic_memories')) {
                 const body = await readJsonBody(req, config.maxJsonBodyBytes);
                 if (body?.expectedUserId && body.expectedUserId !== uid) {
-                    return sendJson(req, res, config, 409, { error: '登录账号已切换，请刷新后再保存聊天' });
+                    return sendJson(req, res, config, 409, { error: '登录账号已切换，请刷新后再保存' });
                 }
-                const saved = dataRepo.saveChatMessages(uid, scopeId, body, req.headers['if-match'], { incremental: true });
+                const save = name === 'chat' ? dataRepo.saveChatMessages : dataRepo.saveMemories;
+                const saved = save(uid, scopeId, body, req.headers['if-match'], { incremental: true });
                 if (saved.changed) eventBus.publish(uid, { entity: name, scopeId }, { excludeClientId: clientId });
                 return sendJson(req, res, config, 200, { ok: true, ...saved });
             }
@@ -222,14 +263,13 @@ export const createDataRoutesHandler = ({ config, dataRepo, usersRepo, eventBus 
                 }
                 let resMeta;
                 if (name === 'chat') resMeta = dataRepo.saveChatMessages(uid, scopeId, body?.data ?? body, req.headers['if-match']);
-                else if (name === 'classic_memories') resMeta = dataRepo.saveMemories(uid, scopeId, body?.data ?? body);
-                else resMeta = dataRepo.saveBranchesState(uid, scopeId, body?.data ?? body);
+                else if (name === 'classic_memories') resMeta = dataRepo.saveMemories(uid, scopeId, body?.data ?? body, req.headers['if-match']);
+                else resMeta = dataRepo.saveBranchesState(uid, scopeId, body?.data ?? body, req.headers['if-match']);
                 if (resMeta.changed !== false) eventBus.publish(uid, { entity: name, scopeId }, { excludeClientId: clientId });
                 return sendJson(req, res, config, 200, { ok: true, ...resMeta });
             }
             if (req.method === 'DELETE') {
-                if (name === 'chat') dataRepo.checkRevision(uid, name, scopeId, req.headers['if-match']);
-                const revision = dataRepo.deleteScopeData(uid, name, scopeId);
+                const revision = dataRepo.deleteScopeData(uid, name, scopeId, req.headers['if-match']);
                 eventBus.publish(uid, { entity: name, scopeId, deleted: true }, { excludeClientId: clientId });
                 return sendJson(req, res, config, 200, { ok: true, revision });
             }

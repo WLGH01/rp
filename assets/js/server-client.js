@@ -38,7 +38,10 @@
     // Only the latest selection can commit. Invalidation also covers responses
     // already delivered to the caller while the previous card is still saving.
     let selectionRead;
-    const beginSessionRead = uuid => (selectionRead = { uuid, invalidated: false });
+    const beginSessionRead = uuid => {
+        if (selectionRead && selectionRead.uuid !== uuid) charSessionInFlight.delete(selectionRead.uuid);
+        return (selectionRead = { uuid, invalidated: false });
+    };
 
     const getCachedCharSession = (charUuid) => {
         const key = String(charUuid || '').trim();
@@ -74,7 +77,44 @@
         charSessionCache.delete(characterKey);
     };
 
-    const readSessionSnapshot = async (charUuid, { force = false } = {}) => {
+    const getChatMessagesPage = (scope, { limit = 60, beforeSeq = null } = {}) => {
+        const qs = new URLSearchParams({ limit: String(limit) });
+        if (beforeSeq != null) qs.set('beforeSeq', String(beforeSeq));
+        return apiRequest('/v1/scoped/chat/' + encodeURIComponent(scope) + '?' + qs);
+    };
+
+    // The UI can preview the tail, but only a contiguous, single-version
+    // history can reach the editable session, cache or persistence layer.
+    const completeSession = async (key, session, onPage, isCurrent) => {
+        if (!session.chatPage) return session; // legacy server
+        const { chatPage, scopeId, revision, memoryRevision, branchRevision } = session;
+        const { total } = chatPage;
+        const branch = session.activeBranchId || 'main';
+        const expectedScope = branch === 'main' ? key : key + '::branch::' + branch;
+        if (scopeId !== expectedScope || !Number.isSafeInteger(total) || total < 0 ||
+            !Number.isSafeInteger(revision)) throw Error('会话分页信息不完整');
+        const pages = [];
+        let cursor = total;
+        let page = { ...chatPage, data: session.chat };
+        while (true) {
+            if (!isCurrent()) throw Error('会话读取已取消');
+            if (!Array.isArray(page.data) || page.total !== total || (cursor && !page.data.length) ||
+                page.oldestSeq !== cursor - page.data.length || page.oldestSeq < 0 ||
+                page.hasMore !== (page.oldestSeq > 0)) throw Error('聊天分页不连续');
+            pages.push(page.data);
+            cursor = page.oldestSeq;
+            if (!cursor) break;
+            onPage?.({ messages: page.data, total, start: cursor });
+            page = await getChatMessagesPage(scopeId, { limit: 120, beforeSeq: cursor });
+            if (page.revision !== revision || page.memoryRevision !== memoryRevision ||
+                page.branchRevision !== branchRevision) throw Error('会话在分页期间已变化');
+        }
+        if (pages.length > 1) session.chat = pages.reverse().flat();
+        delete session.chatPage;
+        return session;
+    };
+
+    const readSessionSnapshot = async (charUuid, { force = false, forDisplay = false, onPage } = {}) => {
         const key = String(charUuid || '').trim();
         if (!key) return null;
         if (!force) {
@@ -84,11 +124,13 @@
         if (charSessionInFlight.has(key)) return charSessionInFlight.get(key);
         // 大会话只供当前视图使用，切卡后允许回收，避免 LRU 驻留多份长聊天。
         let cacheable = false;
-        const promise = apiRequest(`/v1/character-session/${encodeURIComponent(key)}`, {
+        const promise = apiRequest(`/v1/character-session/${encodeURIComponent(key)}` + (forDisplay ? '?limit=60' : ''), {
             timeoutMs: 30_000,
             onResponseSize: length => { cacheable = length <= 1024 * 1024; }
         })
-            .then((res) => {
+            .then(async (res) => {
+                if (res.chatPage?.hasMore) cacheable = false;
+                await completeSession(key, res, onPage, () => charSessionInFlight.get(key) === promise);
                 if (charSessionInFlight.get(key) === promise) {
                     if (cacheable) setCachedCharSession(key, res);
                     else charSessionCache.delete(key);
@@ -120,7 +162,7 @@
                     throw new Error('记忆版本与当前分支不匹配');
                 }
                 if (options.reuseDisplayed) session.keepMemories = true;
-                else session.memories = JSON.parse(classic_memories);
+                else session.memories = copyChatValue(classic_memories);
             }
             if (!session.chatDelta) return session;
             if (session.scopeId !== scope || session.chatDelta.baseLength !== chat.length) {
@@ -317,6 +359,7 @@
 
     // Only adopt a version together with the data actually shown by this tab.
     const chatVersions = new Map();
+    const scopeVersions = { chat: chatVersions, classic_memories: new Map(), branches: new Map() };
     // Keep one acknowledged snapshot. Compare actual fields (including nested
     // tool calls and variables) without serializing the whole transcript.
     let displayed;
@@ -359,7 +402,19 @@
         snapshots.add(rows);
         return rows;
     };
-    const diffChat = (before, after) => {
+    // Snapshot before queuing an asynchronous write. Share unchanged rows
+    // instead of cloning and serializing every embedding on each edit.
+    const matchesMemories = (a, b) => sameChatValue(a, raw(b), false);
+    const memorySnapshots = new WeakSet();
+    const captureMemories = (scope, items, previous = displayed?.scope === scope ? displayed.classic_memories : undefined) => {
+        if (!Array.isArray(items)) throw new TypeError('记忆列表格式错误');
+        if (memorySnapshots.has(items)) return items;
+        const rows = raw(items).map((item, i) => previous && matchesMemories(previous[i], item)
+            ? previous[i] : copyChatValue(raw(item)));
+        memorySnapshots.add(rows);
+        return rows;
+    };
+    const diffRows = (before, after, message = true) => {
         const changes = [];
         const add = (start, remove, items) => {
             const last = changes.at(-1);
@@ -377,8 +432,8 @@
             pivot = 0;
             let score = 0, best = 0;
             for (let i = 0; i < common; i++) {
-                if (sameChatValue(before[i], after[i])) score++;
-                if (sameChatValue(before[i + removed], after[i + added])) score--;
+                if (sameChatValue(before[i], after[i], message)) score++;
+                if (sameChatValue(before[i + removed], after[i + added], message)) score--;
                 if (score >= best) { best = score; pivot = i + 1; }
             }
         }
@@ -387,23 +442,31 @@
             if (i === common) break;
             const start = i < pivot ? i : i + removed;
             const row = after[i < pivot ? i : i + added];
-            if (!sameChatValue(before[start], row)) add(start, 1, [row]);
+            if (!sameChatValue(before[start], row, message)) add(start, 1, [row]);
         }
         return { baseLength: before.length, changes };
     };
     const acceptChat = (scope, revision, state) => {
         chatVersions.set(String(scope), revision);
+        if (state?.memoryRevision != null) scopeVersions.classic_memories.set(String(scope), state.memoryRevision);
+        if (state?.branchRevision != null) scopeVersions.branches.set(String(scope).split('::branch::')[0], state.branchRevision);
+        const runtime = state?.keepMemories ? displayed.classic_memories :
+            Array.isArray(state?.memories) ? captureMemories(scope, state.memories) : undefined;
+        const persisted = Array.isArray(state?.persistedMemories)
+            ? captureMemories(scope, state.persistedMemories, runtime) : runtime;
         displayed = state && {
             scope, uuid: String(scope).split('::branch::')[0],
             chat: state.keepChat ? displayed.chat : state.chat && captureChat(scope, state.chat),
             memoryRevision: state.memoryRevision,
-            classic_memories: state.keepMemories ? displayed.classic_memories : JSON.stringify(state.memories),
+            memoryRows: state.keepMemories ? displayed.memoryRows : state.memoryRevision != null ? persisted : undefined,
+            classic_memories: runtime,
             branches: JSON.stringify(state.branches)
         };
     };
     const isDisplayedValueSaved = (scope, name, value) =>
         displayed?.scope === scope && value !== undefined &&
-        (name === 'chat' ? matchesChat(displayed.chat, value) : displayed[name] === value);
+        (name === 'chat' ? matchesChat(displayed.chat, value) :
+            name === 'classic_memories' ? matchesMemories(displayed.classic_memories, value) : displayed[name] === value);
     const acceptCardRepresentation = (before, after) => {
         const entry = cardSnapshot.get(before.uuid);
         if (entry && before.uuid === after.uuid && entry[1] === JSON.stringify(before)) {
@@ -529,7 +592,7 @@
             return res.data;
         }).finally(() => { usageRead = undefined; });
         onConflict = conflict;
-        chatVersions.clear();
+        for (const versions of Object.values(scopeVersions)) versions.clear();
         displayed = undefined;
         cardVersion = 0;
         cardSnapshot.clear();
@@ -551,13 +614,28 @@
             collectionQueues.set(name, task.catch(() => {}));
             return task;
         });
-        let patchSupported = true;
-        const writeScope = (name, id, method, body, options) => trackWrite(async () => {
+        const unsupportedPatches = new Set();
+        const knownRevision = async (name, id) => {
+            const versions = scopeVersions[name];
+            if (versions.has(id)) return versions.get(id);
+            const current = await apiRequest('/v1/scoped/' + name + '/' + encodeURIComponent(id) + '?mode=revision');
+            versions.set(id, current.revision);
+            return current.revision;
+        };
+        const writeScopeNow = async (name, id, method, body, options) => {
             const chat = name === 'chat' && method === 'PUT' ? captureChat(id, body.data) : null;
+            const url = '/v1/scoped/' + encodeURIComponent(name) + '/' + encodeURIComponent(id);
+            const versions = scopeVersions[name];
             // Explicit branch deletion/import can target a branch never opened in this tab.
-            if (name === 'chat' && !chatVersions.has(String(id)) && (method === 'DELETE' || options?.importing)) {
-                const page = await apiRequest('/v1/scoped/chat/' + encodeURIComponent(id) + '?limit=1');
-                chatVersions.set(String(id), page.revision);
+            if (method === 'DELETE' || options?.importing) await knownRevision(name, String(id));
+            let removedScope;
+            if (name === 'branches' && options?.removeBranchId) {
+                removedScope = id + '::branch::' + options.removeBranchId;
+                const [chatRevision, memoryRevision] = await Promise.all([
+                    knownRevision('chat', removedScope), knownRevision('classic_memories', removedScope)
+                ]);
+                body.removal = { id: options.removeBranchId, chatRevision, memoryRevision };
+                method = 'PATCH';
             }
             if (options?.guardChat && method === 'PUT' && name !== 'chat') {
                 const branch = name === 'branches' && body.data.activeBranchId;
@@ -566,33 +644,59 @@
             }
             const baseline = displayed;
             const active = baseline && (name === 'branches' ? baseline.uuid : baseline.scope) === id;
-            const patch = chat && active && baseline.chat && !options?.importing && diffChat(baseline.chat, chat);
-            if (patch && !patch.changes.length) return;
+            const memories = name === 'classic_memories' && method === 'PUT' && active && Array.isArray(body.data)
+                ? body.data.slice().sort((a, b) => (Number(a.turn) || 0) - (Number(b.turn) || 0)) : null;
+            const before = memories ? baseline.memoryRows : active && baseline.chat;
+            const patch = (chat || memories) && before && !options?.importing && diffRows(before, chat || memories, !!chat);
+            if (patch && !patch.changes.length && !options?.guardChat) return;
             if (active) {
                 delete baseline[name];
                 if (name === 'chat') delete baseline.branches;
             }
             invalidateCharacterSession(id);
-            const url = '/v1/scoped/' + encodeURIComponent(name) + '/' + encodeURIComponent(id);
-            const headers = name === 'chat' ? { 'If-Match': String(chatVersions.get(String(id)) ?? 0) } : {};
+            const headers = { 'If-Match': String(versions.get(String(id)) ?? 0) };
             let res;
-            if (patchSupported && patch) {
+            if (patch && !unsupportedPatches.has(name)) {
                 try {
-                    res = await apiRequest(url, { method: 'PATCH', headers, body: { ...patch, expectedUserId: owner } });
+                    res = await apiRequest(url, { method: 'PATCH', headers, body: {
+                        ...patch, expectedUserId: owner, expectedChatRevision: body.expectedChatRevision
+                    } });
                 } catch (error) {
                     // Older servers only understand PUT. Never replay a conflict or ambiguous failure.
                     if (![404, 405, 501].includes(error.status)) throw error;
-                    patchSupported = false;
+                    unsupportedPatches.add(name);
                 }
             }
             if (!res) res = await apiRequest(url, { method, headers, body: chat ? { data: chat } : body });
-            if (name === 'chat') chatVersions.set(String(id), res.revision);
+            versions.set(String(id), res.revision);
+            if (active && displayed === baseline && name === 'classic_memories') {
+                baseline.memoryRevision = res.revision;
+                baseline.memoryRows = memories || undefined;
+                if (memories) baseline.classic_memories = body.data;
+            }
+            if (removedScope) {
+                chatVersions.set(removedScope, res.removed.chat);
+                scopeVersions.classic_memories.set(removedScope, res.removed.classic_memories);
+            }
             if (chat && displayed === baseline) {
                 if (active) baseline.chat = chat;
                 else if (!baseline || options?.display) acceptChat(id, res.revision, { chat });
             }
             invalidateCharacterSession(id);
             return res;
+        };
+        // Chat already has its own persistence queue. Order overlapping writes
+        // to each list so the next local edit uses the previous acknowledgement.
+        const listWrites = new Map();
+        const writeScope = (name, id, method, body, options) => trackWrite(async () => {
+            if (name === 'chat') return writeScopeNow(name, id, method, body, options);
+            const key = name + ':' + id;
+            const previous = listWrites.get(key);
+            const run = () => writeScopeNow(name, id, method, body, options);
+            const task = previous ? previous.then(run, run) : run();
+            listWrites.set(key, task);
+            try { return await task; }
+            finally { if (listWrites.get(key) === task) listWrites.delete(key); }
         });
         let pendingSettingsPatch = {};
         let flushTimer = null;
@@ -733,15 +837,19 @@
                 if (adopt && name === 'chat') {
                     if (prepare && res.data?.length) res.data = prepare(res.data);
                     acceptChat(id, res.revision, { chat: res.data });
+                } else if (adopt) {
+                    scopeVersions[name].set(String(id), res.revision);
+                    if (name === 'classic_memories' && displayed?.scope === id) {
+                        displayed.memoryRevision = res.revision;
+                        displayed.memoryRows = displayed.classic_memories = captureMemories(id, res.data);
+                    }
                 }
                 return res.data ?? undefined;
             },
-            getChatMessagesPage: async (scopeId, { limit = 60, beforeSeq = null } = {}) => {
-                const qs = new URLSearchParams({ limit: String(limit) });
-                if (beforeSeq !== null && beforeSeq !== undefined) qs.set('beforeSeq', String(beforeSeq));
-                return apiRequest(`/v1/scoped/chat/${encodeURIComponent(scopeId)}?${qs.toString()}`);
-            },
-            setScopedStoredValue: (name, id, value, options) => writeScope(name, id, 'PUT', { data: value }, options),
+            getChatMessagesPage,
+            setScopedStoredValue: (name, id, value, options) => writeScope(name, id, 'PUT', {
+                data: name === 'classic_memories' ? captureMemories(id, value) : value
+            }, options),
             deleteScopedStoredValue: (name, id) => writeScope(name, id, 'DELETE'),
             listScopedKeys: async () => {
                 const res = await apiRequest('/v1/scoped-keys');
@@ -853,6 +961,7 @@
         invalidateBundleCache,
         fetchCharacterSession,
         beginSessionRead, isDisplayedValueSaved, acceptCardRepresentation, captureChat, matchesChat,
+        captureMemories, matchesMemories,
         invalidateCharacterSession,
         createServerStorageAdapter,
         connectEvents,

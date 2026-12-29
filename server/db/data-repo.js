@@ -450,14 +450,34 @@ export const createDataRepo = (db, config) => {
         'SELECT uuid AS remote_id, name FROM characters WHERE user_id = ?'
     ).all(String(userId));
 
-    const listCharacters = (userId, { summary = false } = {}) => Array.from(prep(`
-        SELECT uuid, name, avatar_file, card_json, is_favorite, sort_order, updated_at
-        FROM characters WHERE user_id = ? ORDER BY sort_order ASC, created_at ASC
-    `).iterate(String(userId)), row => {
-        const card = safeJsonParse(row.card_json, {});
-        if (summary) return buildCharacterSummary(card, row);
-        return { ...card, uuid: row.uuid, name: card.name || row.name };
-    });
+    const saveSummary = (uid, card, row) => {
+        const json = JSON.stringify(buildCharacterSummary(card, row));
+        prep('UPDATE character_summaries SET summary_json = ? WHERE user_id = ? AND uuid = ?')
+            .run(json, uid, row.uuid);
+    };
+    const listCharacters = (userId, { summary = false } = {}) => {
+        const uid = String(userId);
+        if (!summary) return Array.from(prep(`
+            SELECT uuid, name, card_json FROM characters WHERE user_id = ? ORDER BY sort_order, created_at
+        `).iterate(uid), row => {
+            const card = safeJsonParse(row.card_json, {});
+            return { ...card, uuid: row.uuid, name: card.name || row.name };
+        });
+
+        // Read one large card at a time. Never update characters or its revision
+        // when repairing derived data, even on the first read after an upgrade.
+        const missing = prep('SELECT uuid FROM character_summaries WHERE user_id = ? AND summary_json IS NULL');
+        if (missing.get(uid)) runTransaction(db, () => {
+            const read = prep('SELECT uuid, name, card_json, updated_at FROM characters WHERE user_id = ? AND uuid = ?');
+            for (const { uuid } of missing.all(uid)) {
+                const row = read.get(uid, uuid);
+                saveSummary(uid, safeJsonParse(row.card_json, {}), row);
+            }
+        });
+        return Array.from(prep(`
+            SELECT summary_json FROM character_summaries WHERE user_id = ? ORDER BY sort_order, created_at
+        `).iterate(uid), row => JSON.parse(row.summary_json));
+    };
 
     const getCharacter = (userId, charUuid) => {
         const uid = String(userId);
@@ -519,6 +539,7 @@ export const createDataRepo = (db, config) => {
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     `).run(crypto.randomUUID(), uid, uuid, name, avatarFile, JSON.stringify(card), isFav, idx, now, now);
                 }
+                saveSummary(uid, card, { uuid, name, updated_at: now });
             });
 
             // Missing cards are never deletions. Only DELETE removes a card and its history.
@@ -526,7 +547,7 @@ export const createDataRepo = (db, config) => {
         });
     };
 
-    const upsertCharacter = (userId, rawCard, addedIds) => {
+    const upsertCharacter = (userId, rawCard, addedIds) => runTransaction(db, () => {
         const uid = String(userId);
         if (!isRecord(rawCard) || (!rawCard.uuid && !rawCard.name)) invalid('角色卡格式错误');
         const uuid = String(rawCard.uuid || crypto.randomUUID()).trim();
@@ -552,8 +573,9 @@ export const createDataRepo = (db, config) => {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `).run(crypto.randomUUID(), uid, uuid, name, avatarFile, JSON.stringify(card), isFav, maxSort + 1, now, now);
         }
+        saveSummary(uid, card, { uuid, name, updated_at: now });
         return card;
-    };
+    });
 
     const deleteCharacter = (userId, charUuid) => {
         const uid = String(userId);
@@ -561,6 +583,7 @@ export const createDataRepo = (db, config) => {
         return runTransaction(db, () => {
             const res = db.prepare('DELETE FROM characters WHERE user_id = ? AND uuid = ?').run(uid, uuid);
             if (!res.changes) return false;
+            bumpRevision(uid, 'branches', uuid);
             db.prepare(`UPDATE sync_revisions SET revision = revision + 1 WHERE user_id=? AND kind IN ('chat', 'classic_memories')
                 AND (scope=? OR instr(scope, ? || '::branch::')=1)`).run(uid, uuid, uuid);
             db.prepare('DELETE FROM story_branches WHERE user_id = ? AND character_uuid = ?').run(uid, uuid);
@@ -580,26 +603,33 @@ export const createDataRepo = (db, config) => {
         return { data: safeJsonParse(row.meta_json, null), revision: Number(row.revision) || 1, updatedAt: Number(row.updated_at) || 0 };
     };
 
-    const saveBranchesState = (userId, characterUuid, stateData) => {
+    const saveBranchesState = (userId, characterUuid, stateData, expected, removal) => runTransaction(db, () => {
         const uid = String(userId);
         const cid = String(characterUuid);
-        const now = Date.now();
-        const existing = db.prepare(`
-            SELECT id, revision FROM story_branches
-            WHERE user_id = ? AND character_uuid = ? AND branch_id = '__state__'
-        `).get(uid, cid);
-        if (existing) {
-            const nextRev = (Number(existing.revision) || 1) + 1;
-            db.prepare('UPDATE story_branches SET meta_json = ?, revision = ?, updated_at = ? WHERE id = ? AND user_id = ?')
-                .run(JSON.stringify(stateData ?? null), nextRev, now, existing.id, uid);
-            return { revision: nextRev, updatedAt: now };
+        checkRevision(uid, 'branches', cid, expected);
+        // A conflict in any of the three records must roll back the whole deletion.
+        let removed;
+        if (removal) {
+            const { id, chatRevision, memoryRevision } = removal;
+            if (typeof id !== 'string' || !id.trim() || id === 'main' || id.includes('::branch::') ||
+                !Array.isArray(stateData?.branches) || stateData.activeBranchId === id ||
+                stateData.branches.some(b => b?.id === id)) invalid('无效的分支删除请求');
+            const scope = cid + '::branch::' + id;
+            removed = {
+                chat: deleteScopeRows(uid, 'chat', scope, chatRevision),
+                classic_memories: deleteScopeRows(uid, 'classic_memories', scope, memoryRevision)
+            };
         }
-        db.prepare(`
+        const revision = bumpRevision(uid, 'branches', cid);
+        const now = Date.now();
+        prep(`
             INSERT INTO story_branches (id, user_id, character_uuid, branch_id, parent_id, name, meta_json, is_active, revision, created_at, updated_at)
-            VALUES (?, ?, ?, '__state__', '', 'state', ?, 1, 1, ?, ?)
-        `).run(crypto.randomUUID(), uid, cid, JSON.stringify(stateData ?? null), now, now);
-        return { revision: 1, updatedAt: now };
-    };
+            VALUES (?, ?, ?, '__state__', '', 'state', ?, 1, ?, ?, ?)
+            ON CONFLICT(user_id, character_uuid, branch_id) DO UPDATE SET
+                meta_json = excluded.meta_json, revision = excluded.revision, updated_at = excluded.updated_at
+        `).run(crypto.randomUUID(), uid, cid, JSON.stringify(stateData ?? null), revision, now, now);
+        return { revision, updatedAt: now, removed };
+    });
 
     const mapChatRow = (row) => {
         const meta = safeJsonParse(row.meta_json, {});
@@ -647,11 +677,8 @@ export const createDataRepo = (db, config) => {
     const getChatMessagesPage = (userId, scopeId, { limit = 60, beforeSeq = null } = {}) => {
         const uid = String(userId);
         const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
-        const cap = Math.max(1, Math.min(500, Number(limit) || 60));
-        const total = Number(prep(`
-            SELECT COUNT(*) AS cnt FROM chat_messages
-            WHERE user_id = ? AND character_uuid = ? AND branch_id = ?
-        `).get(uid, charUuid, branchId)?.cnt) || 0;
+        const cap = Math.max(1, Math.min(500, Math.trunc(Number(limit)) || 60));
+        const total = chatLength(uid, charUuid, branchId);
 
         const hasCursor = beforeSeq !== null && beforeSeq !== undefined && Number.isFinite(Number(beforeSeq));
         const rowsDesc = hasCursor
@@ -686,17 +713,17 @@ export const createDataRepo = (db, config) => {
 
     // Offsets refer to the original branch. Allow many sparse edits but only one
     // length change, so a request can move the untouched suffix at most once.
-    const validateChatPatch = patch => {
+    const validateListPatch = (patch, validateRows = validateChatRows, allowEmpty = false) => {
         if (!Number.isSafeInteger(patch?.baseLength) || patch.baseLength < 0 ||
-            !Array.isArray(patch.changes) || !patch.changes.length) invalid('无效的聊天增量');
+            !Array.isArray(patch.changes) || (!allowEmpty && !patch.changes.length)) invalid('无效的列表增量');
         let end = 0, resized = false;
         for (const change of patch.changes) {
             const { start, remove, items } = change || {};
-            validateChatRows(items);
+            validateRows(items);
             if (!Number.isSafeInteger(start) || !Number.isSafeInteger(remove) || start < end || remove < 0 ||
-                start + remove > patch.baseLength || (!remove && !items.length)) invalid('无效的聊天区间');
+                start + remove > patch.baseLength || (!remove && !items.length)) invalid('无效的列表区间');
             if (remove !== items.length) {
-                if (resized) invalid('一次只能改变一个聊天区间的长度');
+                if (resized) invalid('一次只能改变一个区间的长度');
                 resized = true;
             }
             end = start + remove;
@@ -714,7 +741,7 @@ export const createDataRepo = (db, config) => {
     const saveChatMessages = (userId, scopeId, payload, expected, { incremental = false } = {}) => {
         const patch = incremental ? payload : null;
         const messages = incremental ? null : payload;
-        if (patch) validateChatPatch(patch);
+        if (patch) validateListPatch(patch);
         else validateChatRows(messages);
         const uid = String(userId);
         const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
@@ -810,22 +837,19 @@ export const createDataRepo = (db, config) => {
         return saved;
     };
 
-    const deleteScopeData = (userId, name, scopeId) => {
+    const deleteScopeData = (...args) => runTransaction(db, () => deleteScopeRows(...args));
+    const deleteScopeRows = (userId, name, scopeId, expected) => {
         const uid = String(userId);
         const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
+        checkRevision(uid, name, scopeId, expected);
         if (name === 'chat') {
-            return runTransaction(db, () => {
-                db.prepare('DELETE FROM chat_messages WHERE user_id = ? AND character_uuid = ? AND branch_id = ?').run(uid, charUuid, branchId);
-                return bumpChat(uid, scopeId);
-            });
+            prep('DELETE FROM chat_messages WHERE user_id = ? AND character_uuid = ? AND branch_id = ?').run(uid, charUuid, branchId);
         } else if (name === 'classic_memories') {
-            return runTransaction(db, () => {
-                prep('DELETE FROM memories WHERE user_id = ? AND character_uuid = ? AND branch_id = ?').run(uid, charUuid, branchId);
-                return bumpRevision(uid, name, scopeId);
-            });
+            prep('DELETE FROM memories WHERE user_id = ? AND character_uuid = ? AND branch_id = ?').run(uid, charUuid, branchId);
         } else if (name === 'branches') {
-            db.prepare('DELETE FROM story_branches WHERE user_id = ? AND character_uuid = ?').run(uid, charUuid);
+            prep('DELETE FROM story_branches WHERE user_id = ? AND character_uuid = ?').run(uid, charUuid);
         }
+        return bumpRevision(uid, name, scopeId);
     };
 
     const getMemories = (userId, scopeId) => {
@@ -834,7 +858,7 @@ export const createDataRepo = (db, config) => {
             SELECT id, turn, summary, enabled, embedding_json, meta_json
             FROM memories
             WHERE user_id = ? AND character_uuid = ? AND branch_id = ?
-            ORDER BY turn ASC, created_at ASC
+            ORDER BY turn, turn_order, created_at, rowid
         `).iterate(String(userId), charUuid, branchId), row => {
             const meta = safeJsonParse(row.meta_json, {});
             const emb = row.embedding_json ? safeJsonParse(row.embedding_json, null) : null;
@@ -849,37 +873,71 @@ export const createDataRepo = (db, config) => {
         });
     };
 
-    const saveMemories = (userId, scopeId, list = []) => {
+    const validateMemories = items => {
+        if (!Array.isArray(items) || items.some(m => !isRecord(m))) invalid('记忆列表格式错误');
+    };
+    const saveMemories = (userId, scopeId, payload = [], expected, { incremental = false } = {}) => {
         const uid = String(userId);
         const [charUuid, branchId = 'main'] = String(scopeId || '').split('::branch::');
-        if (!Array.isArray(list) || list.some(m => !isRecord(m))) invalid('记忆列表格式错误');
-        const items = list;
-        const now = Date.now();
+        if (incremental) validateListPatch(payload, validateMemories, payload?.expectedChatRevision != null);
+        else validateMemories(payload);
         return runTransaction(db, () => {
-            db.prepare('DELETE FROM memories WHERE user_id = ? AND character_uuid = ? AND branch_id = ?').run(uid, charUuid, branchId);
-            const stmt = db.prepare(`
-                INSERT INTO memories (id, user_id, character_uuid, branch_id, turn, summary, enabled, embedding_json, meta_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            `);
-            items.forEach((item) => {
-                if (!item || typeof item !== 'object') return;
-                const { turn, summary, enabled, embeddingQ, embeddingScale, embeddingDims, embeddingEncoding, embeddingModel, embeddingApiUrl, ...rest } = item;
+            checkRevision(uid, 'classic_memories', scopeId, expected);
+            if (incremental && payload.expectedChatRevision != null) {
+                checkRevision(uid, 'chat', scopeId, payload.expectedChatRevision);
+            }
+            // Keep large summaries, source messages and embeddings inside SQLite.
+            const previous = prep(`SELECT id, turn, turn_order FROM memories
+                WHERE user_id = ? AND character_uuid = ? AND branch_id = ?
+                ORDER BY turn, turn_order, created_at, rowid`).all(uid, charUuid, branchId);
+            if (incremental && previous.length !== payload.baseLength) {
+                throw Object.assign(new Error('记忆数量已变化，请刷新后重试'), {
+                    statusCode: 409, currentRevision: revisionOf(uid, 'classic_memories', scopeId)
+                });
+            }
+            if (incremental && !payload.changes.length) {
+                return { count: previous.length, changed: false, written: 0, revision: revisionOf(uid, 'classic_memories', scopeId) };
+            }
+            const changes = incremental ? payload.changes : [{ start: 0, remove: previous.length, items: payload }];
+            const now = Date.now();
+            const insert = prep(`INSERT INTO memories (id, user_id, character_uuid, branch_id, turn, turn_order,
+                summary, enabled, embedding_json, meta_json, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+            const update = prep(`UPDATE memories SET turn=?, turn_order=?, summary=?, enabled=?, embedding_json=?, meta_json=?, updated_at=?
+                WHERE user_id=? AND id=? AND (turn, turn_order, summary, enabled, embedding_json, meta_json) IS NOT (?,?,?,?,?,?)`);
+            const removeRow = prep('DELETE FROM memories WHERE user_id=? AND id=?');
+            const next = [];
+            let cursor = 0, written = 0;
+            for (const { start, remove, items } of changes) {
+                while (cursor < start) next.push(previous[cursor++]);
+                items.forEach((item, i) => next.push({
+                    id: i < remove ? previous[start + i].id : null, turn: Number(item.turn) || 0, item
+                }));
+                for (let i = items.length; i < remove; i++) {
+                    written += removeRow.run(uid, previous[start + i].id).changes;
+                }
+                cursor = start + remove;
+            }
+            while (cursor < previous.length) next.push(previous[cursor++]);
+            next.sort((a, b) => a.turn - b.turn);
+            let rank = 0;
+            for (let i = 0; i < next.length; i++) {
+                const { id, turn, turn_order, item } = next[i];
+                rank = next[i - 1]?.turn === turn ? rank + 1 : 0;
+                if (!item) {
+                    if (turn_order !== rank) written += prep('UPDATE memories SET turn_order=? WHERE user_id=? AND id=?')
+                        .run(rank, uid, id).changes;
+                    continue;
+                }
+                const { turn: ignoredTurn, summary, enabled, embeddingQ, embeddingScale, embeddingDims, embeddingEncoding,
+                    embeddingModel, embeddingApiUrl, ...rest } = item;
                 const emb = embeddingQ ? { embeddingQ, embeddingScale, embeddingDims, embeddingEncoding, embeddingModel, embeddingApiUrl } : null;
-                stmt.run(
-                    `${uid.slice(0, 8)}:${crypto.randomUUID()}`,
-                    uid,
-                    charUuid,
-                    branchId,
-                    Number(turn) || 0,
-                    String(summary || ''),
-                    enabled === false ? 0 : 1,
-                    emb ? JSON.stringify(emb) : '',
-                    JSON.stringify(rest),
-                    now,
-                    now
-                );
-            });
-            return { count: items.length, updatedAt: now, revision: bumpRevision(uid, 'classic_memories', scopeId) };
+                const fields = [turn, rank, String(summary || ''), enabled === false ? 0 : 1,
+                    emb ? JSON.stringify(emb) : '', JSON.stringify(rest)];
+                if (id) written += update.run(...fields, now, uid, id, ...fields).changes;
+                else written += insert.run(`${uid.slice(0, 8)}:${crypto.randomUUID()}`, uid, charUuid, branchId, ...fields, now, now).changes;
+            }
+            const revision = written ? bumpRevision(uid, 'classic_memories', scopeId) : revisionOf(uid, 'classic_memories', scopeId);
+            return { count: next.length, updatedAt: now, revision, changed: written > 0, written };
         });
     };
 
@@ -1055,6 +1113,7 @@ export const createDataRepo = (db, config) => {
         const reuseMemories = known?.scope === scopeId && known.memoryRevision === memoryRevision;
         return {
             branches: rawData,
+            branchRevision: revisionOf(uid, 'branches', cid),
             activeBranchId,
             scopeId,
             revision,

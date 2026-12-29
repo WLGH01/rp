@@ -26,7 +26,11 @@ export const buildSessionCookie = (req, config, token, maxAgeSeconds) => {
 
 export const sendJson = (req, res, config, status, body, extraHeaders = {}) => {
     if (res.writableEnded || res.destroyed) return;
-    const text = JSON.stringify(body);
+    return sendSerializedJson(req, res, config, status, JSON.stringify(body), extraHeaders);
+};
+
+export const sendSerializedJson = (req, res, config, status, text, extraHeaders = {}) => {
+    if (res.writableEnded || res.destroyed) return;
     const headers = {
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Length': Buffer.byteLength(text),

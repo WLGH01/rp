@@ -5,16 +5,16 @@
 //   3. 预缓存全部首屏关键启动依赖且严格校验全部成功，避免预缓存失败时误报离线就绪。
 
 // BEGIN GENERATED ASSETS — node tools/build-frontend.mjs
-const CACHE_VERSION = 'c37fd730085c694e851a';
+const CACHE_VERSION = '346471ab47b84c2657a2';
 const ASSET_REVISIONS = {
     "./assets/css/styles.css": "15973251a32b0255aa59",
     "./assets/css/theme.css": "aa4fa91abdace03b13e4",
-    "./assets/css/utilities.css": "75ba2c5bd58a3f285acf",
+    "./assets/css/utilities.css": "b9c386e2fdd7b20c2d23",
     "./assets/icons/icon-192.png": "f6cf608bd440dd923db7",
     "./assets/icons/icon.svg": "dcbb78a5d7a17e9f3e1a",
     "./assets/js/acp-provider.js": "c209876c115550c70067",
     "./assets/js/api-utils.js": "012a7f0794e9b427c726",
-    "./assets/js/app.js": "ce6d5563a1700b414abb",
+    "./assets/js/app.js": "5cd19b4925dee432f46b",
     "./assets/js/built-in-content.js": "4eb6ec89aaf0030baa58",
     "./assets/js/core-utils.js": "2ede5bd1711d143bc022",
     "./assets/js/data-services.js": "05cee1b6ad216c2f0fa8",
@@ -27,8 +27,9 @@ const ASSET_REVISIONS = {
     "./assets/js/modules/character-taxonomy.js": "484545f07ae19ad64a0c",
     "./assets/js/modules/chat-completion.js": "dd705eb8d83df06cf3b4",
     "./assets/js/modules/chat-persistence.js": "40f480f97146a848a072",
+    "./assets/js/modules/chat-window.js": "b8705a1f00ae8bf96f9d",
     "./assets/js/modules/feature-views.js": "f9bb259aec7deffc215d",
-    "./assets/js/modules/index.js": "6a7736b30cb78ac8366a",
+    "./assets/js/modules/index.js": "04ddf2420640e417b296",
     "./assets/js/modules/lorebook-engine.js": "48bc5197c6ebfb84b400",
     "./assets/js/modules/memory-context.js": "255cf7cbec0a310ea3aa",
     "./assets/js/modules/perf-helpers.js": "4c1b403a8d19a9526a14",
@@ -48,7 +49,7 @@ const ASSET_REVISIONS = {
     "./assets/js/nai-download.js": "6ae1fb6754815492d012",
     "./assets/js/remote-sync.js": "a31094af429f85b2db23",
     "./assets/js/runtime-services.js": "1a1b1cf6972bcd9fcccb",
-    "./assets/js/server-client.js": "79aba09fcf07d7d4527a",
+    "./assets/js/server-client.js": "ac337d38d12b3448fd3a",
     "./assets/js/tavern-helper.js": "838a9747e803684d64ff",
     "./assets/js/theme.js": "56c20d53d428bf52d07d",
     "./assets/js/tts-services.js": "2fe8eaaf368b9c98a54a",
@@ -60,7 +61,7 @@ const ASSET_REVISIONS = {
     "./assets/vendor/marked/marked.min.js": "3e7e7d7feb3e5d58cb6c",
     "./assets/vendor/sortablejs/Sortable.min.js": "6d0a831fc19b4bae8517",
     "./assets/vendor/vue/vue.global.prod.js": "b72394052eef1eeda175",
-    "./index.html": "120e2b67e91be5e659f2",
+    "./index.html": "c6e76ef7afeb0daa56e4",
     "./manifest.webmanifest": "b38102f5634092ad8412"
 };
 // END GENERATED ASSETS
